@@ -114,15 +114,17 @@ class Vocab:
 
 
 class Whisper:
-    """A Whisper package loaded for one device."""
+    """A Whisper package loaded for one device. Graphs are compiled on the GPU, as
+    `transcribe_model_darwin::Whisper` does by default, so both decode identically."""
 
-    def __init__(self, directory: Path, device: str = "gpu"):
+    def __init__(self, directory: Path, device: str = "gpu", compile: bool | None = None):
         self.directory = Path(directory)
         manifest = json.loads((self.directory / "manifest.json").read_text())
         self.name = manifest["name"]
         self.config = json.loads((self.directory / manifest["config"]["path"]).read_text())
         self.vocab = Vocab(self.directory / manifest["vocabulary"]["path"])
-        graphs = package.load_graphs(self.directory, device)
+        self.device = device
+        graphs = package.load_graphs(self.directory, device, device == "gpu" if compile is None else compile)
         self.encoder, self.decoder, self.sampler = graphs["encoder"], graphs["decoder"], graphs["sampler"]
         self.dims = self.config["dims"]
         self.tokens = self.config["tokens"]

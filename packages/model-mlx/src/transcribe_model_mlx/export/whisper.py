@@ -247,29 +247,41 @@ def verify(out: Path, reference: whisper.Whisper, model: wm.Model, exact: bool =
 
 
 def reference_cases(out: Path) -> dict:
-    """`reference.json`: transcripts of the exported graphs (Python twin of the Rust decoder),
-    which the Rust tests must reproduce token for token: the reference clip without and with
-    timestamps, and the long-form clip with timestamps if it exists."""
-    exported = Whisper(out, "gpu")
+    """`reference.json`: transcripts of the exported graphs by the Python twin of the Rust
+    decoder, per device and run as Rust runs them (compiled on the GPU, uncompiled on the
+    CPU), so the Rust tests can require them token for token. Cases: the reference clip
+    without and with timestamps on every device, and the long-form clip with timestamps on
+    the GPU if it exists (the CPU runs the same decoding code, more slowly)."""
+    manifest = json.loads((out / "manifest.json").read_text())
+    devices = [g["device"] for g in manifest["graphs"] if package.mlx_series(g["mlx"]) == package.mlx_series()]
     root = paths.repo_root()
-    cases = [(REFERENCE_AUDIO, False), (REFERENCE_AUDIO, True)]
-    if (root / LONG_AUDIO).exists():
-        cases.append((LONG_AUDIO, True))
     results = []
-    for audio_path, timestamps in cases:
-        with wave.open(str(root / audio_path), "rb") as file:
-            pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
-        transcript = exported.transcribe(pcm.astype(np.float32) / 32768.0, timestamps=timestamps)
-        results.append(
-            {
-                "audio": audio_path,
-                "timestamps": timestamps,
-                "language": transcript.language,
-                "text": transcript.text,
-                "segments": [dataclasses.asdict(segment) for segment in transcript.segments],
-            }
-        )
+    for device in devices:
+        exported = Whisper(out, device)
+        cases = [(REFERENCE_AUDIO, False), (REFERENCE_AUDIO, True)]
+        if device == "gpu" and (root / LONG_AUDIO).exists():
+            cases.append((LONG_AUDIO, True))
+        for audio_path, timestamps in cases:
+            with wave.open(str(root / audio_path), "rb") as file:
+                pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
+            transcript = exported.transcribe(pcm.astype(np.float32) / 32768.0, timestamps=timestamps)
+            results.append(
+                {
+                    "device": device,
+                    "audio": audio_path,
+                    "timestamps": timestamps,
+                    "language": transcript.language,
+                    "text": transcript.text,
+                    "segments": [dataclasses.asdict(segment) for segment in transcript.segments],
+                }
+            )
+        del exported
     return {"cases": results}
+
+
+def write_references(out: Path) -> None:
+    """Rewrites `out/reference.json` from the package's graphs (no checkpoint needed)."""
+    (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
 
 
 def export(name: str, devices: list[str], root: Path, precision: Precision | None = None) -> Path:
@@ -321,7 +333,7 @@ def export(name: str, devices: list[str], root: Path, precision: Precision | Non
 
     if "gpu" in devices:
         verify(out, reference, model, exact=precision == Precision())
-        (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
+        write_references(out)
     weights = sum(f["bytes"] for f in manifest["weights"]["files"]) / 2**20
     graphs = sum(f["bytes"] for g in manifest["graphs"] for f in g["files"].values()) / 2**10
     print(f"  wrote {out} (weights {weights:.0f} MiB, graphs {graphs:.0f} KiB; {seconds} s)")

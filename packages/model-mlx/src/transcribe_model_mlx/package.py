@@ -164,8 +164,12 @@ def load_weights(out: Path) -> dict[str, mx.array]:
     return weights
 
 
-def load_graphs(out: Path, device: str) -> dict[str, Callable]:
-    """The package's graphs for `device`, each bound to the weights: `fn(*args) -> outputs`."""
+def load_graphs(out: Path, device: str, compile: bool = False) -> dict[str, Callable]:
+    """The package's graphs for `device`, each bound to the weights: `fn(*args) -> outputs`.
+
+    `compile` fuses kernels like `transcribe_model_darwin` does on the GPU (the weights are
+    then constants of the compiled function). Fused kernels round slightly differently, so
+    near-ties can flip between compiled and uncompiled graphs."""
     manifest = json.loads((out / "manifest.json").read_text())
     weights = load_weights(out)
     mx.eval(weights)
@@ -175,5 +179,6 @@ def load_graphs(out: Path, device: str) -> dict[str, Callable]:
         imported = mx.import_function(str(out / file["path"]))
         # `f(args, kwargs)` rather than `f(*args, **kwargs)`: Python calls take at most 1024
         # keyword arguments, and large-v3 has more weights.
-        graphs[name] = lambda *args, imported=imported: imported(args, weights)
+        graph = lambda *args, imported=imported: imported(args, weights)  # noqa: E731
+        graphs[name] = mx.compile(graph) if compile else graph
     return graphs

@@ -53,4 +53,4 @@ def test_eval_smoke(tmp_path, capsys) -> None:
     assert runner.checkpoint_of(TINY) == "tiny.en"
     cli.main([str(TINY), "--limit", "2", "--reports", str(tmp_path)])
     assert "whisper-tiny.en" in capsys.readouterr().out
-    assert (tmp_path / "librispeech-200" / "whisper-tiny.en.json").exists()
+    assert (tmp_path / "librispeech-20" / "whisper-tiny.en.json").exists()

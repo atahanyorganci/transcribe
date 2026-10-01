@@ -1,9 +1,12 @@
 """Evaluation sets, downloaded to the repository's `testdata/` (gitignored) on first use.
 
-- `librispeech-200`: 200 utterances of LibriSpeech test-clean, sampled with a fixed seed.
-- `librispeech`: all 2,620 utterances of test-clean.
-- `librispeech-long`: one chapter's utterances joined into a single clip of at least 4
-  minutes, for long-form decoding (written to `testdata/librispeech-long.{wav,json}`).
+- `librispeech-20`: 20 utterances of LibriSpeech test-clean, sampled with a fixed seed.
+- `librispeech-long`: one chapter's utterances joined into a single clip of at least a
+  minute (three decoding windows), for long-form decoding (written to
+  `testdata/librispeech-long.{wav,json}`).
+
+Sets are sized so that every evaluation run finishes within 10 minutes, the largest model
+on the CPU reference included.
 """
 
 from __future__ import annotations
@@ -96,7 +99,7 @@ class LongForm:
     parts: list[tuple[str, float, float, str]]
 
 
-def librispeech_long(min_seconds: float = 240.0) -> LongForm:
+def librispeech_long(min_seconds: float = 60.0) -> LongForm:
     """The first chapter of test-clean with enough speech, joined in reading order."""
     wav, meta = testdata() / "librispeech-long.wav", testdata() / "librispeech-long.json"
     if not (wav.exists() and meta.exists()):
@@ -132,7 +135,6 @@ def librispeech_long(min_seconds: float = 240.0) -> LongForm:
 
 
 SETS: dict[str, Callable[[], list[Utterance]]] = {
-    "librispeech-200": lambda: sample(librispeech("test-clean"), 200),
-    "librispeech": lambda: librispeech("test-clean"),
+    "librispeech-20": lambda: sample(librispeech("test-clean"), 20),
     "librispeech-long": lambda: [librispeech_long().utterance],
 }

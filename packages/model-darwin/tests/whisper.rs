@@ -101,8 +101,8 @@ fn options(device: Device) -> WhisperOptions {
 }
 
 /// Every case of every tested package's `reference.json` (the Python decoder's transcripts
-/// of the same graphs) on every device: language, text, and each segment's times, text and
-/// tokens.
+/// of the same graphs, per device: compiled on the GPU, uncompiled on the CPU, as here):
+/// language, text, and each segment's times, text and tokens.
 #[test]
 fn reproduces_reference_transcripts() {
     for model in models() {
@@ -115,7 +115,10 @@ fn reproduces_reference_transcripts() {
         );
         for device in devices {
             let mut whisper = Whisper::load(&model, options(device)).unwrap();
-            for case in reference["cases"].as_array().unwrap() {
+            let device_name = format!("{device:?}").to_lowercase();
+            let cases = reference["cases"].as_array().unwrap();
+            let cases = cases.iter().filter(|c| c["device"] == device_name.as_str());
+            for case in cases {
                 let audio = root().join(case["audio"].as_str().unwrap());
                 if !audio.exists() {
                     eprintln!("skipping {}: missing", audio.display());

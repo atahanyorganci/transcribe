@@ -1,6 +1,6 @@
 """`transcribe-eval`: word error rate and speed of model packages on an evaluation set.
 
-    transcribe-eval models/whisper-small models/whisper-small-q8 --set librispeech-200 \\
+    transcribe-eval models/whisper-small models/whisper-small-q8 --set librispeech-20 \\
         --reference --baseline whisper-small
 
 Packages are decoded with the Python twin of the Rust decoder. `--reference` also runs
@@ -49,7 +49,7 @@ def _table(runs: list[runner.Run], baseline: runner.Run | None) -> str:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="transcribe-eval", description=__doc__.split("\n")[0])
     parser.add_argument("packages", nargs="*", type=Path, help="package directories")
-    parser.add_argument("--set", default="librispeech-200", choices=sorted(datasets.SETS))
+    parser.add_argument("--set", default="librispeech-20", choices=sorted(datasets.SETS))
     parser.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     parser.add_argument("--language", default="en", help="spoken language, or `auto` to detect it")
     parser.add_argument(

@@ -27,6 +27,21 @@ def _export_whisper(args: argparse.Namespace) -> None:
         whisper.export(name, args.device, args.out, precision)
 
 
+def _write_references(args: argparse.Namespace) -> None:
+    import json
+    import time
+
+    for directory in args.packages:
+        architecture = json.loads((directory / "manifest.json").read_text())["architecture"]
+        if architecture != "whisper":
+            raise SystemExit(f"{directory}: no reference cases for architecture {architecture!r}")
+        from transcribe_model_mlx.export import whisper
+
+        start = time.perf_counter()
+        whisper.write_references(directory)
+        print(f"{directory.name}: reference.json ({time.perf_counter() - start:.0f} s)", flush=True)
+
+
 def _devices(value: str) -> list[str]:
     devices = value.split(",")
     if unknown := set(devices) - set(package.DEVICES):
@@ -55,6 +70,12 @@ def main(argv: list[str] | None = None) -> None:
         subparser.add_argument(
             "--out", type=Path, default=paths.models_dir(), help="output directory (default: <repo>/models)"
         )
+
+    references = architectures.add_parser(
+        "references", help="rewrite reference.json of exported packages from their graphs"
+    )
+    references.add_argument("packages", nargs="+", type=Path, help="package directories")
+    references.set_defaults(run=_write_references)
 
     args = parser.parse_args(argv)
     args.run(args)
