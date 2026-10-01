@@ -1,4 +1,5 @@
-//! End-to-end tests against packages exported by `export/export_whisper.py`.
+//! End-to-end tests against packages exported by `transcribe-export whisper` into the
+//! repository's `models/` (`packages/model-mlx`).
 //!
 //! Every `models/*/reference.json` is checked on every device the package has graphs for:
 //! the Rust decoder must reproduce the greedy transcript (token for token) that the exporter
@@ -16,13 +17,14 @@ use transcribe_model_darwin::{
 
 const SAMPLE_RATE: u32 = 16_000;
 
-fn package() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+/// The repository root, which holds `models/` and `testdata/` (shared with the exporter).
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// Exported models with a reference transcript.
 fn models() -> Vec<PathBuf> {
-    let mut models: Vec<PathBuf> = std::fs::read_dir(package().join("models"))
+    let mut models: Vec<PathBuf> = std::fs::read_dir(root().join("models"))
         .into_iter()
         .flatten()
         .flatten()
@@ -32,7 +34,7 @@ fn models() -> Vec<PathBuf> {
     models.sort();
     if models.is_empty() {
         eprintln!(
-            "skipping: no exported models (run `uv run export_whisper.py tiny.en tiny` in export/)"
+            "skipping: no exported models (run `uv run transcribe-export whisper tiny.en tiny`)"
         );
     }
     models
@@ -63,7 +65,7 @@ fn options(device: Device) -> WhisperOptions {
 fn reproduces_reference_transcripts() {
     for model in models() {
         let reference = json(&model.join("reference.json"));
-        let samples = read_wav(&package().join(reference["audio"].as_str().unwrap()));
+        let samples = read_wav(&root().join(reference["audio"].as_str().unwrap()));
         let devices = Package::open(&model).unwrap().devices();
         assert!(
             !devices.is_empty(),
@@ -117,7 +119,7 @@ fn long_audio_is_split_into_windows() {
     let Some(model) = models().into_iter().next() else {
         return;
     };
-    let clip = read_wav(&package().join("testdata/jfk.wav"));
+    let clip = read_wav(&root().join("testdata/jfk.wav"));
     // ~44 s: two 30 s windows.
     let samples: Vec<f32> = clip
         .iter()
@@ -189,7 +191,7 @@ fn rejects_invalid_requests() {
 
     assert!(matches!(
         Whisper::load(
-            package().join("models/does-not-exist"),
+            root().join("models/does-not-exist"),
             WhisperOptions::default()
         ),
         Err(WhisperError::Package(PackageError::Io { .. }))

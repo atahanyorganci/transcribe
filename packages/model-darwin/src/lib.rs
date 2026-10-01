@@ -6,7 +6,7 @@
 //! version), specified in `docs/model-format.md`.
 //!
 //! - [`Whisper`]: OpenAI Whisper (tiny … large-v3-turbo), exported with
-//!   `export/export_whisper.py`.
+//!   `transcribe-export whisper` (`packages/model-mlx`).
 //!
 //! Models are `Send + Sync` handles: their graphs live on the MLX thread
 //! ([`transcribe_mlx::runtime`]), because MLX binds streams to threads and exported graphs

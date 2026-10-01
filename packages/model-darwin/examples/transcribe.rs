@@ -2,7 +2,7 @@
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example transcribe -- \
-//!     packages/model-darwin/models/whisper-tiny.en packages/model-darwin/testdata/jfk.wav
+//!     models/whisper-tiny.en testdata/jfk.wav
 //! ```
 //!
 //! Options: `--language <code>`, `--translate`, `--cpu`, `--no-compile`.

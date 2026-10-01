@@ -1,0 +1,33 @@
+# uv workspace of the Python side: model implementations and exporters (packages/model-mlx).
+# The root is not a package; `uv sync` installs the members and the dev tools into .venv/.
+[project]
+name = "transcribe"
+version = "0.0.1"
+requires-python = ">=3.13,<3.14"
+dependencies = ["transcribe-model-mlx[whisper]"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.9",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/model-mlx"]
+
+[tool.uv.sources]
+transcribe-model-mlx = { workspace = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+src = ["packages/model-mlx/src", "packages/model-mlx/tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages/model-mlx/tests"]

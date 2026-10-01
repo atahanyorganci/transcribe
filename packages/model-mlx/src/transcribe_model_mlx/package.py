@@ -124,8 +124,7 @@ def write(
             mx.export_function(str(path), graph.fn, graph.args, weights)
             if path.stat().st_size > MAX_GRAPH_BYTES:
                 raise ValueError(
-                    f"{path} is {path.stat().st_size} bytes: the graph captured arrays that "
-                    "should be weights"
+                    f"{path} is {path.stat().st_size} bytes: the graph captured arrays that should be weights"
                 )
             files[graph.name] = file_entry(out, path)
         exports.append({"mlx": mx.__version__, "device": device, "files": files})
@@ -159,9 +158,7 @@ def load_graphs(out: Path, device: str) -> dict[str, Callable]:
     manifest = json.loads((out / "manifest.json").read_text())
     weights = load_weights(out)
     mx.eval(weights)
-    export = next(
-        g for g in manifest["graphs"] if g["device"] == device and mlx_series(g["mlx"]) == mlx_series()
-    )
+    export = next(g for g in manifest["graphs"] if g["device"] == device and mlx_series(g["mlx"]) == mlx_series())
     graphs = {}
     for name, file in export["files"].items():
         imported = mx.import_function(str(out / file["path"]))

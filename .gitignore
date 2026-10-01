@@ -3,3 +3,11 @@
 
 # Nix
 /result
+
+# Python (uv workspace)
+/.venv/
+__pycache__/
+
+# Exported model packages and test audio (transcribe-export; read by the Rust tests)
+/models/
+/testdata/

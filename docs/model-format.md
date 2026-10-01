@@ -14,8 +14,9 @@ because each changes for a different reason:
 `manifest.json` ties them together and is the only file a loader or downloader needs to know
 about in advance.
 
-Readers: `transcribe_model_darwin::package` (Rust) and `export/package.py` (Python).
-Writer: `export/package.py`, called by the per-architecture exporters.
+Readers: `transcribe_model_darwin::package` (Rust) and `transcribe_model_mlx.package`
+(Python, `packages/model-mlx`). Writer: `transcribe_model_mlx.package.write`, called by the
+per-architecture exporters (`transcribe-export <architecture> …`).
 
 ## Layout
 

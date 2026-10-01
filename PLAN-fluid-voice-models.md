@@ -132,7 +132,8 @@ Whisper and Apple Speech runs as quantized Core ML on the Neural Engine.
   - a manifest with sizes and SHA-256, and separate config, vocabulary, weights
     (safetensors, sharded) and per-MLX-version, per-device graphs;
   - graphs take the weights as keyword arguments, so they hold no tensors;
-  - Rust side: `package::Package` (open, verify, load); Python side: `export/package.py`.
+  - Rust side: `package::Package` (open, verify, load); Python side:
+    `transcribe_model_mlx.package` (`packages/model-mlx`).
 
 ## 4. What supporting this set requires
 
@@ -149,9 +150,9 @@ Decoding strategy decides most of the work. Models in the same family share a de
 
 ### 4.2 Per family
 
-1. **Exporter** (`packages/model-darwin/export/`) that builds the model in MLX Python and
-   writes `.mlxfn` graphs, verified token for token (or by word error rate) against the
-   reference implementation:
+1. **Exporter** (`packages/model-mlx`: `models/<arch>.py` + `export/<arch>.py`) that builds
+   the model in MLX Python and writes a model package, verified token for token (or by word
+   error rate) against the reference implementation:
    - Parakeet: start from `senstella/parakeet-mlx`; reference NVIDIA NeMo.
    - Nemotron: NeMo; no MLX port is known, so port it or use Core ML (4.4).
    - Cohere, Qwen3-ASR: Hugging Face transformers; port to MLX or use Core ML.

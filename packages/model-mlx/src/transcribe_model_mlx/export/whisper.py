@@ -1,6 +1,6 @@
-"""Export OpenAI Whisper checkpoints for `transcribe-model-darwin`.
+"""Exports OpenAI Whisper checkpoints as model packages for `transcribe-model-darwin`.
 
-For each model writes the package (`docs/model-format.md`) `models/whisper-<name>/`:
+For each checkpoint writes the package (`docs/model-format.md`) `models/whisper-<name>/`:
 
     manifest.json         package identity, files, sizes and SHA-256
     config.json           dimensions, special tokens, languages, decoding rules
@@ -15,12 +15,12 @@ implementation: log-mel and encoder outputs, language detection, and a greedy de
 mirrors the Rust decoder must reproduce `whisper.decode` token for token. Graphs are exported
 per device because an `.mlxfn` records the stream (GPU/CPU) its graph runs on.
 
-Usage: uv run export_whisper.py tiny.en tiny [--device gpu,cpu] [--out ../models]
+Usage: transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models]
 """
 
 from __future__ import annotations
 
-import argparse
+import dataclasses
 import json
 import time
 import urllib.request
@@ -32,21 +32,37 @@ import numpy as np
 import torch
 import whisper
 
-import package
-import whisper_mlx as wm
+from transcribe_model_mlx import package, paths
+from transcribe_model_mlx.models import whisper as wm
 
-PACKAGE = Path(__file__).resolve().parents[1]
-TESTDATA = PACKAGE / "testdata"
 JFK_URL = "https://github.com/openai/whisper/raw/main/tests/jfk.flac"
-FORMAT = 1
+REFERENCE_AUDIO = "testdata/jfk.wav"  # relative to the repository root
+
+
+def load_checkpoint(name: str) -> tuple[whisper.Whisper, wm.Model]:
+    """Loads an OpenAI checkpoint; returns the PyTorch model (reference) and the MLX model."""
+    reference = whisper.load_model(name, device="cpu").float().eval()
+    weights = {}
+    for key, value in reference.state_dict().items():
+        array = value.detach().numpy()
+        if key.endswith(("conv1.weight", "conv2.weight")):
+            array = np.ascontiguousarray(array.transpose(0, 2, 1))  # [out, in, k] -> [out, k, in]
+        weights[key] = mx.array(array)
+    weights["encoder.positional_embedding"] = mx.array(reference.encoder.positional_embedding.numpy())
+    assets = Path(whisper.__file__).parent / "assets"
+    weights["frontend.mel_filters"] = mx.array(np.load(assets / "mel_filters.npz")[f"mel_{reference.dims.n_mels}"])
+    model = wm.Model(wm.Dims(**dataclasses.asdict(reference.dims)), weights)
+    mx.eval(model.weights)
+    return reference, model
 
 
 def reference_audio() -> np.ndarray:
-    """testdata/jfk.wav (16 kHz mono int16, as `whisper.load_audio` decodes it)."""
-    wav = TESTDATA / "jfk.wav"
+    """testdata/jfk.wav (16 kHz mono int16, as `whisper.load_audio` decodes it); downloaded
+    and converted on first use."""
+    wav = paths.repo_root() / REFERENCE_AUDIO
     if not wav.exists():
-        TESTDATA.mkdir(parents=True, exist_ok=True)
-        flac = TESTDATA / "jfk.flac"
+        wav.parent.mkdir(parents=True, exist_ok=True)
+        flac = wav.with_suffix(".flac")
         with urllib.request.urlopen(JFK_URL) as response:
             flac.write_bytes(response.read())
         samples = whisper.load_audio(str(flac))  # int16 / 32768 via ffmpeg
@@ -70,7 +86,7 @@ def decoding_config(reference: whisper.Whisper) -> dict:
     )
     options = whisper.DecodingOptions(language="en", without_timestamps=True, fp16=False)
     task = whisper.decoding.DecodingTask(reference, options)
-    languages = dict(zip(tokenizer.all_language_codes, tokenizer.all_language_tokens))
+    languages = dict(zip(tokenizer.all_language_codes, tokenizer.all_language_tokens, strict=True))
     return {
         "multilingual": multilingual,
         "tokens": {
@@ -163,19 +179,19 @@ def verify(out: Path, reference: whisper.Whisper, model: wm.Model, config: dict,
     assert mel_err < 1e-3 and enc_err < 5e-2, (mel_err, enc_err)
     assert language == "en", language
     assert tokens == list(expected.tokens), (tokens, expected.tokens)
-    return {"audio": "testdata/jfk.wav", "language": language, "text": text, "tokens": tokens}
+    return {"audio": REFERENCE_AUDIO, "language": language, "text": text, "tokens": tokens}
 
 
-def export(name: str, devices: list[str], root: Path) -> None:
+def export(name: str, devices: list[str], root: Path) -> Path:
+    """Exports checkpoint `name` (e.g. `tiny.en`) to `root/whisper-<name>` and verifies it."""
     print(f"whisper {name}")
-    reference, model = wm.load(name)
+    reference, model = load_checkpoint(name)
     out = root / f"whisper-{name}"
     decoding, tokenizer = decoding_config(reference)
-    d = model.dims
     config = {
         "sample_rate": wm.SAMPLE_RATE,
         "chunk_samples": wm.CHUNK_SAMPLES,
-        "dims": {k: getattr(d, k) for k in d.__dataclass_fields__},
+        "dims": dataclasses.asdict(model.dims),
         **decoding,
     }
     encoder_args, decoder_args = wm.example_inputs(model)
@@ -204,17 +220,4 @@ def export(name: str, devices: list[str], root: Path) -> None:
     weights = sum(f["bytes"] for f in manifest["weights"]["files"]) / 2**20
     graphs = sum(f["bytes"] for g in manifest["graphs"] for f in g["files"].values()) / 2**10
     print(f"  wrote {out} (weights {weights:.0f} MiB, graphs {graphs:.0f} KiB; {seconds} s)")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("models", nargs="+", help="Whisper checkpoint names, e.g. tiny.en tiny base.en")
-    parser.add_argument("--device", default="gpu,cpu")
-    parser.add_argument("--out", type=Path, default=PACKAGE / "models")
-    args = parser.parse_args()
-    for name in args.models:
-        export(name, args.device.split(","), args.out)
-
-
-if __name__ == "__main__":
-    main()
+    return out

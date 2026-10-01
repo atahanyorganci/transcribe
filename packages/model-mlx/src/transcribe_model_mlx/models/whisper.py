@@ -12,17 +12,17 @@ state dict plus `frontend.mel_filters`), so exported graphs hold no tensors.
   cache is updated with a positional `where` and attention is masked additively, so no shape
   depends on the decoding step. Returns logits `[1, 1, n_vocab]` and the updated cache.
 
-Weights come from the OpenAI checkpoints (`whisper.load_model`) in float32.
+Only needs mlx and numpy; `transcribe_model_mlx.export.whisper` converts the OpenAI
+checkpoints.
 """
 
 from __future__ import annotations
 
 import math
-import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
 import mlx.core as mx
 import numpy as np
-import whisper
 
 SAMPLE_RATE = 16_000
 N_FFT = 400
@@ -31,14 +31,34 @@ CHUNK_SAMPLES = 30 * SAMPLE_RATE
 LN_EPS = 1e-5
 
 
+@dataclass(frozen=True)
+class Dims:
+    """Model dimensions, as OpenAI's `whisper.model.ModelDimensions`."""
+
+    n_mels: int
+    n_audio_ctx: int
+    n_audio_state: int
+    n_audio_head: int
+    n_audio_layer: int
+    n_vocab: int
+    n_text_ctx: int
+    n_text_state: int
+    n_text_head: int
+    n_text_layer: int
+
+
+def hann_window() -> mx.array:
+    """Periodic Hann window `[N_FFT]`, as `torch.hann_window`."""
+    return mx.array(0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT), dtype=mx.float32)
+
+
 @dataclass
 class Model:
-    name: str
-    dims: whisper.model.ModelDimensions
-    # Every tensor: checkpoint parameters (conv kernels in MLX layout) and
-    # `frontend.mel_filters` [n_mels, N_FFT // 2 + 1].
+    dims: Dims
+    # Every tensor: checkpoint parameters (conv kernels in MLX layout `[out, kernel, in]`)
+    # and `frontend.mel_filters` [n_mels, N_FFT // 2 + 1].
     weights: dict[str, mx.array]
-    window: mx.array  # periodic Hann, [N_FFT]; a small graph constant
+    window: mx.array = field(default_factory=hann_window)  # a small graph constant
 
     def encoder_fn(self):
         """`fn(audio, **weights) -> (cross_k, cross_v)`."""
@@ -56,24 +76,6 @@ class Model:
             return decoder(self, weights, positions, *args)
 
         return fn
-
-
-def load(name: str) -> tuple[whisper.Whisper, Model]:
-    """Loads an OpenAI checkpoint; returns the PyTorch model (reference) and MLX weights."""
-    reference = whisper.load_model(name, device="cpu").float().eval()
-    params = {}
-    for key, value in reference.state_dict().items():
-        array = value.detach().numpy()
-        if key.endswith(("conv1.weight", "conv2.weight")):
-            array = np.ascontiguousarray(array.transpose(0, 2, 1))  # [out, in, k] -> [out, k, in]
-        params[key] = mx.array(array)
-    params["encoder.positional_embedding"] = mx.array(reference.encoder.positional_embedding.numpy())
-    assets = os.path.join(os.path.dirname(whisper.__file__), "assets", "mel_filters.npz")
-    params["frontend.mel_filters"] = mx.array(np.load(assets)[f"mel_{reference.dims.n_mels}"])
-    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT)
-    model = Model(name, reference.dims, params, mx.array(window, dtype=mx.float32))
-    mx.eval(model.weights)
-    return reference, model
 
 
 def log_mel(m: Model, p: dict, audio: mx.array) -> mx.array:

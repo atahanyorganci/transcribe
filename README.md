@@ -5,11 +5,16 @@ run natively from Rust behind a platform-independent trait.
 
 ## Layout
 
-| Package | Crate | Purpose |
+| Package | Name | Purpose |
 | --- | --- | --- |
-| [`packages/core`](packages/core) | `transcribe-core` | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript` |
-| [`packages/mlx`](packages/mlx) | `transcribe-mlx` | Safe Rust bindings to MLX (via the vendored C API, mlx-c) and the MLX thread runtime |
-| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` | `Transcriber` implementations for Apple silicon (Whisper) on `transcribe-mlx`; Python exporters in `export/` |
+| [`packages/core`](packages/core) | `transcribe-core` (Rust) | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript` |
+| [`packages/mlx`](packages/mlx) | `transcribe-mlx` (Rust) | Safe Rust bindings to MLX (via the vendored C API, mlx-c) and the MLX thread runtime |
+| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper) on `transcribe-mlx`; loads model packages |
+| [`packages/model-mlx`](packages/model-mlx) | `transcribe-model-mlx` (Python) | MLX model implementations and exporters (`transcribe-export`) that write model packages |
+
+The repository is a Cargo workspace and a uv workspace (`pyproject.toml`, one `.venv` at the
+root). Exported packages go to `models/` and test audio to `testdata/` at the root; both are
+gitignored and shared by the exporters and the Rust tests.
 
 Why MLX exports: see [docs/benchmarks](docs/benchmarks/2026-10-01-whisper-export-routes.md).
 How models are packaged and distributed: [docs/model-format.md](docs/model-format.md).
@@ -17,19 +22,21 @@ How models are packaged and distributed: [docs/model-format.md](docs/model-forma
 ## Development
 
 `nix develop` provides the Rust toolchain, `uv`, and a prebuilt MLX 0.32.3 (the `mlx-metal`
-wheel, `nix/mlx.nix`) as `$MLX_DIR`, which `transcribe-mlx` compiles mlx-c against.
+wheel, `nix/mlx.nix`) as `$MLX_DIR`, which `transcribe-mlx` compiles mlx-c against. The
+Python side pins the same MLX (`packages/model-mlx/pyproject.toml`).
 
 ```sh
-# Export model packages (OpenAI checkpoints -> weights + MLX graphs), verified against
-# PyTorch token for token.
-cd packages/model-darwin/export
-uv run export_whisper.py tiny.en tiny          # also: base.en small large-v3-turbo ...
-cd -
+# Export model packages (OpenAI checkpoints -> weights + MLX graphs) into models/, verified
+# against PyTorch token for token.
+uv sync
+uv run transcribe-export whisper tiny.en tiny   # also: base.en small large-v3-turbo ...
 
 cargo test --workspace                          # model tests are skipped without exports
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
-  packages/model-darwin/models/whisper-tiny.en packages/model-darwin/testdata/jfk.wav
+  models/whisper-tiny.en testdata/jfk.wav
 
+uv run pytest
+nix fmt                                         # alejandra, deadnix, ruff (format + check), …
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check licenses
