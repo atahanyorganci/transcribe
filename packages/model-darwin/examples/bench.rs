@@ -14,7 +14,9 @@
 //! - real-time factor (processing time ÷ audio duration, lower is faster) per clip.
 //!
 //! Each clip is transcribed once to warm up, then `--runs` times (default 2); the fastest
-//! run counts. The first line names the machine class (chip, GPU cores, memory, macOS, MLX):
+//! run counts. `--loop SECONDS` instead transcribes the first clip with the first package
+//! repeatedly for that long after a warm-up and prints the count (sustained load, e.g. for
+//! power measurements with `powermetrics`). The first line names the machine class (chip, GPU cores, memory, macOS, MLX):
 //! timings are only comparable on the same class, and only with an otherwise idle GPU
 //! (lesson `REC-L-0003`). Defaults to `testdata/jfk.wav` and `testdata/librispeech-long.wav`
 //! (written by `transcribe-eval --set librispeech-long`).
@@ -68,6 +70,35 @@ fn machine_class() -> String {
     let macos = command("sw_vers", &["-productVersion"]);
     let mlx = transcribe_mlx::version().unwrap_or_default();
     format!("{chip}, {gpu_cores}-core GPU, {memory}, macOS {macos}, MLX {mlx}")
+}
+
+/// Transcribes `clip` repeatedly for `seconds` after one warm-up and prints a JSON line.
+fn sustained(dir: &Path, device: Device, clip: &Clip, seconds: f64) -> Result<(), Box<dyn Error>> {
+    let mut model = AnyModel::load(
+        dir,
+        LoadOptions {
+            device,
+            ..LoadOptions::default()
+        },
+    )?;
+    let audio = Audio::new(&clip.samples, 16_000);
+    let options = TranscribeOptions {
+        language: Some("en".to_owned()),
+        ..TranscribeOptions::default()
+    };
+    model.transcribe(audio, &options)?;
+    let start = Instant::now();
+    let mut count = 0;
+    while start.elapsed().as_secs_f64() < seconds {
+        model.transcribe(audio, &options)?;
+        count += 1;
+    }
+    println!(
+        r#"{{"loop_transcriptions": {count}, "loop_seconds": {}, "audio_seconds": {}}}"#,
+        start.elapsed().as_secs_f64(),
+        audio.duration().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn mib(bytes: usize) -> f64 {
@@ -175,10 +206,10 @@ fn bench(
 fn main() -> Result<(), Box<dyn Error>> {
     // SAFETY: first thing in `main`, before any other thread exists.
     unsafe { runtime::limit_command_buffers(runtime::RECOMMENDED_MAX_MB_PER_BUFFER)? };
-    let usage =
-        "usage: bench [--device gpu|cpu|both] [--runs N] [--audio a.wav,b.wav] <package>...";
+    let usage = "usage: bench [--device gpu|cpu|both] [--runs N | --loop SECONDS] [--audio a.wav,b.wav] <package>...";
     let mut devices = vec![Device::Gpu];
     let mut runs = 2;
+    let mut loop_seconds: Option<f64> = None;
     let mut audio = vec![
         PathBuf::from("testdata/jfk.wav"),
         PathBuf::from("testdata/librispeech-long.wav"),
@@ -196,6 +227,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
             "--runs" => runs = args.next().ok_or(usage)?.parse()?,
+            "--loop" => loop_seconds = Some(args.next().ok_or(usage)?.parse()?),
             "--audio" => {
                 audio = args
                     .next()
@@ -224,6 +256,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    if let Some(seconds) = loop_seconds {
+        return sustained(&packages[0], devices[0], &clips[0], seconds);
+    }
 
     let clip_columns: Vec<String> = clips
         .iter()
