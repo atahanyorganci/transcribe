@@ -1,4 +1,4 @@
-//! Transcribes a 16 kHz WAV file.
+//! Transcribes a 16 kHz WAV file with any package (Whisper or Parakeet).
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example transcribe -- \
@@ -12,7 +12,7 @@
 use std::{error::Error, path::PathBuf, time::Instant};
 
 use transcribe_core::{Audio, Task, TranscribeOptions, Transcriber};
-use transcribe_model_darwin::{Device, Whisper, WhisperOptions};
+use transcribe_model_darwin::{AnyModel, Device, LoadOptions};
 
 fn read_wav(path: &PathBuf) -> Result<(Vec<f32>, u32), Box<dyn Error>> {
     let mut reader = hound::WavReader::open(path)?;
@@ -47,26 +47,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let model = PathBuf::from(args.next().ok_or(usage)?);
     let audio_path = PathBuf::from(args.next().ok_or(usage)?);
     let mut options = TranscribeOptions::default();
-    let mut whisper_options = WhisperOptions::default();
+    let mut load_options = LoadOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--language" => options.language = Some(args.next().ok_or(usage)?),
             "--translate" => options.task = Task::Translate,
             "--no-timestamps" => options.timestamps = false,
-            "--cpu" => whisper_options.device = Device::Cpu,
-            "--no-compile" => whisper_options.compile = false,
+            "--cpu" => load_options.device = Device::Cpu,
+            "--no-compile" => load_options.compile = false,
             _ => return Err(usage.into()),
         }
     }
 
     let (samples, sample_rate) = read_wav(&audio_path)?;
     let t = Instant::now();
-    let mut whisper = Whisper::load(&model, whisper_options)?;
+    let mut model = AnyModel::load(&model, load_options)?;
     let load = t.elapsed();
 
     let audio = Audio::new(&samples, sample_rate);
     let t = Instant::now();
-    let transcript = whisper.transcribe(audio, &options)?;
+    let transcript = model.transcribe(audio, &options)?;
     let elapsed = t.elapsed();
 
     for segment in &transcript.segments {
@@ -79,8 +79,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     eprintln!(
         "{} on {:?} | language {} | load {:.0} ms | transcribe {:.0} ms for {:.1} s of audio ({:.0}× real time)",
-        whisper.info().name,
-        whisper_options.device,
+        model.info().name,
+        load_options.device,
         transcript.language.as_deref().unwrap_or("?"),
         load.as_secs_f64() * 1e3,
         elapsed.as_secs_f64() * 1e3,

@@ -11,6 +11,8 @@
 //! - [`Parakeet`]: NVIDIA Parakeet TDT 0.6B v2 and v3, GPU only, exported with
 //!   `transcribe-export parakeet`.
 //!
+//! [`AnyModel`] loads a package with the implementation for its architecture.
+//!
 //! Models are `Send + Sync` handles: their graphs live on the MLX thread
 //! ([`transcribe_mlx::runtime`]), because MLX binds streams to threads and exported graphs
 //! refer to the streams they were traced on.
@@ -19,11 +21,13 @@
 
 #![cfg(target_os = "macos")]
 
+mod any;
 mod common;
 pub mod package;
 pub mod parakeet;
 pub mod whisper;
 
+pub use any::{AnyError, AnyModel, LoadOptions};
 pub use common::{DEFAULT_CACHE_LIMIT, Stats};
 pub use package::{Package, PackageError};
 pub use parakeet::{Parakeet, ParakeetError, ParakeetOptions};

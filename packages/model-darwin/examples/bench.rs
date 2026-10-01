@@ -1,4 +1,4 @@
-//! Benchmarks Whisper packages and prints a Markdown table.
+//! Benchmarks packages of any architecture (Whisper, Parakeet) and prints a Markdown table.
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example bench -- \
@@ -27,7 +27,7 @@ use std::{
 
 use transcribe_core::{Audio, TranscribeOptions, Transcriber};
 use transcribe_mlx::{memory, runtime};
-use transcribe_model_darwin::{Device, Package, Stats, Whisper, WhisperOptions};
+use transcribe_model_darwin::{AnyModel, Device, LoadOptions, Package, Stats};
 
 fn read_wav(path: &Path) -> Result<Vec<f32>, Box<dyn Error>> {
     let mut reader = hound::WavReader::open(path)?;
@@ -88,20 +88,27 @@ fn bench(
     device: Device,
     clips: &[Clip],
     runs: usize,
-) -> Result<String, Box<dyn Error>> {
+) -> Result<Option<String>, Box<dyn Error>> {
     let package = Package::open(dir)?;
+    if !package.devices().contains(&device) {
+        eprintln!(
+            "  {}: no {device:?} graphs, skipped",
+            package.manifest().name
+        );
+        return Ok(None);
+    }
     let size: u64 = package.files(device)?.iter().map(|f| f.bytes).sum();
     runtime::run(|| {
         memory::clear_cache()?;
         memory::reset_peak()
     })?;
     let start = Instant::now();
-    let mut whisper = Whisper::load(
+    let mut model = AnyModel::load(
         dir,
-        WhisperOptions {
+        LoadOptions {
             device,
             track_memory: true,
-            ..WhisperOptions::default()
+            ..LoadOptions::default()
         },
     )?;
     let load = start.elapsed();
@@ -115,14 +122,14 @@ fn bench(
     let mut totals = Stats::default();
     for clip in clips {
         let audio = Audio::new(&clip.samples, 16_000);
-        whisper.transcribe(audio, &options)?;
+        model.transcribe(audio, &options)?;
         let mut best: Option<(Duration, Stats)> = None;
         for _ in 0..runs {
             let start = Instant::now();
-            whisper.transcribe(audio, &options)?;
+            model.transcribe(audio, &options)?;
             let elapsed = start.elapsed();
             if best.is_none_or(|(b, _)| elapsed < b) {
-                best = Some((elapsed, whisper.stats()));
+                best = Some((elapsed, model.stats()));
             }
         }
         let (elapsed, stats) = best.expect("at least one run");
@@ -146,10 +153,10 @@ fn bench(
         );
     }
     let cached = runtime::run(memory::cache)?;
-    whisper.release_memory()?;
-    drop(whisper);
+    model.release_memory()?;
+    drop(model);
     let above = |peak: usize| mib(peak.saturating_sub(loaded));
-    Ok(format!(
+    Ok(Some(format!(
         "| {} | {} | {:.0} | {:.2} | {:.0} | +{:.0} | +{:.0} | {:.0} | {:.1} | {:.2} | {} |",
         package.manifest().name,
         format!("{device:?}").to_lowercase(),
@@ -162,7 +169,7 @@ fn bench(
         ms(totals.encode) / totals.windows.max(1) as f64,
         ms(totals.decode) / totals.tokens.max(1) as f64,
         rtfs.join(" | "),
-    ))
+    )))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -240,7 +247,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
     for dir in &packages {
         for &device in &devices {
-            rows.push(bench(dir, device, &clips, runs)?);
+            rows.extend(bench(dir, device, &clips, runs)?);
         }
     }
     println!("Machine: {}\n", runtime::run(machine_class));
