@@ -12,7 +12,75 @@ with segment timestamps (see `PLAN-fluid-voice-models.md` §1–2):
 | Whisper Large Turbo | `large-v3-turbo` | 845 MiB |
 | Whisper Large | `large-v3` | 1.55 GiB |
 
-We have exported and tested only `tiny` and `tiny.en` (fp32, greedy, no timestamps, fixed
+## Status (2026-10-01)
+
+Phases A–D are implemented. Results are below; the optional D5 items 2–4 and the clean
+speed benchmark are open.
+
+**A. Every size.** All 10 fp32 checkpoints export and match PyTorch token for token,
+without and with timestamps: `tiny`, `base`, `small` and `medium` (each also `.en`),
+`large-v3-turbo` and `large-v3`. There were no near-ties. The largest relative encoder error
+is 5.3e-4 (turbo); the limit is 1e-3. One bug was fixed: Python calls take at most 1024
+keyword arguments, and large-v3 has more weights. `large-v1/v2` are not exported.
+
+**B. Evaluation.** `transcribe-eval` on LibriSpeech-200, greedy, fp32:
+
+| Model | WER, ours | WER, openai-whisper |
+|---|---|---|
+| tiny | 7.75 % | 7.75 % |
+| base | 4.45 % | 4.45 % |
+| small | 3.58 % | 3.58 % |
+
+**C. Quantization.** WER change against each size's fp32 package (LibriSpeech-200; large-v3
+on the first 20 utterances only):
+
+| Size | fp32 WER | f16 | q8 | q4 | q8 size |
+|---|---|---|---|---|---|
+| tiny | 7.75 % | +0.00 pp | −0.16 | **+5.52** | 41 MiB |
+| base | 4.45 % | +0.05 | +0.08 | **+1.10** | 77 MiB |
+| small | 3.58 % | −0.03 | +0.00 | +0.05 | 251 MiB |
+| medium | 2.83 % | +0.00 | +0.03 | −0.10 | 782 MiB |
+| large-v3-turbo | 2.04 % | +0.05 | +0.08 | +0.18 | 830 MiB |
+| large-v3 (20 utt.) | 0.65 % | +0.00 | +0.00 | +0.22 | 1.6 GiB |
+
+- Every size meets the f16 limit (≤ 0.1 pp) and the q8 limit (≤ 0.3 pp).
+- q4 is not usable for `tiny`/`base`, and is within noise from `small` up.
+- **Defaults:** q8 for every size (FluidVoice ships Q8_0: 845 MiB turbo, 1.55 GiB
+  large-v3); q4 is an option for `small` and larger.
+
+**D. Timestamps.**
+- **Sampler:** `sample` equals openai-whisper's logit filters and `GreedyDecoder` (token
+  and log-probability) on more than 1000 random steps.
+- **Window decoding:** timestamped decoding of the reference clip matches PyTorch token for
+  token at every size and precision.
+- **Rust:** reproduces every reference case on GPU and CPU, including 54 timestamped
+  segments of the 4-minute clip.
+- **Long-form vs `whisper.transcribe`** on the 4-minute clip:
+
+  | Model | WER, ours | WER, OpenAI | Segments | Median boundary difference |
+  |---|---|---|---|---|
+  | tiny.en | 2.37 % | 2.37 % | 52 / 52 | — |
+  | tiny | 5.84 % | 5.68 % | 54 / 54 | 0.00 s |
+
+  Larger sizes were not run, for time.
+- **D5:** item 1 (no-speech skip) is done. Items 2–4 are open.
+
+**Open:**
+- **Speed:** one medium decoder step takes ~45–90 ms. It reads ~2 GB (weights and
+  cross-attention K/V), which is ~5 ms at 400 GB/s. Suspect: the whole 448-slot
+  self-attention cache is copied every step (`where` + `stack`). Profile on an idle GPU
+  with `examples/bench.rs`, then write the speed table (A4/C5).
+- **Reference flake at 4 bits:** `whisper-base-q4` on the GPU omits one comma, in segment 2
+  of the long clip, that the Python reference has. Rust compiles GPU graphs (fused
+  kernels), while the Python decoder that writes `reference.json` runs them uncompiled, so
+  near-ties can flip. Every fp32/f16/q8 case and every CPU case matches. Fix: write the
+  references with compiled graphs for the GPU, or keep per-device references.
+- Long-form comparison for `base` and larger.
+- `large-v3` quantization on all 200 utterances.
+
+---
+
+We had exported and tested only `tiny` and `tiny.en` (fp32, greedy, no timestamps, fixed
 30 s windows). Matching FluidVoice takes four phases, in this order:
 
 | Phase | Result | Depends on | Size |
