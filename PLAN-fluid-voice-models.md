@@ -207,6 +207,8 @@ bindings are cheap to add: `objc2-core-ml` worked in the export-route study.
 
 ### 4.5 All Whisper sizes
 
+Detailed plan, including quantization and timestamps: [`PLAN-whisper-parity.md`](PLAN-whisper-parity.md).
+
 - **What already works:** the exporter reads every size-dependent value from the
   checkpoint (`dims`, `n_mels` 80/128, `num_languages`, special tokens). The Rust side reads
   them from `config.json`. Large-v3's extra language (`yue`) and token shift come from the
