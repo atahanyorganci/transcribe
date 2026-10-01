@@ -1,6 +1,8 @@
 """`transcribe-export`: exports checkpoints as model packages.
 
     transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models] [--bits 8] [--dtype float16]
+    transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--out models] [--bits 8] [--dtype float16]
+    transcribe-export references models/<package>...
 
 Architecture modules are imported on demand, so their heavy dependencies (PyTorch for the
 references) only load when used.
@@ -30,18 +32,31 @@ def _export_whisper(args: argparse.Namespace) -> None:
         whisper.export(name, devices, args.out, precision)
 
 
+def _export_parakeet(args: argparse.Namespace) -> None:
+    from transcribe_model_mlx.export import parakeet
+
+    precision = parakeet.Precision(
+        dtype=args.dtype or ("float16" if args.bits else "float32"),
+        bits=args.bits,
+        group_size=args.group_size,
+    )
+    for name in args.models:
+        parakeet.export(name, args.out, precision)
+
+
 def _write_references(args: argparse.Namespace) -> None:
+    import importlib
     import json
     import time
 
+    modules = {"whisper": "whisper", "parakeet-tdt": "parakeet"}
     for directory in args.packages:
         architecture = json.loads((directory / "manifest.json").read_text())["architecture"]
-        if architecture != "whisper":
+        if architecture not in modules:
             raise SystemExit(f"{directory}: no reference cases for architecture {architecture!r}")
-        from transcribe_model_mlx.export import whisper
-
+        module = importlib.import_module(f"transcribe_model_mlx.export.{modules[architecture]}")
         start = time.perf_counter()
-        whisper.write_references(directory)
+        module.write_references(directory)
         print(f"{directory.name}: reference.json ({time.perf_counter() - start:.0f} s)", flush=True)
 
 
@@ -68,10 +83,22 @@ def main(argv: list[str] | None = None) -> None:
     whisper.add_argument("--keep-embedding", action="store_true", help="do not quantize the token embedding")
     whisper.set_defaults(run=_export_whisper)
 
-    for subparser in (whisper,):
-        subparser.add_argument(
-            "--device", type=_devices, help="devices to export graphs for (default gpu,cpu; gpu when quantized)"
-        )
+    whisper.add_argument(
+        "--device", type=_devices, help="devices to export graphs for (default gpu,cpu; gpu when quantized)"
+    )
+
+    parakeet = architectures.add_parser("parakeet", help="NVIDIA Parakeet TDT checkpoints (GPU graphs only)")
+    parakeet.add_argument("models", nargs="+", choices=["tdt-0.6b-v2", "tdt-0.6b-v3"], help="checkpoint names")
+    parakeet.add_argument(
+        "--dtype",
+        choices=["float32", "float16", "bfloat16"],
+        help="compute dtype (default float32, float16 with --bits)",
+    )
+    parakeet.add_argument("--bits", type=int, choices=[4, 8], help="quantize the encoder's linear layers")
+    parakeet.add_argument("--group-size", type=int, default=64, choices=[32, 64, 128], help="quantization group size")
+    parakeet.set_defaults(run=_export_parakeet)
+
+    for subparser in (whisper, parakeet):
         subparser.add_argument(
             "--out", type=Path, default=paths.models_dir(), help="output directory (default: <repo>/models)"
         )
