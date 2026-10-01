@@ -1,17 +1,19 @@
 """Export OpenAI Whisper checkpoints for `transcribe-model-darwin`.
 
-For each model writes `models/whisper-<name>/`:
+For each model writes the package (`docs/model-format.md`) `models/whisper-<name>/`:
 
+    manifest.json         package identity, files, sizes and SHA-256
     config.json           dimensions, special tokens, languages, decoding rules
     vocab.tiktoken        byte-level BPE vocabulary (`<base64 bytes> <rank>` per line)
-    <device>/encoder.mlxfn   audio [480000] f32 -> cross_k, cross_v
-    <device>/decoder.mlxfn   one decoder step with a preallocated KV cache
-    reference.json        expected greedy transcript of testdata/jfk.wav
+    weights.safetensors   checkpoint tensors (float32) and the mel filter bank
+    graphs/mlx-<major.minor>/<device>/encoder.mlxfn   audio [480000] f32 -> cross_k, cross_v
+    graphs/mlx-<major.minor>/<device>/decoder.mlxfn   one decoder step with a preallocated KV cache
 
-and verifies the exported graphs against the PyTorch reference implementation: log-mel and
-encoder outputs, language detection, and a greedy decode that mirrors the Rust decoder must
-reproduce `whisper.decode` token for token. Exports are per device because an `.mlxfn`
-records the stream (GPU/CPU) its graph runs on.
+plus `reference.json` (not part of the package): the expected greedy transcript of
+testdata/jfk.wav. The exported graphs are verified against the PyTorch reference
+implementation: log-mel and encoder outputs, language detection, and a greedy decode that
+mirrors the Rust decoder must reproduce `whisper.decode` token for token. Graphs are exported
+per device because an `.mlxfn` records the stream (GPU/CPU) its graph runs on.
 
 Usage: uv run export_whisper.py tiny.en tiny [--device gpu,cpu] [--out ../models]
 """
@@ -20,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import time
 import urllib.request
 import wave
@@ -31,6 +32,7 @@ import numpy as np
 import torch
 import whisper
 
+import package
 import whisper_mlx as wm
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -138,11 +140,11 @@ def greedy(encoder, decoder, dims, config: dict, audio: np.ndarray) -> tuple[str
 def verify(out: Path, reference: whisper.Whisper, model: wm.Model, config: dict, tokenizer) -> dict:
     audio = whisper.pad_or_trim(reference_audio())
     mx.set_default_device(mx.gpu)
-    encoder = mx.import_function(str(out / "gpu" / "encoder.mlxfn"))
-    decoder = mx.import_function(str(out / "gpu" / "decoder.mlxfn"))
+    graphs = package.load_graphs(out, "gpu")
+    encoder, decoder = graphs["encoder"], graphs["decoder"]
 
     mel_ref = whisper.log_mel_spectrogram(torch.from_numpy(audio), n_mels=model.dims.n_mels)
-    mel = np.array(wm.log_mel(model, mx.array(audio)))[0].T
+    mel = np.array(wm.log_mel(model, model.weights, mx.array(audio)))[0].T
     mel_err = float(np.abs(mel - mel_ref.numpy()).max())
 
     with torch.inference_mode():
@@ -168,41 +170,40 @@ def export(name: str, devices: list[str], root: Path) -> None:
     print(f"whisper {name}")
     reference, model = wm.load(name)
     out = root / f"whisper-{name}"
-    shutil.rmtree(out, ignore_errors=True)
-    config_extra, tokenizer = decoding_config(reference)
-
-    seconds = {}
-    for device in devices:
-        mx.set_default_device(mx.gpu if device == "gpu" else mx.cpu)
-        (out / device).mkdir(parents=True)
-        encoder_args, decoder_args = wm.example_inputs(model)
-        for graph, fn, args in [("encoder", model.encoder_fn(), encoder_args), ("decoder", model.decoder_fn(), decoder_args)]:
-            t = time.perf_counter()
-            mx.export_function(str(out / device / f"{graph}.mlxfn"), fn, *args)
-            seconds[f"{device}/{graph}"] = round(time.perf_counter() - t, 2)
-
-    encoding = "multilingual" if reference.is_multilingual else "gpt2"
-    assets = Path(whisper.__file__).parent / "assets"
-    shutil.copy(assets / f"{encoding}.tiktoken", out / "vocab.tiktoken")
+    decoding, tokenizer = decoding_config(reference)
     d = model.dims
     config = {
-        "format": FORMAT,
-        "architecture": "whisper",
-        "name": f"whisper-{name}",
-        "mlx_version": mx.__version__,
-        "devices": devices,
         "sample_rate": wm.SAMPLE_RATE,
         "chunk_samples": wm.CHUNK_SAMPLES,
         "dims": {k: getattr(d, k) for k in d.__dataclass_fields__},
-        **config_extra,
+        **decoding,
     }
-    (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+    encoder_args, decoder_args = wm.example_inputs(model)
+    encoding = "multilingual" if reference.is_multilingual else "gpt2"
+    t = time.perf_counter()
+    manifest = package.write(
+        out,
+        name=f"whisper-{name}",
+        architecture="whisper",
+        license="MIT",
+        source=whisper._MODELS[name],
+        config=config,
+        vocabulary=("tiktoken", Path(whisper.__file__).parent / "assets" / f"{encoding}.tiktoken"),
+        weights=model.weights,
+        graphs=[
+            package.Graph("encoder", model.encoder_fn(), encoder_args),
+            package.Graph("decoder", model.decoder_fn(), decoder_args),
+        ],
+        devices=devices,
+    )
+    seconds = round(time.perf_counter() - t, 2)
 
     if "gpu" in devices:
         result = verify(out, reference, model, config, tokenizer)
         (out / "reference.json").write_text(json.dumps(result, indent=2) + "\n")
-    size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file()) / 2**20
-    print(f"  wrote {out} ({size:.0f} MiB; export {seconds})")
+    weights = sum(f["bytes"] for f in manifest["weights"]["files"]) / 2**20
+    graphs = sum(f["bytes"] for g in manifest["graphs"] for f in g["files"].values()) / 2**10
+    print(f"  wrote {out} (weights {weights:.0f} MiB, graphs {graphs:.0f} KiB; {seconds} s)")
 
 
 def main() -> None:

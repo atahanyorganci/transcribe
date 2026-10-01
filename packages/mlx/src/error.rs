@@ -18,6 +18,8 @@ pub enum Error {
     ShapeMismatch { len: usize, shape: Vec<i32> },
     #[error("invalid path {0}: must be valid UTF-8 without NUL bytes")]
     InvalidPath(PathBuf),
+    #[error("invalid name {0:?}: must not contain NUL bytes")]
+    InvalidName(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

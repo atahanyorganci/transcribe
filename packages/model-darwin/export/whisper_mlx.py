@@ -1,5 +1,8 @@
 """OpenAI Whisper in MLX as two static-shape graphs, for export to `.mlxfn`.
 
+Both graphs take every weight as a keyword argument (`**weights`, named as in the OpenAI
+state dict plus `frontend.mel_filters`), so exported graphs hold no tensors.
+
 * `encoder(audio)`: 30 s of 16 kHz mono audio `[480000]` -> per-decoder-layer
   cross-attention keys/values `[n_text_layer, 1, n_audio_ctx, n_text_state]`. Includes the
   log-mel front end (reflect-padded STFT, mel filter bank, Whisper's normalization), so
@@ -17,8 +20,6 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass
-from functools import partial
-
 import mlx.core as mx
 import numpy as np
 import whisper
@@ -34,15 +35,27 @@ LN_EPS = 1e-5
 class Model:
     name: str
     dims: whisper.model.ModelDimensions
-    params: dict[str, mx.array]
-    mel_filters: mx.array  # [n_mels, N_FFT // 2 + 1]
-    window: mx.array  # periodic Hann, [N_FFT]
+    # Every tensor: checkpoint parameters (conv kernels in MLX layout) and
+    # `frontend.mel_filters` [n_mels, N_FFT // 2 + 1].
+    weights: dict[str, mx.array]
+    window: mx.array  # periodic Hann, [N_FFT]; a small graph constant
 
     def encoder_fn(self):
-        return partial(encoder, self)
+        """`fn(audio, **weights) -> (cross_k, cross_v)`."""
+
+        def fn(audio, **weights):
+            return encoder(self, weights, audio)
+
+        return fn
 
     def decoder_fn(self):
-        return partial(decoder, self, mx.arange(self.dims.n_text_ctx, dtype=mx.int32))
+        """`fn(tokens, offset, self_k, self_v, cross_k, cross_v, **weights) -> (logits, self_k, self_v)`."""
+        positions = mx.arange(self.dims.n_text_ctx, dtype=mx.int32)
+
+        def fn(*args, **weights):
+            return decoder(self, weights, positions, *args)
+
+        return fn
 
 
 def load(name: str) -> tuple[whisper.Whisper, Model]:
@@ -56,21 +69,21 @@ def load(name: str) -> tuple[whisper.Whisper, Model]:
         params[key] = mx.array(array)
     params["encoder.positional_embedding"] = mx.array(reference.encoder.positional_embedding.numpy())
     assets = os.path.join(os.path.dirname(whisper.__file__), "assets", "mel_filters.npz")
-    filters = np.load(assets)[f"mel_{reference.dims.n_mels}"]
+    params["frontend.mel_filters"] = mx.array(np.load(assets)[f"mel_{reference.dims.n_mels}"])
     window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT)
-    model = Model(name, reference.dims, params, mx.array(filters), mx.array(window, dtype=mx.float32))
-    mx.eval(model.params)
+    model = Model(name, reference.dims, params, mx.array(window, dtype=mx.float32))
+    mx.eval(model.weights)
     return reference, model
 
 
-def log_mel(m: Model, audio: mx.array) -> mx.array:
+def log_mel(m: Model, p: dict, audio: mx.array) -> mx.array:
     """`whisper.log_mel_spectrogram` for one 30 s window: `[480000]` -> `[1, 3000, n_mels]`."""
     pad = N_FFT // 2
     x = mx.concatenate([audio[1 : pad + 1][::-1], audio, audio[-pad - 1 : -1][::-1]])
     n_frames = 1 + (x.shape[0] - N_FFT) // HOP_LENGTH
     frames = mx.as_strided(x, shape=(n_frames, N_FFT), strides=(HOP_LENGTH, 1))
     power = mx.abs(mx.fft.rfft(frames * m.window)[:-1]) ** 2
-    mel = power @ m.mel_filters.T
+    mel = power @ p["frontend.mel_filters"].T
     log = mx.log10(mx.maximum(mel, 1e-10))
     log = mx.maximum(log, log.max() - 8.0)
     return ((log + 4.0) / 4.0)[None]
@@ -101,9 +114,9 @@ def _attention(q, k, v, n_head: int, mask=None) -> mx.array:
     return o.transpose(0, 2, 1, 3).reshape(b, tq, d)
 
 
-def encoder(m: Model, audio: mx.array) -> tuple[mx.array, mx.array]:
-    p, d = m.params, m.dims
-    x = log_mel(m, audio)  # [1, 3000, n_mels], channels last
+def encoder(m: Model, p: dict, audio: mx.array) -> tuple[mx.array, mx.array]:
+    d = m.dims
+    x = log_mel(m, p, audio)  # [1, 3000, n_mels], channels last
     x = _gelu(mx.conv1d(x, p["encoder.conv1.weight"], padding=1) + p["encoder.conv1.bias"])
     x = _gelu(mx.conv1d(x, p["encoder.conv2.weight"], stride=2, padding=1) + p["encoder.conv2.bias"])
     x = x + p["encoder.positional_embedding"]
@@ -126,8 +139,8 @@ def encoder(m: Model, audio: mx.array) -> tuple[mx.array, mx.array]:
     return cross_k, cross_v
 
 
-def decoder(m: Model, positions, tokens, offset, self_k, self_v, cross_k, cross_v):
-    p, d = m.params, m.dims
+def decoder(m: Model, p: dict, positions, tokens, offset, self_k, self_v, cross_k, cross_v):
+    d = m.dims
     emb = p["decoder.token_embedding.weight"]
     x = emb[tokens] + p["decoder.positional_embedding"][offset]
     write = (positions == offset).reshape(1, d.n_text_ctx, 1)

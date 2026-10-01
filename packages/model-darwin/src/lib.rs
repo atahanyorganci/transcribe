@@ -1,6 +1,10 @@
 //! [`transcribe_core::Transcriber`] implementations for Apple silicon, running models
 //! exported from Python as MLX functions (`.mlxfn`) through [`transcribe_mlx`].
 //!
+//! Models are distributed as [`package`]s: a manifest plus separate configuration,
+//! vocabulary, weights (safetensors) and computation graphs (`.mlxfn`, per device and MLX
+//! version), specified in `docs/model-format.md`.
+//!
 //! - [`Whisper`]: OpenAI Whisper (tiny … large-v3-turbo), exported with
 //!   `export/export_whisper.py`.
 //!
@@ -12,7 +16,9 @@
 
 #![cfg(target_os = "macos")]
 
+pub mod package;
 pub mod whisper;
 
+pub use package::{Package, PackageError};
 pub use transcribe_mlx::Device;
 pub use whisper::{Whisper, WhisperError, WhisperOptions};

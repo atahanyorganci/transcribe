@@ -1,8 +1,8 @@
-//! End-to-end tests against models exported by `export/export_whisper.py`.
+//! End-to-end tests against packages exported by `export/export_whisper.py`.
 //!
-//! Every `models/*/reference.json` is checked: the Rust decoder must reproduce the greedy
-//! transcript (token for token) that the exporter verified against `whisper.decode`.
-//! Tests are skipped when no model has been exported.
+//! Every `models/*/reference.json` is checked on every device the package has graphs for:
+//! the Rust decoder must reproduce the greedy transcript (token for token) that the exporter
+//! verified against `whisper.decode`. Tests are skipped when no model has been exported.
 
 #![cfg(target_os = "macos")]
 
@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use transcribe_core::{Audio, AudioError, Task, TranscribeOptions, Transcriber};
-use transcribe_model_darwin::{Device, Whisper, WhisperError, WhisperOptions};
+use transcribe_model_darwin::{
+    Device, Package, PackageError, Whisper, WhisperError, WhisperOptions,
+};
 
 const SAMPLE_RATE: u32 = 16_000;
 
@@ -61,14 +63,14 @@ fn options(device: Device) -> WhisperOptions {
 fn reproduces_reference_transcripts() {
     for model in models() {
         let reference = json(&model.join("reference.json"));
-        let config = json(&model.join("config.json"));
         let samples = read_wav(&package().join(reference["audio"].as_str().unwrap()));
-        for device in config["devices"].as_array().unwrap() {
-            let device = if device == "gpu" {
-                Device::Gpu
-            } else {
-                Device::Cpu
-            };
+        let devices = Package::open(&model).unwrap().devices();
+        assert!(
+            !devices.is_empty(),
+            "{}: no graphs for this MLX",
+            model.display()
+        );
+        for device in devices {
             let mut whisper = Whisper::load(&model, options(device)).unwrap();
             let transcript = whisper
                 .transcribe(
@@ -95,6 +97,17 @@ fn reproduces_reference_transcripts() {
                 .map(|t| t.as_u64().unwrap() as u32)
                 .collect();
             assert_eq!(transcript.segments[0].tokens, tokens, "{name}");
+        }
+    }
+}
+
+#[test]
+fn exported_packages_verify() {
+    for model in models() {
+        let package = Package::open(&model).unwrap();
+        assert_eq!(package.manifest().architecture, "whisper");
+        for device in package.devices() {
+            package.verify(device).unwrap();
         }
     }
 }
@@ -179,6 +192,6 @@ fn rejects_invalid_requests() {
             package().join("models/does-not-exist"),
             WhisperOptions::default()
         ),
-        Err(WhisperError::Io { .. })
+        Err(WhisperError::Package(PackageError::Io { .. }))
     ));
 }

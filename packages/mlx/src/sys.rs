@@ -27,7 +27,24 @@ handles!(
     mlx_closure,
     mlx_imported_function,
     mlx_string,
+    mlx_closure_kwargs,
+    mlx_map_string_to_array,
+    mlx_map_string_to_string,
 );
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct mlx_map_string_to_array_iterator {
+    pub ctx: *mut c_void,
+    pub map_ctx: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct mlx_map_string_to_string_iterator {
+    pub ctx: *mut c_void,
+    pub map_ctx: *mut c_void,
+}
 
 /// `mlx_dtype` (C enum, declaration order of `mlx/c/array.h`).
 pub type mlx_dtype = c_int;
@@ -38,6 +55,12 @@ pub type mlx_error_handler_func = unsafe extern "C" fn(msg: *const c_char, data:
 pub type mlx_closure_func = unsafe extern "C" fn(
     res: *mut mlx_vector_array,
     input: mlx_vector_array,
+    payload: *mut c_void,
+) -> c_int;
+pub type mlx_closure_kwargs_func = unsafe extern "C" fn(
+    res: *mut mlx_vector_array,
+    input: mlx_vector_array,
+    kwargs: mlx_map_string_to_array,
     payload: *mut c_void,
 ) -> c_int;
 pub type mlx_payload_dtor = unsafe extern "C" fn(payload: *mut c_void);
@@ -171,6 +194,61 @@ unsafe extern "C" {
         input: mlx_vector_array,
     ) -> c_int;
     pub fn mlx_compile(res: *mut mlx_closure, fun: mlx_closure, shapeless: bool) -> c_int;
+    pub fn mlx_closure_kwargs_new_func_payload(
+        fun: mlx_closure_kwargs_func,
+        payload: *mut c_void,
+        dtor: Option<mlx_payload_dtor>,
+    ) -> mlx_closure_kwargs;
+    pub fn mlx_closure_kwargs_free(cls: mlx_closure_kwargs) -> c_int;
+
+    // map.h
+    pub fn mlx_map_string_to_array_new() -> mlx_map_string_to_array;
+    pub fn mlx_map_string_to_array_free(map: mlx_map_string_to_array) -> c_int;
+    pub fn mlx_map_string_to_array_insert(
+        map: mlx_map_string_to_array,
+        key: *const c_char,
+        value: mlx_array,
+    ) -> c_int;
+    pub fn mlx_map_string_to_array_iterator_new(
+        map: mlx_map_string_to_array,
+    ) -> mlx_map_string_to_array_iterator;
+    pub fn mlx_map_string_to_array_iterator_free(it: mlx_map_string_to_array_iterator) -> c_int;
+    /// `0`: `key`/`value` filled; `2`: end of the map; `1`: error.
+    pub fn mlx_map_string_to_array_iterator_next(
+        key: *mut *const c_char,
+        value: *mut mlx_array,
+        it: mlx_map_string_to_array_iterator,
+    ) -> c_int;
+    pub fn mlx_map_string_to_string_new() -> mlx_map_string_to_string;
+    pub fn mlx_map_string_to_string_free(map: mlx_map_string_to_string) -> c_int;
+    pub fn mlx_map_string_to_string_insert(
+        map: mlx_map_string_to_string,
+        key: *const c_char,
+        value: *const c_char,
+    ) -> c_int;
+    pub fn mlx_map_string_to_string_iterator_new(
+        map: mlx_map_string_to_string,
+    ) -> mlx_map_string_to_string_iterator;
+    pub fn mlx_map_string_to_string_iterator_free(it: mlx_map_string_to_string_iterator) -> c_int;
+    /// `0`: `key`/`value` filled; `2`: end of the map; `1`: error.
+    pub fn mlx_map_string_to_string_iterator_next(
+        key: *mut *const c_char,
+        value: *mut *const c_char,
+        it: mlx_map_string_to_string_iterator,
+    ) -> c_int;
+
+    // io.h
+    pub fn mlx_load_safetensors(
+        arrays: *mut mlx_map_string_to_array,
+        metadata: *mut mlx_map_string_to_string,
+        file: *const c_char,
+        s: mlx_stream,
+    ) -> c_int;
+    pub fn mlx_save_safetensors(
+        file: *const c_char,
+        arrays: mlx_map_string_to_array,
+        metadata: mlx_map_string_to_string,
+    ) -> c_int;
 
     // export.h
     pub fn mlx_export_function(
@@ -185,5 +263,18 @@ unsafe extern "C" {
         res: *mut mlx_vector_array,
         f: mlx_imported_function,
         args: mlx_vector_array,
+    ) -> c_int;
+    pub fn mlx_export_function_kwargs(
+        file: *const c_char,
+        fun: mlx_closure_kwargs,
+        args: mlx_vector_array,
+        kwargs: mlx_map_string_to_array,
+        shapeless: bool,
+    ) -> c_int;
+    pub fn mlx_imported_function_apply_kwargs(
+        res: *mut mlx_vector_array,
+        f: mlx_imported_function,
+        args: mlx_vector_array,
+        kwargs: mlx_map_string_to_array,
     ) -> c_int;
 }

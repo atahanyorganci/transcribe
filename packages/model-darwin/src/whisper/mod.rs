@@ -1,11 +1,13 @@
-//! OpenAI Whisper on MLX, from graphs exported by `export/export_whisper.py`.
+//! OpenAI Whisper on MLX, from packages ([`crate::package`]) exported by
+//! `export/export_whisper.py`.
 //!
-//! The model directory holds `config.json`, `vocab.tiktoken` and per device
-//! (`gpu/`, `cpu/`) two `.mlxfn` graphs:
+//! The package's architecture is `whisper`, its vocabulary `tiktoken`, and it has two graphs
+//! per device:
 //!
-//! - `encoder`: 30 s of 16 kHz audio `[480000]` → cross-attention K/V of every decoder layer
-//!   (the log-mel front end is part of the graph);
-//! - `decoder`: one token with a preallocated self-attention KV cache.
+//! - `encoder(audio)`: 30 s of 16 kHz audio `[480000]` → cross-attention K/V of every decoder
+//!   layer (the log-mel front end is part of the graph);
+//! - `decoder(tokens, offset, self_k, self_v, cross_k, cross_v)`: one token with a
+//!   preallocated self-attention KV cache → logits and the updated cache.
 //!
 //! Audio is split into 30 s windows. Each window is encoded, then decoded greedily with
 //! Whisper's token suppression rules, as `whisper.decode` does without timestamps. On a
@@ -17,24 +19,24 @@
 mod config;
 mod vocab;
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use transcribe_core::{
     Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
 };
 use transcribe_mlx::{
-    Array, Device, Dtype, Function, ImportedFunction, Stream, async_eval, ops,
+    Array, Device, Dtype, Function, Stream, async_eval, ops,
     runtime::{self, Confined},
 };
 
 pub use self::{
-    config::{Config, Dims, FORMAT, SpecialTokens},
+    config::{Config, Dims, SpecialTokens},
     vocab::{Vocab, VocabError},
 };
+use crate::package::{Package, PackageError};
+
+/// `architecture` of Whisper packages.
+pub const ARCHITECTURE: &str = "whisper";
 
 #[derive(Debug, thiserror::Error)]
 pub enum WhisperError {
@@ -42,15 +44,10 @@ pub enum WhisperError {
     Mlx(#[from] transcribe_mlx::Error),
     #[error(transparent)]
     Audio(#[from] AudioError),
-    #[error("reading {path}: {source}")]
-    Io { path: PathBuf, source: io::Error },
-    #[error("parsing {path}: {source}")]
-    Config {
-        path: PathBuf,
-        source: serde_json::Error,
-    },
-    #[error("parsing {path}: {source}")]
-    Vocab { path: PathBuf, source: VocabError },
+    #[error(transparent)]
+    Package(#[from] PackageError),
+    #[error("parsing the vocabulary: {0}")]
+    Vocab(#[from] VocabError),
     #[error("unsupported model: {0}")]
     Unsupported(String),
     #[error("language `{0}` is not supported by this model")]
@@ -61,7 +58,7 @@ pub enum WhisperError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WhisperOptions {
-    /// Device to run on; the model must have been exported for it.
+    /// Device to run on; the package must have its graphs ([`Package::devices`]).
     pub device: Device,
     /// Compile the graphs (fused kernels; the first call traces and compiles them). GPU
     /// only: MLX compiles fused CPU kernels by invoking a C++ compiler at run time, which
@@ -98,54 +95,24 @@ impl std::fmt::Debug for Whisper {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, WhisperError> {
-    std::fs::read(path).map_err(|source| WhisperError::Io {
-        path: path.to_owned(),
-        source,
-    })
-}
-
-fn device_dir(device: Device) -> &'static str {
-    match device {
-        Device::Gpu => "gpu",
-        Device::Cpu => "cpu",
-    }
-}
-
 impl Whisper {
-    /// Loads `dir` (e.g. `models/whisper-tiny.en`).
+    /// Loads the package in `dir` (e.g. `models/whisper-tiny.en`).
     pub fn load(dir: impl AsRef<Path>, options: WhisperOptions) -> Result<Self, WhisperError> {
-        let dir = dir.as_ref().to_owned();
-        let config_path = dir.join("config.json");
-        let config: Config = serde_json::from_slice(&read(&config_path)?).map_err(|source| {
-            WhisperError::Config {
-                path: config_path.clone(),
-                source,
-            }
-        })?;
-        if config.architecture != "whisper" || config.format != FORMAT {
+        Self::from_package(Package::open(dir)?, options)
+    }
+
+    pub fn from_package(package: Package, options: WhisperOptions) -> Result<Self, WhisperError> {
+        let manifest = package.manifest();
+        if manifest.architecture != ARCHITECTURE {
             return Err(WhisperError::Unsupported(format!(
-                "{} format {} (expected whisper format {FORMAT})",
-                config.architecture, config.format
+                "architecture `{}` (expected `{ARCHITECTURE}`)",
+                manifest.architecture
             )));
         }
-        let device = device_dir(options.device);
-        if !config.devices.iter().any(|d| d == device) {
-            return Err(WhisperError::Unsupported(format!(
-                "no {device} export (available: {:?})",
-                config.devices
-            )));
-        }
-        let vocab_path = dir.join("vocab.tiktoken");
-        let vocab =
-            Vocab::parse(&String::from_utf8_lossy(&read(&vocab_path)?)).map_err(|source| {
-                WhisperError::Vocab {
-                    path: vocab_path,
-                    source,
-                }
-            })?;
+        let config: Config = package.config()?;
+        let vocab = Vocab::parse(&String::from_utf8_lossy(&package.vocabulary("tiktoken")?))?;
         let info = ModelInfo {
-            name: config.name.clone(),
+            name: manifest.name.clone(),
             sample_rate: config.sample_rate,
             languages: if config.multilingual {
                 config.languages.keys().cloned().collect()
@@ -156,7 +123,7 @@ impl Whisper {
         };
         let model = Confined::try_new({
             let config = config.clone();
-            move || Model::load(&dir, config, options)
+            move || Model::load(&package, config, options)
         })?;
         Ok(Self {
             config,
@@ -238,33 +205,15 @@ struct Model {
     suppress_first: Array,
 }
 
-fn major_minor(version: &str) -> &str {
-    version
-        .rsplit_once('.')
-        .map_or(version, |(prefix, _)| prefix)
-}
-
 impl Model {
-    fn load(dir: &Path, config: Config, options: WhisperOptions) -> Result<Self, WhisperError> {
+    fn load(
+        package: &Package,
+        config: Config,
+        options: WhisperOptions,
+    ) -> Result<Self, WhisperError> {
         runtime::check_export_streams()?;
-        let runtime_version = transcribe_mlx::version()?;
-        if major_minor(&runtime_version) != major_minor(&config.mlx_version) {
-            return Err(WhisperError::Unsupported(format!(
-                "exported with MLX {}, running MLX {runtime_version}; re-export the model",
-                config.mlx_version
-            )));
-        }
-        let device = device_dir(options.device);
         let compile = options.compile && options.device == Device::Gpu;
-        let graph = |name: &str| -> Result<Function, WhisperError> {
-            let function = ImportedFunction::load(dir.join(device).join(format!("{name}.mlxfn")))?
-                .into_function();
-            Ok(if compile {
-                function.compile(false)?
-            } else {
-                function
-            })
-        };
+        let mut graphs = package.load(options.device, compile)?;
         let n_vocab = config.dims.n_vocab;
         let bias = |tokens: &[&[u32]]| -> Result<Array, WhisperError> {
             let mut values = vec![0f32; n_vocab];
@@ -275,8 +224,8 @@ impl Model {
         };
         let model = Self {
             stream: Stream::new(options.device)?,
-            encoder: graph("encoder")?,
-            decoder: graph("decoder")?,
+            encoder: graphs.take("encoder")?,
+            decoder: graphs.take("decoder")?,
             suppress: bias(&[&config.suppress_tokens])?,
             suppress_first: bias(&[&config.suppress_tokens, &config.suppress_blank])?,
             config,

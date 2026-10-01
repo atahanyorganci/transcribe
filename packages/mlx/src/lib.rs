@@ -9,8 +9,10 @@
 //! - [`Array`]: lazy, reference-counted tensors, host data in and out;
 //! - [`ops`]: a few operations, each run on an explicit [`Stream`] of a [`Device`];
 //! - [`eval`] / [`async_eval`]: computation of lazy graphs;
-//! - [`ImportedFunction`]: graphs (with weights) exported from Python with
-//!   `mx.export_function`, and [`Function`]: closures that can be compiled or exported;
+//! - [`ImportedFunction`]: graphs exported from Python with `mx.export_function`, called
+//!   with positional and keyword arguments (e.g. weights, [`ImportedFunction::bind`]), and
+//!   [`Function`]: closures that can be compiled or exported;
+//! - [`load_safetensors`] / [`save_safetensors`]: named arrays (weights) on disk;
 //! - [`runtime`]: the dedicated MLX thread ([`runtime::run`], [`runtime::Confined`]).
 //!
 //! Every fallible call returns [`Result`]; MLX's default behavior of printing the error and
@@ -28,6 +30,8 @@ mod array;
 mod device;
 mod error;
 mod function;
+mod io;
+mod map;
 pub mod ops;
 pub mod runtime;
 mod sys;
@@ -38,7 +42,8 @@ use std::ffi::CStr;
 pub use array::{Array, Dtype, Element};
 pub use device::{Device, Stream};
 pub use error::{Error, Result};
-pub use function::{Function, ImportedFunction};
+pub use function::{Function, ImportedFunction, export_function_kwargs};
+pub use io::{Safetensors, load_safetensors, save_safetensors};
 pub use transforms::{async_eval, eval};
 
 /// Version of the linked MLX library, e.g. `0.32.3`.

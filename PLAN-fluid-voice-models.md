@@ -128,6 +128,11 @@ Whisper and Apple Speech runs as quantized Core ML on the Neural Engine.
 - `transcribe-mlx`: safe MLX bindings, `.mlxfn` import, MLX thread runtime.
 - `transcribe-model-darwin`: Whisper on MLX (fp32 exports; greedy decoding; no timestamps;
   30 s windows). Tested with `tiny.en` and `tiny`.
+- Model packages (format 2, [`docs/model-format.md`](docs/model-format.md)):
+  - a manifest with sizes and SHA-256, and separate config, vocabulary, weights
+    (safetensors, sharded) and per-MLX-version, per-device graphs;
+  - graphs take the weights as keyword arguments, so they hold no tensors;
+  - Rust side: `package::Package` (open, verify, load); Python side: `export/package.py`.
 
 ## 4. What supporting this set requires
 
@@ -160,10 +165,10 @@ Decoding strategy decides most of the work. Models in the same family share a de
 
 ### 4.3 Shared infrastructure
 
-- **Model format v2:**
-  - Shared fields: `architecture`, `tokenizer.kind`, `graphs`, `sample_rate`, `quantization`,
-    and capabilities (streaming, timestamps, translate, languages).
-  - Whisper's current fields move under an architecture-specific section.
+- **Model format:** done (format 2, `docs/model-format.md`). The manifest has `architecture`,
+  `vocabulary.kind`, graph sets, and `weights.quantization`. Still to add, as optional
+  manifest fields, are capabilities for a model picker (streaming, timestamps, translate,
+  languages).
 - **Loader:** `load(dir) -> Box<dyn DynTranscriber>` that dispatches on `architecture`.
   `Transcriber` has an associated `Error`, so `transcribe-core` needs an object-safe wrapper
   with a common error type.
@@ -171,11 +176,13 @@ Decoding strategy decides most of the work. Models in the same family share a de
   partial and final text, with end-of-utterance events. Needed for dictation, Parakeet
   Flash and Nemotron streaming. This is the largest gap in the current trait.
 - **Quantization:**
-  - MLX supports 4/8-bit weights at export time.
-  - Current fp32 exports are about 145 MB per device for tiny, and would be about 6 GB for
-    large-v3 and 3.2 GB for large-v3-turbo.
-  - Ship GPU-only exports by default.
-- **Model management:** download URLs, SHA-256, versions, progress, unloading.
+  - MLX supports 4/8-bit weights at export time. The manifest already describes them
+    (`weights.quantization`); the exporter does not write them yet.
+  - Weights are stored once per package. fp32 weights are 145 MB for tiny, and would be
+    about 6 GB for large-v3 (3 shards) and 3.2 GB for large-v3-turbo. Graphs are a few
+    hundred KiB per device.
+- **Model management:** a catalog of manifest URLs, downloads with progress, unloading.
+  Sizes, SHA-256 and MLX-version selection are in the package format.
 - **Evaluation:** word error rate and real-time factor on LibriSpeech test-clean plus local
   recordings, run for every model and quantization.
 - **Licenses per model:** Whisper MIT; Parakeet CC-BY-4.0 (requires attribution). Nemotron,
@@ -222,7 +229,8 @@ bindings are cheap to add: `objc2-core-ml` worked in the export-route study.
 
 ## 5. Phases
 
-1. **Foundation:** model format v2, loader with `DynTranscriber`, word-error-rate harness.
+1. **Foundation:** model format 2 (done), loader with `DynTranscriber`, word-error-rate
+   harness.
 2. **Whisper complete:** every size; fp16/int8; timestamps and conditioned long-form decoding.
 3. **Parakeet TDT v2/v3 on MLX:** transducer loop, SentencePiece, shape buckets. Compare
    with `parakeet-mlx` and NeMo.

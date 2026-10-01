@@ -12,6 +12,7 @@ run natively from Rust behind a platform-independent trait.
 | [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` | `Transcriber` implementations for Apple silicon (Whisper) on `transcribe-mlx`; Python exporters in `export/` |
 
 Why MLX exports: see [docs/benchmarks](docs/benchmarks/2026-10-01-whisper-export-routes.md).
+How models are packaged and distributed: [docs/model-format.md](docs/model-format.md).
 
 ## Development
 
@@ -19,7 +20,8 @@ Why MLX exports: see [docs/benchmarks](docs/benchmarks/2026-10-01-whisper-export
 wheel, `nix/mlx.nix`) as `$MLX_DIR`, which `transcribe-mlx` compiles mlx-c against.
 
 ```sh
-# Export models (OpenAI checkpoints -> MLX graphs), verified against PyTorch token for token.
+# Export model packages (OpenAI checkpoints -> weights + MLX graphs), verified against
+# PyTorch token for token.
 cd packages/model-darwin/export
 uv run export_whisper.py tiny.en tiny          # also: base.en small large-v3-turbo ...
 cd -
@@ -33,10 +35,20 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check licenses
 ```
 
-An export (`models/whisper-<name>/`) holds `config.json`, `vocab.tiktoken`, per device
-(`gpu/`, `cpu/`) an `encoder.mlxfn` (raw 16 kHz audio → cross-attention K/V, log-mel
-included) and a `decoder.mlxfn` (one token with a preallocated KV cache), and
-`reference.json` with the transcript the Rust tests must reproduce.
+An export (`models/whisper-<name>/`) is a model package
+([docs/model-format.md](docs/model-format.md)). It has:
+
+- `manifest.json`: files, sizes and SHA-256;
+- `config.json`;
+- `vocab.tiktoken`;
+- `weights.safetensors`;
+- per MLX version and device, the graphs `graphs/mlx-0.32/{gpu,cpu}/{encoder,decoder}.mlxfn`.
+  `encoder` takes raw 16 kHz audio and returns the cross-attention K/V (log-mel included);
+  `decoder` decodes one token with a preallocated KV cache. Graphs take the weights as
+  keyword arguments and hold no tensors.
+
+The export also writes `reference.json`, the transcript the Rust tests must reproduce. It is
+not part of the package.
 
 ## Using it
 
@@ -68,13 +80,20 @@ The binary links `@rpath/libmlx.dylib`. Ship MLX inside the bundle and use a rel
 App.app/Contents/
   MacOS/app                       linked with -Wl,-rpath,@executable_path/../Frameworks
   Frameworks/libmlx.dylib  libjaccl.dylib  mlx.metallib   (from $MLX_DIR/lib; metallib next to libmlx)
-  Resources/models/whisper-<name>/
+  Resources/models/whisper-<name>/   (optional: bundle a default model, download the rest)
 ```
 
 Then remove Nix store references (`otool -L` must show only `/usr/lib`, `/System` and
 `@rpath`), re-sign inside-out with your Developer ID and the hardened runtime, and notarize.
 No compiler or Xcode is needed at run time: graphs are compiled (fused kernels) on the GPU
 only, because MLX's CPU compilation invokes a C++ compiler.
+
+Models are data, not code, so they don't have to ship in the bundle. Download packages into
+e.g. `~/Library/Application Support/<app>/models/`, check them with
+`Package::verify(device)`, and load them with `Whisper::load`. Graphs only work with the MLX
+minor version that exported them. When the app upgrades MLX, download the new graph set (a
+few hundred KiB); the weights stay. See
+[docs/model-format.md](docs/model-format.md#distribution).
 
 ## License
 

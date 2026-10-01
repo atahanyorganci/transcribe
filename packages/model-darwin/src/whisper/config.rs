@@ -1,22 +1,11 @@
-//! `config.json` written by `export/export_whisper.py`.
+//! The `config.json` of a Whisper package, written by `export/export_whisper.py`.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// Export format this crate reads.
-pub const FORMAT: u32 = 1;
-
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
-    pub format: u32,
-    pub architecture: String,
-    /// e.g. `whisper-tiny.en`.
-    pub name: String,
-    /// MLX version that wrote the `.mlxfn` files.
-    pub mlx_version: String,
-    /// Devices with an export (`gpu`, `cpu`).
-    pub devices: Vec<String>,
     pub sample_rate: u32,
     /// Samples per encoder window (30 s).
     pub chunk_samples: usize,

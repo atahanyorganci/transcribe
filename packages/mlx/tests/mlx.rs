@@ -3,15 +3,25 @@
 
 #![cfg(target_os = "macos")]
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use transcribe_mlx::{
-    Array, Device, Dtype, Error, Function, ImportedFunction, Result, Stream, async_eval, eval, ops,
+    Array, Device, Dtype, Error, Function, ImportedFunction, Result, Stream, async_eval, eval,
+    export_function_kwargs, load_safetensors, ops,
     runtime::{self, Confined},
+    save_safetensors,
 };
+
+fn temp_file(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("transcribe-mlx-{}-{name}", std::process::id()))
+}
 
 fn on_mlx(f: impl FnOnce() -> Result<()> + Send + 'static) {
     runtime::run(f).unwrap();
@@ -201,6 +211,112 @@ fn export_import_roundtrip() {
             compiled.call(&[&x2, &w])?[0].to_vec::<f32>()?,
             [2.5, 3.0, 3.5]
         );
+        std::fs::remove_file(path).ok();
+        Ok(())
+    });
+}
+
+#[test]
+fn safetensors_roundtrip() {
+    on_mlx(|| {
+        let path = temp_file("weights.safetensors");
+        let arrays = BTreeMap::from([
+            (
+                "layer.0.weight".to_owned(),
+                Array::from_slice(&[1.0f32, 2.0, 3.0, 4.0], &[2, 2])?,
+            ),
+            ("tokens".to_owned(), Array::from_slice(&[7i32, 8, 9], &[3])?),
+        ]);
+        let metadata = BTreeMap::from([("format".to_owned(), "mlx".to_owned())]);
+        save_safetensors(&path, &arrays, &metadata)?;
+
+        let loaded = load_safetensors(&path, &Stream::new(Device::Cpu)?)?;
+        assert_eq!(loaded.metadata, metadata);
+        assert_eq!(
+            loaded.arrays.keys().collect::<Vec<_>>(),
+            ["layer.0.weight", "tokens"]
+        );
+        let weight = &loaded.arrays["layer.0.weight"];
+        assert_eq!((weight.shape(), weight.dtype()), (vec![2, 2], Dtype::F32));
+        assert_eq!(weight.to_vec::<f32>()?, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(loaded.arrays["tokens"].to_vec::<i32>()?, [7, 8, 9]);
+        std::fs::remove_file(path).ok();
+
+        assert!(
+            load_safetensors(
+                "/nonexistent/weights.safetensors",
+                &Stream::new(Device::Cpu)?
+            )
+            .is_err()
+        );
+        let bad = BTreeMap::from([("nul\0key".to_owned(), Array::scalar(1.0f32)?)]);
+        assert!(matches!(
+            save_safetensors(temp_file("bad.safetensors"), &bad, &BTreeMap::new()),
+            Err(Error::InvalidName(_))
+        ));
+        Ok(())
+    });
+}
+
+/// `x * w.scale + w.shift` with the weights as keyword arguments.
+fn scale_shift(args: &[Array], weights: &BTreeMap<String, Array>) -> Result<Vec<Array>> {
+    let stream = Stream::new(Device::Gpu)?;
+    let y = ops::multiply(&args[0], &weights["w.scale"], &stream)?;
+    Ok(vec![ops::add(&y, &weights["w.shift"], &stream)?])
+}
+
+#[test]
+fn keyword_arguments_and_bound_weights() {
+    on_mlx(|| {
+        let path = temp_file("kwargs.mlxfn");
+        let x = Array::from_slice(&[1.0f32, 2.0, 3.0], &[3])?;
+        let weights = BTreeMap::from([
+            (
+                "w.scale".to_owned(),
+                Array::from_slice(&[2.0f32, 2.0, 2.0], &[3])?,
+            ),
+            (
+                "w.shift".to_owned(),
+                Array::from_slice(&[1.0f32, 0.0, -1.0], &[3])?,
+            ),
+        ]);
+        export_function_kwargs(&path, scale_shift, &[&x], &weights, false)?;
+        // The weights are inputs, not stored in the graph.
+        assert!(std::fs::metadata(&path).unwrap().len() < 4096);
+
+        let imported = ImportedFunction::load(&path)?;
+        assert_eq!(
+            imported.call_kwargs(&[&x], &weights)?[0].to_vec::<f32>()?,
+            [3.0, 4.0, 5.0]
+        );
+        let other = BTreeMap::from([
+            (
+                "w.scale".to_owned(),
+                Array::from_slice(&[1.0f32, 1.0, 1.0], &[3])?,
+            ),
+            (
+                "w.shift".to_owned(),
+                Array::from_slice(&[0.0f32, 0.0, 0.0], &[3])?,
+            ),
+        ]);
+        assert_eq!(
+            imported.call_kwargs(&[&x], &other)?[0].to_vec::<f32>()?,
+            [1.0, 2.0, 3.0]
+        );
+        // Missing, renamed or reshaped weights match no exported signature.
+        let missing = BTreeMap::from([("w.scale".to_owned(), weights["w.scale"].clone())]);
+        assert!(imported.call_kwargs(&[&x], &missing).is_err());
+        let reshaped = BTreeMap::from([
+            ("w.scale".to_owned(), Array::from_slice(&[2.0f32; 4], &[4])?),
+            ("w.shift".to_owned(), weights["w.shift"].clone()),
+        ]);
+        assert!(imported.call_kwargs(&[&x], &reshaped).is_err());
+        assert!(imported.call(&[&x]).is_err());
+
+        let bound = imported.bind(&weights)?.compile(false)?;
+        for _ in 0..2 {
+            assert_eq!(bound.call(&[&x])?[0].to_vec::<f32>()?, [3.0, 4.0, 5.0]);
+        }
         std::fs::remove_file(path).ok();
         Ok(())
     });
