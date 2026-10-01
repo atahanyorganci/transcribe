@@ -47,7 +47,10 @@ pub use self::{
     config::{Config, Dims, GRAPH_VERSION, SpecialTokens},
     vocab::{Vocab, VocabError},
 };
-use crate::package::{Package, PackageError};
+use crate::{
+    DEFAULT_CACHE_LIMIT, Stats,
+    package::{Package, PackageError},
+};
 
 /// `architecture` of Whisper packages.
 pub const ARCHITECTURE: &str = "whisper";
@@ -96,9 +99,6 @@ pub struct WhisperOptions {
     pub cache_limit: Option<usize>,
 }
 
-/// [`WhisperOptions::cache_limit`] default.
-pub const DEFAULT_CACHE_LIMIT: usize = 128 << 20;
-
 impl Default for WhisperOptions {
     fn default() -> Self {
         Self {
@@ -119,25 +119,6 @@ pub struct Whisper {
     vocab: Vocab,
     model: Confined<Model>,
     stats: Stats,
-}
-
-/// Where the time of the last [`Transcriber::transcribe`] call went.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stats {
-    /// 30 s windows encoded.
-    pub windows: usize,
-    /// Encoder time (log-mel front end included), all windows.
-    pub encode: Duration,
-    /// Language detection and token decoding time, all windows.
-    pub decode: Duration,
-    /// Generated tokens (without prompts and end-of-text).
-    pub tokens: usize,
-    /// Highest MLX active memory (bytes) while encoding a window, weights included; with
-    /// [`WhisperOptions::track_memory`], else 0.
-    pub encoder_peak_memory: usize,
-    /// Highest MLX active memory (bytes) while decoding a window; with
-    /// [`WhisperOptions::track_memory`], else 0.
-    pub decoder_peak_memory: usize,
 }
 
 /// One decoded window and its timings.

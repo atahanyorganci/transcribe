@@ -7,81 +7,22 @@
 
 #![cfg(target_os = "macos")]
 
-use std::path::{Path, PathBuf};
+mod common;
 
-use serde_json::Value;
+use common::{SAMPLE_RATE, glob, json, read_wav, root, tokens};
 use transcribe_core::{Audio, AudioError, Task, TranscribeOptions, Transcriber};
 use transcribe_model_darwin::{
     Device, Package, PackageError, Whisper, WhisperError, WhisperOptions,
 };
 
-const SAMPLE_RATE: u32 = 16_000;
+const ARCHITECTURE: &str = "whisper";
 
-/// The repository root, which holds `models/` and `testdata/` (shared with the exporter).
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+fn models() -> Vec<std::path::PathBuf> {
+    common::models(ARCHITECTURE)
 }
 
-/// Packages to test: comma-separated names or `*` globs (default `whisper-tiny*`, since
-/// large models take seconds and gigabytes to load). `TRANSCRIBE_TEST_MODELS='*'` tests all.
-const TEST_MODELS: &str = "TRANSCRIBE_TEST_MODELS";
-
-/// `*` matches any run of characters.
-fn glob(pattern: &str, name: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == name,
-        Some((prefix, rest)) => {
-            name.starts_with(prefix)
-                && (0..=name.len() - prefix.len())
-                    .any(|skip| glob(rest, &name[prefix.len() + skip..]))
-        }
-    }
-}
-
-/// Exported models with a reference transcript, selected by `TRANSCRIBE_TEST_MODELS`.
-fn models() -> Vec<PathBuf> {
-    let patterns = std::env::var(TEST_MODELS).unwrap_or_else(|_| "whisper-tiny*".to_owned());
-    let (mut models, skipped): (Vec<PathBuf>, Vec<PathBuf>) =
-        std::fs::read_dir(root().join("models"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.join("reference.json").exists())
-            .partition(|path| {
-                let name = path.file_name().unwrap().to_string_lossy();
-                patterns.split(',').any(|p| glob(p.trim(), &name))
-            });
-    models.sort();
-    if !skipped.is_empty() {
-        let mut names: Vec<_> = skipped
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        eprintln!("not tested (set {TEST_MODELS}): {}", names.join(", "));
-    }
-    if models.is_empty() {
-        eprintln!(
-            "skipping: no exported models match {patterns:?} (run `uv run transcribe-export whisper tiny.en tiny`)"
-        );
-    }
-    models
-}
-
-/// The tested package with the smallest weights, for tests that need any model: tests run
-/// concurrently, and several large models at once would not fit in memory.
-fn smallest_model() -> Option<PathBuf> {
-    models().into_iter().min_by_key(|model| {
-        let package = Package::open(model).unwrap();
-        package
-            .manifest()
-            .weights
-            .files
-            .iter()
-            .map(|f| f.bytes)
-            .sum::<u64>()
-    })
+fn smallest_model() -> Option<std::path::PathBuf> {
+    common::smallest_model(ARCHITECTURE)
 }
 
 #[test]
@@ -92,19 +33,6 @@ fn glob_patterns() {
     assert!(!glob("whisper-*-q8", "whisper-large-v3"));
     assert!(glob("whisper-base", "whisper-base"));
     assert!(!glob("whisper-base", "whisper-base.en"));
-}
-
-fn read_wav(path: &Path) -> Vec<f32> {
-    let mut reader = hound::WavReader::open(path).unwrap();
-    assert_eq!(reader.spec().sample_rate, SAMPLE_RATE);
-    reader
-        .samples::<i16>()
-        .map(|s| f32::from(s.unwrap()) / 32768.0)
-        .collect()
-}
-
-fn json(path: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 fn options(device: Device) -> WhisperOptions {
@@ -172,13 +100,7 @@ fn reproduces_reference_transcripts() {
                 let expected = case["segments"].as_array().unwrap();
                 for (index, (segment, want)) in transcript.segments.iter().zip(expected).enumerate()
                 {
-                    let tokens: Vec<u32> = want["tokens"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|t| t.as_u64().unwrap() as u32)
-                        .collect();
-                    assert_eq!(segment.tokens, tokens, "{name}: segment {index}");
+                    assert_eq!(segment.tokens, tokens(want), "{name}: segment {index}");
                     assert_eq!(
                         segment.text,
                         want["text"].as_str().unwrap(),

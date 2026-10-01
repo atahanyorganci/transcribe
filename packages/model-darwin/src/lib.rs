@@ -8,6 +8,8 @@
 //!
 //! - [`Whisper`]: OpenAI Whisper (tiny … large-v3-turbo), exported with
 //!   `transcribe-export whisper` (`packages/model-mlx`).
+//! - [`Parakeet`]: NVIDIA Parakeet TDT 0.6B v2 and v3, GPU only, exported with
+//!   `transcribe-export parakeet`.
 //!
 //! Models are `Send + Sync` handles: their graphs live on the MLX thread
 //! ([`transcribe_mlx::runtime`]), because MLX binds streams to threads and exported graphs
@@ -17,9 +19,13 @@
 
 #![cfg(target_os = "macos")]
 
+mod common;
 pub mod package;
+pub mod parakeet;
 pub mod whisper;
 
+pub use common::{DEFAULT_CACHE_LIMIT, Stats};
 pub use package::{Package, PackageError};
+pub use parakeet::{Parakeet, ParakeetError, ParakeetOptions};
 pub use transcribe_mlx::Device;
-pub use whisper::{DEFAULT_CACHE_LIMIT, Stats, Whisper, WhisperError, WhisperOptions};
+pub use whisper::{Whisper, WhisperError, WhisperOptions};
