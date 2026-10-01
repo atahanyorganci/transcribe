@@ -31,5 +31,6 @@ pub use any::{AnyError, AnyModel, LoadOptions};
 pub use common::{DEFAULT_CACHE_LIMIT, Stats};
 pub use package::{Package, PackageError};
 pub use parakeet::{Parakeet, ParakeetError, ParakeetOptions};
+pub use transcribe_coreml::ComputeUnits;
 pub use transcribe_mlx::Device;
 pub use whisper::{Whisper, WhisperError, WhisperOptions};

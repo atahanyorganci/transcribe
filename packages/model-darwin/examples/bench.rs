@@ -2,14 +2,19 @@
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example bench -- \
-//!     [--device gpu|cpu|both] [--runs N] [--audio a.wav,b.wav] models/whisper-tiny ...
+//!     [--device gpu|cpu|both] [--units ane|gpu|cpu|all] [--runs N] [--audio a.wav,b.wav] \
+//!     models/whisper-tiny ...
 //! ```
 //!
-//! Per package and device:
+//! Per package and device (MLX packages) or compute units (Core ML packages: the package's
+//! own, or `--units` for every model):
 //! - size: the files the device needs;
 //! - load time (first load in the process; the OS file cache may already hold the files);
+//! - process memory (physical footprint, which counts Metal and Core ML buffers): after
+//!   loading, and the process's peak so far (bench one package per process to compare
+//!   peaks);
 //! - MLX memory: weights (after loading), peaks above them while encoding and decoding, and
-//!   the buffer cache MLX keeps after the last transcription;
+//!   the buffer cache MLX keeps after the last transcription (`-` for Core ML packages);
 //! - encoder ms per 30 s window, decoder ms per generated token;
 //! - real-time factor (processing time ÷ audio duration, lower is faster) per clip.
 //!
@@ -29,7 +34,27 @@ use std::{
 
 use transcribe_core::{Audio, TranscribeOptions, Transcriber};
 use transcribe_mlx::{memory, runtime};
-use transcribe_model_darwin::{AnyModel, Device, LoadOptions, Package, Stats};
+use transcribe_model_darwin::{
+    AnyModel, ComputeUnits, Device, LoadOptions, Package, Stats, package::Runtime,
+};
+
+/// Physical footprint of this process and its lifetime peak (bytes), from
+/// `proc_pid_rusage(RUSAGE_INFO_V4)`.
+fn footprint() -> (u64, u64) {
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+    }
+    // `rusage_info_v4` as u64 words: a 16-byte UUID, then `ri_phys_footprint` is word 9 and
+    // `ri_lifetime_max_phys_footprint` word 30.
+    let mut info = [0u64; 64];
+    // SAFETY: the buffer is larger than `rusage_info_v4`.
+    let status = unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr().cast()) };
+    if status == 0 {
+        (info[9], info[30])
+    } else {
+        (0, 0)
+    }
+}
 
 fn read_wav(path: &Path) -> Result<Vec<f32>, Box<dyn Error>> {
     let mut reader = hound::WavReader::open(path)?;
@@ -73,11 +98,18 @@ fn machine_class() -> String {
 }
 
 /// Transcribes `clip` repeatedly for `seconds` after one warm-up and prints a JSON line.
-fn sustained(dir: &Path, device: Device, clip: &Clip, seconds: f64) -> Result<(), Box<dyn Error>> {
+fn sustained(
+    dir: &Path,
+    device: Device,
+    units: Option<ComputeUnits>,
+    clip: &Clip,
+    seconds: f64,
+) -> Result<(), Box<dyn Error>> {
     let mut model = AnyModel::load(
         dir,
         LoadOptions {
             device,
+            compute_units: units,
             ..LoadOptions::default()
         },
     )?;
@@ -117,18 +149,30 @@ struct Clip {
 fn bench(
     dir: &Path,
     device: Device,
+    units: Option<ComputeUnits>,
     clips: &[Clip],
     runs: usize,
 ) -> Result<Option<String>, Box<dyn Error>> {
     let package = Package::open(dir)?;
-    if !package.devices().contains(&device) {
+    let coreml = package.runtime() == Runtime::CoreMl;
+    if !coreml && !package.devices().contains(&device) {
         eprintln!(
             "  {}: no {device:?} graphs, skipped",
             package.manifest().name
         );
         return Ok(None);
     }
-    let size: u64 = package.files(device)?.iter().map(|f| f.bytes).sum();
+    let label = match (coreml, units) {
+        (false, _) => format!("{device:?}").to_lowercase(),
+        (true, None) => "coreml".to_owned(),
+        (true, Some(units)) => format!("coreml {}", units.name()),
+    };
+    let files = if coreml {
+        package.coreml_files()?
+    } else {
+        package.files(device)?
+    };
+    let size: u64 = files.iter().map(|f| f.bytes).sum();
     runtime::run(|| {
         memory::clear_cache()?;
         memory::reset_peak()
@@ -138,12 +182,14 @@ fn bench(
         dir,
         LoadOptions {
             device,
+            compute_units: units,
             track_memory: true,
             ..LoadOptions::default()
         },
     )?;
     let load = start.elapsed();
     let loaded = runtime::run(memory::active)?;
+    let (footprint_loaded, _) = footprint();
     let options = TranscribeOptions {
         language: Some("en".to_owned()),
         ..TranscribeOptions::default()
@@ -175,7 +221,7 @@ fn bench(
         totals.encoder_peak_memory = totals.encoder_peak_memory.max(stats.encoder_peak_memory);
         totals.decoder_peak_memory = totals.decoder_peak_memory.max(stats.decoder_peak_memory);
         eprintln!(
-            "  {} {device:?} {}: {:.0} ms ({} windows, {} tokens)",
+            "  {} {label} {}: {:.0} ms ({} windows, {} tokens)",
             package.manifest().name,
             clip.name,
             ms(elapsed),
@@ -184,19 +230,28 @@ fn bench(
         );
     }
     let cached = runtime::run(memory::cache)?;
+    let (_, footprint_peak) = footprint();
     model.release_memory()?;
     drop(model);
     let above = |peak: usize| mib(peak.saturating_sub(loaded));
+    let mlx = if coreml {
+        "- | - | - | -".to_owned()
+    } else {
+        format!(
+            "{:.0} | +{:.0} | +{:.0} | {:.0}",
+            mib(loaded),
+            above(totals.encoder_peak_memory),
+            above(totals.decoder_peak_memory),
+            mib(cached)
+        )
+    };
     Ok(Some(format!(
-        "| {} | {} | {:.0} | {:.2} | {:.0} | +{:.0} | +{:.0} | {:.0} | {:.1} | {:.2} | {} |",
+        "| {} | {label} | {:.0} | {:.2} | {:.0} | {:.0} | {mlx} | {:.1} | {:.2} | {} |",
         package.manifest().name,
-        format!("{device:?}").to_lowercase(),
         size as f64 / f64::from(1 << 20),
         load.as_secs_f64(),
-        mib(loaded),
-        above(totals.encoder_peak_memory),
-        above(totals.decoder_peak_memory),
-        mib(cached),
+        mib(footprint_loaded as usize),
+        mib(footprint_peak as usize),
         ms(totals.encode) / totals.windows.max(1) as f64,
         ms(totals.decode) / totals.tokens.max(1) as f64,
         rtfs.join(" | "),
@@ -206,8 +261,9 @@ fn bench(
 fn main() -> Result<(), Box<dyn Error>> {
     // SAFETY: first thing in `main`, before any other thread exists.
     unsafe { runtime::limit_command_buffers(runtime::RECOMMENDED_MAX_MB_PER_BUFFER)? };
-    let usage = "usage: bench [--device gpu|cpu|both] [--runs N | --loop SECONDS] [--audio a.wav,b.wav] <package>...";
+    let usage = "usage: bench [--device gpu|cpu|both] [--units ane|gpu|cpu|all] [--runs N | --loop SECONDS] [--audio a.wav,b.wav] <package>...";
     let mut devices = vec![Device::Gpu];
+    let mut units = None;
     let mut runs = 2;
     let mut loop_seconds: Option<f64> = None;
     let mut audio = vec![
@@ -225,6 +281,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Some("both") => vec![Device::Gpu, Device::Cpu],
                     _ => return Err(usage.into()),
                 }
+            }
+            "--units" => {
+                units = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(ComputeUnits::parse)
+                        .ok_or(usage)?,
+                )
             }
             "--runs" => runs = args.next().ok_or(usage)?.parse()?,
             "--loop" => loop_seconds = Some(args.next().ok_or(usage)?.parse()?),
@@ -257,7 +321,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     if let Some(seconds) = loop_seconds {
-        return sustained(&packages[0], devices[0], &clips[0], seconds);
+        return sustained(&packages[0], devices[0], units, &clips[0], seconds);
     }
 
     let clip_columns: Vec<String> = clips
@@ -272,17 +336,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     let mut rows = vec![
         format!(
-            "| package | device | size MiB | load s | weights MiB | encoder peak | decoder peak | cache after MiB | encoder ms/window | decoder ms/token | {} |",
+            "| package | device | size MiB | load s | footprint MiB | peak footprint MiB | MLX weights MiB | MLX encoder peak | MLX decoder peak | MLX cache after MiB | encoder ms/window | decoder ms/token | {} |",
             clip_columns.join(" | ")
         ),
         format!(
-            "|---|---|---|---|---|---|---|---|---|---|{}",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|{}",
             "---|".repeat(clips.len())
         ),
     ];
     for dir in &packages {
-        for &device in &devices {
-            rows.extend(bench(dir, device, &clips, runs)?);
+        let coreml = Package::open(dir)?.runtime() == Runtime::CoreMl;
+        for &device in if coreml { &devices[..1] } else { &devices[..] } {
+            rows.extend(bench(dir, device, units, &clips, runs)?);
         }
     }
     println!("Machine: {}\n", runtime::run(machine_class));

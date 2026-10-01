@@ -8,7 +8,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from transcribe_model_mlx.decode.parakeet import Parakeet, Token, Vocab
+from transcribe_model_mlx.decode.parakeet import Parakeet, Token, Vocab, quietest
 from transcribe_model_mlx.models import parakeet as pm
 
 DIMS = pm.Dims(
@@ -157,13 +157,30 @@ def host_only(pieces: list[str], tmp_path) -> Parakeet:
 
 
 def test_chunks(tmp_path) -> None:
+    """The same cases as the Rust unit tests (`parakeet::tests`), which must agree."""
     p = host_only(["<unk>"], tmp_path)
-    assert p.chunks(100) == [(0, 100, 0, 100)]
-    chunks = p.chunks(988_000, 30 * 16000)
-    assert [c[0] for c in chunks] == [0, 360_000, 720_000]
-    assert chunks[0][3] == chunks[1][2] == 420_000
+    assert p.chunks(np.zeros(100, np.float32)) == [(0, 100, 0, 100)]
+    loud = np.full(988_000, 0.5, np.float32)
+    # No quieter point: each chunk starts at the first window of the half-overlap before
+    # its planned start (22.5 s after the previous one).
+    chunks = p.chunks(loud, 30 * 16000)
+    assert [c[0] for c in chunks] == [0, 300_200, 600_400]
+    for a, b in zip(chunks, chunks[1:], strict=False):
+        assert a[3] == b[2] == (b[0] + a[1]) // 2
     assert chunks[-1][1] == chunks[-1][3] == 988_000
-    assert p.chunks(10**7, 10**9)[0][1] == 120 * 16000  # at most the largest bucket
+    speech = loud.copy()
+    speech[340_000:341_000] = 0.0
+    assert 340_000 <= p.chunks(speech, 30 * 16000)[1][0] < 341_000
+    assert p.chunks(np.zeros(10**7, np.float32), 10**9)[0][1] == 120 * 16000  # at most the largest bucket
+
+
+def test_quietest() -> None:
+    x = np.ones(4000, np.float32)
+    x[2000:2500] = 0.1
+    assert quietest(x, 0, 3000) == 2080 + 200
+    assert quietest(x, 0, 100) == 200
+    assert quietest(x, 50, 10) == 50
+    assert quietest(x[:300], 0, 100) == 0
 
 
 def test_words_and_token_times(tmp_path) -> None:

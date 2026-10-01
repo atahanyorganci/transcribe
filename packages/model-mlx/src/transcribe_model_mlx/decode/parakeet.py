@@ -49,6 +49,50 @@ class Vocab:
         return self.pieces[token].startswith(SPACE)
 
 
+# Window (samples) of the energy that picks chunk starts, and the step between windows.
+QUIET_WINDOW = 400
+QUIET_HOP = 160
+
+
+def quietest(audio: np.ndarray, lo: int, hi: int) -> int:
+    """Center of the `QUIET_WINDOW`-sample window with the least energy among those starting
+    at `lo`, `lo + QUIET_HOP`, … below `hi` (the first on ties). Energies are differences of
+    float64 prefix sums, so the Rust decoder picks the same window."""
+    lo = max(lo, 0)
+    hi = min(hi, len(audio) - QUIET_WINDOW + 1)
+    if hi <= lo:
+        return lo
+    prefix = np.concatenate([[0.0], np.cumsum(audio[lo : hi - 1 + QUIET_WINDOW].astype(np.float64) ** 2)])
+    starts = np.arange(0, hi - lo, QUIET_HOP)
+    energy = prefix[starts + QUIET_WINDOW] - prefix[starts]
+    return lo + int(starts[int(np.argmin(energy))]) + QUIET_WINDOW // 2
+
+
+def chunks(audio: np.ndarray, size: int, overlap: int) -> list[tuple[int, int, int, int]]:
+    """`(start, end, keep_from, keep_to)` samples of each chunk of `audio`: windows of at
+    most `size` samples; audio of at most `size` samples is one chunk. Chunk `k + 1` is
+    planned to start `size - overlap` after chunk `k` (`overlap` at most a quarter of
+    `size`), and starts instead at the quietest point of the half-overlap before that
+    (`quietest`): a chunk starting inside a word can decode to nothing (NeMo does the same).
+    Each chunk keeps the tokens that start in `[keep_from, keep_to)`, cut in the middle of
+    the overlaps."""
+    n = len(audio)
+    if n <= size:
+        return [(0, n, 0, n)]
+    overlap = min(overlap, size // 4)
+    starts = [0]
+    while starts[-1] + size < n:
+        planned = starts[-1] + size - overlap
+        starts.append(quietest(audio, planned - overlap // 2, planned))
+    out = []
+    for k, start in enumerate(starts):
+        end = min(start + size, n)
+        keep_from = 0 if k == 0 else out[-1][3]
+        keep_to = n if k + 1 == len(starts) else (starts[k + 1] + end) // 2
+        out.append((start, end, keep_from, keep_to))
+    return out
+
+
 @dataclass
 class Token:
     """A decoded token: id, encoder frame and duration in frames, and the chunk it came
@@ -133,25 +177,12 @@ class Parakeet:
 
     # Transcription ---------------------------------------------------------------------
 
-    def chunks(self, n: int, chunk_samples: int | None = None) -> list[tuple[int, int, int, int]]:
-        """`(start, end, keep_from, keep_to)` samples of each chunk: chunks of
-        `chunk_samples` (default and maximum: the largest bucket) overlapping by
-        `chunk_overlap` (at most a quarter of a chunk); each
-        keeps the tokens that start in `[keep_from, keep_to)`, cut in the middle of the
-        overlaps."""
+    def chunks(self, audio: np.ndarray, chunk_samples: int | None = None) -> list[tuple[int, int, int, int]]:
+        """`(start, end, keep_from, keep_to)` samples of each chunk of `audio`: chunks of
+        `chunk_samples` (default and maximum: the largest bucket) overlapping by at least
+        `chunk_overlap` (at most a quarter of a chunk), see `chunks`."""
         size = min(chunk_samples or self.buckets[-1], self.buckets[-1])
-        overlap = min(self.config["chunk_overlap"], size // 4)
-        if n <= size:
-            return [(0, n, 0, n)]
-        step = size - overlap
-        starts = list(range(0, n - overlap, step))
-        out = []
-        for k, start in enumerate(starts):
-            end = min(start + size, n)
-            keep_from = 0 if k == 0 else start + overlap // 2
-            keep_to = n if k == len(starts) - 1 else starts[k + 1] + overlap // 2
-            out.append((start, end, keep_from, keep_to))
-        return out
+        return chunks(audio, size, self.config["chunk_overlap"])
 
     def words(self, tokens: list[Token]) -> list[list[Token]]:
         """Tokens grouped into words: a word starts at a piece beginning with `▁` (or at the
@@ -170,7 +201,7 @@ class Parakeet:
         if len(audio) // self.config["hop_length"] < 2:  # NeMo needs two feature frames
             return []
         merged = []
-        for index, (start, end, keep_from, keep_to) in enumerate(self.chunks(len(audio), chunk_samples)):
+        for index, (start, end, keep_from, keep_to) in enumerate(self.chunks(audio, chunk_samples)):
             chunk = self.encode(audio[start:end])
             self.stats.chunks += 1
             for word in self.words(self.decode(chunk)):
@@ -220,7 +251,7 @@ class Parakeet:
                         segments.append(Segment(times[first][0], times[k][1], text, ids))
                     first = k + 1
         else:
-            for index, (_start, _end, keep_from, keep_to) in enumerate(self.chunks(len(audio), chunk_samples)):
+            for index, (_start, _end, keep_from, keep_to) in enumerate(self.chunks(audio, chunk_samples)):
                 ids = [t.id for t in tokens if t.chunk == index]
                 text = self.vocab.decode(ids).strip()
                 if text:

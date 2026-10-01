@@ -15,6 +15,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 transcribe-core = { workspace = true }
+transcribe-coreml = { workspace = true }
 transcribe-mlx = { workspace = true }
 
 [dev-dependencies]

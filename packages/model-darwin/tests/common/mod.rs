@@ -67,19 +67,27 @@ pub fn models(architecture: &str) -> Vec<PathBuf> {
     models
 }
 
+/// Bytes of a package's weights (MLX) or Core ML models.
+pub fn size(package: &Package) -> u64 {
+    let manifest = package.manifest();
+    match (&manifest.weights, &manifest.coreml) {
+        (Some(weights), _) => weights.files.iter().map(|f| f.bytes).sum(),
+        (None, Some(coreml)) => coreml
+            .models
+            .values()
+            .flat_map(|m| &m.files)
+            .map(|f| f.bytes)
+            .sum(),
+        (None, None) => 0,
+    }
+}
+
 /// The tested package of `architecture` with the smallest weights, for tests that need any
 /// model: tests run concurrently, and several large models at once would not fit in memory.
 pub fn smallest_model(architecture: &str) -> Option<PathBuf> {
-    models(architecture).into_iter().min_by_key(|model| {
-        let package = Package::open(model).unwrap();
-        package
-            .manifest()
-            .weights
-            .files
-            .iter()
-            .map(|f| f.bytes)
-            .sum::<u64>()
-    })
+    models(architecture)
+        .into_iter()
+        .min_by_key(|model| size(&Package::open(model).unwrap()))
 }
 
 pub fn read_wav(path: &Path) -> Vec<f32> {

@@ -13,6 +13,10 @@
 //!   an MLX minor release and a device; a package may list several, and only one per device
 //!   needs to be present.
 //!
+//! A Core ML package ([`Runtime::CoreMl`]) has no weights or graphs: its computation is a
+//! set of compiled Core ML models (`coreml/<name>.mlmodelc`, weights embedded), listed with
+//! every file in the manifest's `coreml` section ([`CoreMl`]).
+//!
 //! [`Package::open`] reads and validates the manifest without touching MLX;
 //! [`Package::load`] loads the weights and binds them to the graphs of one device (on the
 //! MLX thread); [`Package::verify`] checks file hashes, e.g. after a download.
@@ -73,8 +77,14 @@ pub enum PackageError {
     MissingGraph { device: &'static str, name: String },
     #[error("weight `{0}` is in more than one weights file")]
     DuplicateWeight(String),
+    #[error("this is a {actual:?} package; expected {expected:?}")]
+    Runtime { expected: Runtime, actual: Runtime },
+    #[error("the package has no Core ML model `{0}`")]
+    MissingModel(String),
     #[error(transparent)]
     Mlx(#[from] transcribe_mlx::Error),
+    #[error(transparent)]
+    CoreMl(#[from] transcribe_coreml::Error),
 }
 
 /// `manifest.json`. Unknown fields are ignored, so later versions of format 2 may add
@@ -92,8 +102,51 @@ pub struct Manifest {
     pub source: String,
     pub config: FileEntry,
     pub vocabulary: Vocabulary,
-    pub weights: Weights,
+    /// MLX weights; `null` in Core ML packages.
+    pub weights: Option<Weights>,
+    /// MLX graph sets; empty in Core ML packages.
+    #[serde(default)]
     pub graphs: Vec<GraphSet>,
+    /// Compiled Core ML models; absent in MLX packages.
+    #[serde(default)]
+    pub coreml: Option<CoreMl>,
+}
+
+/// What runs a package's computation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Runtime {
+    /// Weights and `.mlxfn` graphs, run by MLX.
+    Mlx,
+    /// Compiled Core ML models.
+    CoreMl,
+}
+
+/// The `coreml` section of a manifest: the package's Core ML models.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CoreMl {
+    /// coremltools version that converted the models.
+    pub coremltools: String,
+    /// Oldest macOS that runs them (stateful and multifunction models need 15.0).
+    pub minimum_macos: String,
+    /// Model name (defined by the architecture) -> compiled model.
+    pub models: BTreeMap<String, CoreMlModel>,
+}
+
+/// A compiled Core ML model (`.mlmodelc` directory) of a package.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CoreMlModel {
+    /// The `.mlmodelc` directory, relative to the package.
+    pub path: String,
+    /// Compute units the exporter chose: `cpu`, `gpu`, `ane` or `all`.
+    pub compute_units: String,
+    /// Functions of a multifunction model, the default first; empty for one function.
+    #[serde(default)]
+    pub functions: Vec<String>,
+    /// Weight compression (e.g. `int8 per-channel`), if any.
+    #[serde(default)]
+    pub compression: Option<String>,
+    /// Every file of the directory.
+    pub files: Vec<FileEntry>,
 }
 
 /// A file of the package.
@@ -199,6 +252,62 @@ impl Package {
         self.dir.join(&file.path)
     }
 
+    pub fn runtime(&self) -> Runtime {
+        if self.manifest.coreml.is_some() {
+            Runtime::CoreMl
+        } else {
+            Runtime::Mlx
+        }
+    }
+
+    /// The `coreml` section; fails for MLX packages.
+    pub fn coreml(&self) -> Result<&CoreMl, PackageError> {
+        self.manifest.coreml.as_ref().ok_or(PackageError::Runtime {
+            expected: Runtime::CoreMl,
+            actual: Runtime::Mlx,
+        })
+    }
+
+    /// Core ML model `name` and the path of its `.mlmodelc` directory. Checks the size of
+    /// every file of the model.
+    pub fn coreml_model(&self, name: &str) -> Result<(&CoreMlModel, PathBuf), PackageError> {
+        let model = self
+            .coreml()?
+            .models
+            .get(name)
+            .ok_or_else(|| PackageError::MissingModel(name.to_owned()))?;
+        for file in &model.files {
+            self.check_size(file)?;
+        }
+        Ok((model, self.dir.join(&model.path)))
+    }
+
+    /// Every file of a Core ML package: config, vocabulary and the models' files.
+    pub fn coreml_files(&self) -> Result<Vec<&FileEntry>, PackageError> {
+        let m = &self.manifest;
+        let mut files = vec![&m.config, &m.vocabulary.file];
+        files.extend(
+            self.coreml()?
+                .models
+                .values()
+                .flat_map(|model| &model.files),
+        );
+        Ok(files)
+    }
+
+    /// Checks the size and SHA-256 of every file of a Core ML package
+    /// ([`Package::coreml_files`]).
+    pub fn verify_coreml(&self) -> Result<(), PackageError> {
+        self.verify_files(&self.coreml_files()?)
+    }
+
+    fn mlx_weights(&self) -> Result<&Weights, PackageError> {
+        self.manifest.weights.as_ref().ok_or(PackageError::Runtime {
+            expected: Runtime::Mlx,
+            actual: Runtime::CoreMl,
+        })
+    }
+
     /// Parses `config.json` into the architecture's configuration type.
     pub fn config<T: DeserializeOwned>(&self) -> Result<T, PackageError> {
         let file = &self.manifest.config;
@@ -255,7 +364,7 @@ impl Package {
     pub fn files(&self, device: Device) -> Result<Vec<&FileEntry>, PackageError> {
         let m = &self.manifest;
         let mut files = vec![&m.config, &m.vocabulary.file];
-        files.extend(&m.weights.files);
+        files.extend(&self.mlx_weights()?.files);
         files.extend(self.graph_set(device)?.files.values());
         Ok(files)
     }
@@ -263,7 +372,11 @@ impl Package {
     /// Checks the size and SHA-256 of every file `device` needs ([`Package::files`]).
     /// Reads all of them: meant for after a download, not for every load.
     pub fn verify(&self, device: Device) -> Result<(), PackageError> {
-        for file in self.files(device)? {
+        self.verify_files(&self.files(device)?)
+    }
+
+    fn verify_files(&self, files: &[&FileEntry]) -> Result<(), PackageError> {
+        for &file in files {
             let path = self.path(file);
             self.check_size(file)?;
             let actual = sha256(&path)?;
@@ -291,7 +404,7 @@ impl Package {
         }
         let stream = Stream::new(Device::Cpu)?;
         let mut weights = BTreeMap::new();
-        for file in &self.manifest.weights.files {
+        for file in &self.mlx_weights()?.files {
             for (name, array) in load_safetensors(self.path(file), &stream)?.arrays {
                 if weights.insert(name.clone(), array).is_some() {
                     return Err(PackageError::DuplicateWeight(name));
@@ -402,15 +515,49 @@ fn sha256(path: &Path) -> Result<String, PackageError> {
 fn validate(manifest: &Manifest) -> Result<(), PackageError> {
     let invalid = |message: String| Err(PackageError::InvalidManifest(message));
     let mut files: Vec<&FileEntry> = vec![&manifest.config, &manifest.vocabulary.file];
-    files.extend(&manifest.weights.files);
+    match (&manifest.weights, &manifest.coreml) {
+        (Some(weights), None) => {
+            if weights.files.is_empty() {
+                return invalid("no weights files".into());
+            }
+            files.extend(&weights.files);
+        }
+        (None, Some(coreml)) => {
+            if !manifest.graphs.is_empty() {
+                return invalid("a Core ML package has no MLX graphs".into());
+            }
+            if coreml.models.is_empty() {
+                return invalid("no Core ML models".into());
+            }
+            for (name, model) in &coreml.models {
+                let inside = |file: &&FileEntry| {
+                    file.path
+                        .strip_prefix(model.path.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                };
+                if model.files.is_empty() || !model.files.iter().all(|f| inside(&f)) {
+                    return invalid(format!(
+                        "Core ML model `{name}`: its files must be inside `{}`",
+                        model.path
+                    ));
+                }
+                if !matches!(model.compute_units.as_str(), "cpu" | "gpu" | "ane" | "all") {
+                    return invalid(format!(
+                        "Core ML model `{name}`: unknown compute units `{}`",
+                        model.compute_units
+                    ));
+                }
+                files.extend(&model.files);
+            }
+        }
+        (Some(_), Some(_)) => return invalid("both MLX weights and Core ML models".into()),
+        (None, None) => return invalid("neither MLX weights nor Core ML models".into()),
+    }
     for set in &manifest.graphs {
         if !matches!(set.device.as_str(), "gpu" | "cpu") {
             return invalid(format!("unknown device `{}`", set.device));
         }
         files.extend(set.files.values());
-    }
-    if manifest.weights.files.is_empty() {
-        return invalid("no weights files".into());
     }
     let mut seen = std::collections::BTreeSet::new();
     for file in files {

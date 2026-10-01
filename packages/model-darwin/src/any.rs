@@ -5,8 +5,9 @@ use std::path::Path;
 use transcribe_core::{Audio, ModelInfo, TranscribeOptions, Transcriber, Transcript};
 
 use crate::{
-    DEFAULT_CACHE_LIMIT, Device, Package, PackageError, Parakeet, ParakeetError, ParakeetOptions,
-    Stats, Whisper, WhisperError, WhisperOptions, parakeet, whisper,
+    ComputeUnits, DEFAULT_CACHE_LIMIT, Device, Package, PackageError, Parakeet, ParakeetError,
+    ParakeetOptions, Stats, Whisper, WhisperError, WhisperOptions, package::Runtime, parakeet,
+    whisper,
 };
 
 /// Options shared by every architecture; each model maps them to its own.
@@ -18,6 +19,8 @@ pub struct LoadOptions {
     pub warmup: bool,
     pub track_memory: bool,
     pub cache_limit: Option<usize>,
+    /// Core ML packages: run every model on these compute units instead of the package's.
+    pub compute_units: Option<ComputeUnits>,
 }
 
 impl Default for LoadOptions {
@@ -28,6 +31,7 @@ impl Default for LoadOptions {
             warmup: true,
             track_memory: false,
             cache_limit: Some(DEFAULT_CACHE_LIMIT),
+            compute_units: None,
         }
     }
 }
@@ -69,7 +73,9 @@ impl AnyModel {
                     ..WhisperOptions::default()
                 },
             )?)),
-            parakeet::ARCHITECTURE if options.device != Device::Gpu => {
+            parakeet::ARCHITECTURE
+                if options.device != Device::Gpu && package.runtime() == Runtime::Mlx =>
+            {
                 Err(AnyError::Device(package.manifest().name.clone()))
             }
             parakeet::ARCHITECTURE => Ok(Self::Parakeet(Parakeet::from_package(
@@ -79,6 +85,7 @@ impl AnyModel {
                     warmup: options.warmup,
                     track_memory: options.track_memory,
                     cache_limit: options.cache_limit,
+                    compute_units: options.compute_units,
                     ..ParakeetOptions::default()
                 },
             )?)),

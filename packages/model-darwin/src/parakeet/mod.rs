@@ -14,11 +14,13 @@
 //! reproduce its transcripts token for token.
 
 mod config;
+pub mod coreml;
 mod vocab;
 
 use std::{
     collections::HashSet,
     path::Path,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -30,13 +32,14 @@ use transcribe_mlx::{
     runtime::{self, Confined},
 };
 
+use self::coreml::CoreMlModel;
 pub use self::{
     config::{Config, Dims, GRAPH_VERSION},
     vocab::{Vocab, VocabError},
 };
 use crate::{
-    DEFAULT_CACHE_LIMIT, Stats,
-    package::{Package, PackageError},
+    ComputeUnits, DEFAULT_CACHE_LIMIT, Stats,
+    package::{Package, PackageError, Runtime},
 };
 
 /// `architecture` of Parakeet TDT packages.
@@ -49,6 +52,8 @@ const SENTENCE_END: [char; 3] = ['.', '!', '?'];
 pub enum ParakeetError {
     #[error(transparent)]
     Mlx(#[from] transcribe_mlx::Error),
+    #[error(transparent)]
+    CoreMl(#[from] transcribe_coreml::Error),
     #[error(transparent)]
     Audio(#[from] AudioError),
     #[error(transparent)]
@@ -76,8 +81,11 @@ pub struct ParakeetOptions {
     /// Caps MLX's buffer cache, process-wide, when loading (decision `DARWIN-0002`).
     pub cache_limit: Option<usize>,
     /// Chunk length (samples) for long audio; at most, and by default, the largest traced
-    /// length (120 s).
+    /// length (MLX: 120 s; Core ML: 15 s).
     pub chunk_samples: Option<usize>,
+    /// Core ML packages: run every model on these compute units instead of the ones the
+    /// package records.
+    pub compute_units: Option<ComputeUnits>,
 }
 
 impl Default for ParakeetOptions {
@@ -88,6 +96,7 @@ impl Default for ParakeetOptions {
             track_memory: false,
             cache_limit: Some(DEFAULT_CACHE_LIMIT),
             chunk_samples: None,
+            compute_units: None,
         }
     }
 }
@@ -112,10 +121,45 @@ pub struct Chunk {
     pub keep_to: usize,
 }
 
-/// Chunks of `n` samples: windows of `size` samples overlapping by `overlap` (at most a
-/// quarter of a window); each keeps the words that start in its keep range, cut in the
-/// middle of the overlaps. Audio of at most `size` samples is one chunk.
-pub fn chunks(n: usize, size: usize, overlap: usize) -> Vec<Chunk> {
+/// Window (samples) of the energy that picks chunk starts ([`quietest`]).
+const QUIET_WINDOW: usize = 400;
+/// Step (samples) between the windows [`quietest`] compares.
+const QUIET_HOP: usize = 160;
+
+/// Center of the [`QUIET_WINDOW`]-sample window of `samples` with the least energy among
+/// those starting at `lo`, `lo + QUIET_HOP`, … below `hi` (the first on ties). Energies are
+/// differences of `f64` prefix sums, like the Python decoder's, so both pick the same one.
+pub fn quietest(samples: &[f32], lo: usize, hi: usize) -> usize {
+    let hi = hi.min((samples.len() + 1).saturating_sub(QUIET_WINDOW));
+    if hi <= lo {
+        return lo;
+    }
+    let mut prefix = Vec::with_capacity(hi - lo + QUIET_WINDOW);
+    let mut sum = 0f64;
+    prefix.push(sum);
+    for &x in &samples[lo..hi - 1 + QUIET_WINDOW] {
+        let x = f64::from(x);
+        sum += x * x;
+        prefix.push(sum);
+    }
+    let mut best = (f64::INFINITY, 0);
+    for start in (0..hi - lo).step_by(QUIET_HOP) {
+        let energy = prefix[start + QUIET_WINDOW] - prefix[start];
+        if energy < best.0 {
+            best = (energy, start);
+        }
+    }
+    lo + best.1 + QUIET_WINDOW / 2
+}
+
+/// Chunks of `samples`: windows of at most `size` samples; audio of at most `size` samples
+/// is one chunk. Chunk `k + 1` is planned to start `size - overlap` after chunk `k`
+/// (`overlap` at most a quarter of `size`) and starts instead at the quietest point of the
+/// half-overlap before that ([`quietest`]): a chunk starting inside a word can decode to
+/// nothing (NeMo's does too). Each chunk keeps the words that start in its keep range, cut
+/// in the middle of the overlaps.
+pub fn chunks(samples: &[f32], size: usize, overlap: usize) -> Vec<Chunk> {
+    let n = samples.len();
     if n <= size {
         return vec![Chunk {
             start: 0,
@@ -125,28 +169,58 @@ pub fn chunks(n: usize, size: usize, overlap: usize) -> Vec<Chunk> {
         }];
     }
     let overlap = overlap.min(size / 4);
-    let step = size - overlap;
-    let starts: Vec<usize> = (0..n - overlap).step_by(step).collect();
-    starts
-        .iter()
-        .enumerate()
-        .map(|(k, &start)| Chunk {
+    let mut starts = vec![0];
+    while let Some(&last) = starts.last()
+        && last + size < n
+    {
+        let planned = last + size - overlap;
+        starts.push(quietest(samples, planned - overlap / 2, planned));
+    }
+    let mut out: Vec<Chunk> = Vec::with_capacity(starts.len());
+    for (k, &start) in starts.iter().enumerate() {
+        let end = (start + size).min(n);
+        out.push(Chunk {
             start,
-            end: (start + size).min(n),
-            keep_from: if k == 0 { 0 } else { start + overlap / 2 },
-            keep_to: starts.get(k + 1).map_or(n, |next| next + overlap / 2),
-        })
-        .collect()
+            end,
+            keep_from: out.last().map_or(0, |previous| previous.keep_to),
+            keep_to: starts.get(k + 1).map_or(n, |&next| (next + end) / 2),
+        });
+    }
+    out
 }
 
-/// A loaded Parakeet TDT model; a `Send + Sync` handle to graphs living on the MLX thread.
+/// What runs a [`Parakeet`]'s models.
+enum Backend {
+    /// Graphs living on the MLX thread.
+    Mlx(Confined<Model>),
+    /// Core ML models (`Send`, not `Sync`: the mutex is only ever taken through `&mut`).
+    CoreMl(Box<Mutex<CoreMlModel>>),
+}
+
+impl Backend {
+    fn chunk(&mut self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
+        match self {
+            Self::Mlx(model) => {
+                let window = samples.to_vec();
+                model.with(move |model| model.chunk(&window))
+            }
+            Self::CoreMl(model) => model
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .chunk(samples),
+        }
+    }
+}
+
+/// A loaded Parakeet TDT model: MLX graphs on the MLX thread, or Core ML models; a
+/// `Send + Sync` handle either way.
 pub struct Parakeet {
     config: Config,
     info: ModelInfo,
     vocab: Vocab,
     punctuation: HashSet<String>,
     chunk_samples: usize,
-    model: Confined<Model>,
+    backend: Backend,
     stats: Stats,
 }
 
@@ -173,12 +247,6 @@ impl Parakeet {
             )));
         }
         let config: Config = package.config()?;
-        if config.graph_version != GRAPH_VERSION {
-            return Err(ParakeetError::Unsupported(format!(
-                "graph version {} (this crate runs {GRAPH_VERSION}); re-export the model",
-                config.graph_version
-            )));
-        }
         let largest = *config
             .audio_buckets
             .last()
@@ -192,17 +260,32 @@ impl Parakeet {
             languages: config.languages.clone(),
             translate: false,
         };
-        let model = Confined::try_new({
-            let config = config.clone();
-            move || Model::load(&package, config, options)
-        })?;
+        let backend = match package.runtime() {
+            Runtime::Mlx => {
+                if config.graph_version != GRAPH_VERSION {
+                    return Err(ParakeetError::Unsupported(format!(
+                        "graph version {} (this crate runs {GRAPH_VERSION}); re-export the model",
+                        config.graph_version
+                    )));
+                }
+                Backend::Mlx(Confined::try_new({
+                    let config = config.clone();
+                    move || Model::load(&package, config, options)
+                })?)
+            }
+            Runtime::CoreMl => Backend::CoreMl(Box::new(Mutex::new(CoreMlModel::load(
+                &package,
+                config.clone(),
+                &options,
+            )?))),
+        };
         Ok(Self {
             punctuation: config.punctuation.iter().cloned().collect(),
             chunk_samples: options.chunk_samples.unwrap_or(largest).clamp(1, largest),
             config,
             info,
             vocab,
-            model,
+            backend,
             stats: Stats::default(),
         })
     }
@@ -220,9 +303,21 @@ impl Parakeet {
         self.stats
     }
 
-    /// Returns the buffers MLX keeps for reuse (process-wide) to the system.
+    /// Returns the buffers MLX keeps for reuse (process-wide) to the system; nothing for
+    /// Core ML packages.
     pub fn release_memory(&self) -> Result<(), ParakeetError> {
-        Ok(runtime::run(memory::clear_cache)?)
+        match self.backend {
+            Backend::Mlx(_) => Ok(runtime::run(memory::clear_cache)?),
+            Backend::CoreMl(_) => Ok(()),
+        }
+    }
+
+    /// What runs the model.
+    pub fn runtime(&self) -> Runtime {
+        match self.backend {
+            Backend::Mlx(_) => Runtime::Mlx,
+            Backend::CoreMl(_) => Runtime::CoreMl,
+        }
     }
 
     /// Every token of `samples`, chunk by chunk, merged by whole words: each chunk keeps the
@@ -234,12 +329,11 @@ impl Parakeet {
         }
         let frame_samples = self.config.frame_samples();
         let mut merged = Vec::new();
-        for (index, chunk) in chunks(samples.len(), self.chunk_samples, self.config.chunk_overlap)
+        for (index, chunk) in chunks(samples, self.chunk_samples, self.config.chunk_overlap)
             .into_iter()
             .enumerate()
         {
-            let window = samples[chunk.start..chunk.end].to_vec();
-            let output = self.model.with(move |model| model.chunk(&window))?;
+            let output = self.backend.chunk(&samples[chunk.start..chunk.end])?;
             self.stats.windows += 1;
             self.stats.encode += output.encode;
             self.stats.decode += output.decode;
@@ -358,7 +452,7 @@ impl Transcriber for Parakeet {
                 }
             }
         } else {
-            let all = chunks(samples.len(), self.chunk_samples, self.config.chunk_overlap);
+            let all = chunks(samples, self.chunk_samples, self.config.chunk_overlap);
             for (index, chunk) in all.iter().enumerate() {
                 let ids: Vec<u32> = tokens
                     .iter()
@@ -578,7 +672,7 @@ mod tests {
     #[test]
     fn chunks_cover_the_audio_and_cut_in_the_overlaps() {
         assert_eq!(
-            chunks(100, 120, 15),
+            chunks(&[0.0; 100], 120, 15),
             [Chunk {
                 start: 0,
                 end: 100,
@@ -586,22 +680,40 @@ mod tests {
                 keep_to: 100
             }]
         );
-        // 62 s in 30 s chunks: overlap 7.5 s (a quarter), step 22.5 s.
+        // 62 s of constant signal in 30 s chunks: overlap 7.5 s (a quarter), so chunks are
+        // planned 22.5 s apart; with no quieter point, each starts at the first window of
+        // the half-overlap before that (3.75 s earlier).
         let rate = 16_000;
-        let all = chunks(988_000, 30 * rate, 15 * rate);
+        let loud = vec![0.5f32; 988_000];
+        let all = chunks(&loud, 30 * rate, 15 * rate);
         let starts: Vec<usize> = all.iter().map(|c| c.start).collect();
-        assert_eq!(starts, [0, 360_000, 720_000]);
+        assert_eq!(starts, [0, 300_200, 600_400]);
         assert_eq!(all[0].keep_from, 0);
-        assert_eq!(all[0].keep_to, all[1].keep_from);
-        assert_eq!(all[1].keep_from, 360_000 + 60_000);
+        for pair in all.windows(2) {
+            assert_eq!(pair[0].keep_to, pair[1].keep_from);
+            assert_eq!(pair[0].keep_to, (pair[1].start + pair[0].end) / 2);
+        }
         assert_eq!(all[2].end, 988_000);
         assert_eq!(all[2].keep_to, 988_000);
         for c in &all {
-            assert!(
-                c.start <= c.keep_from
-                    && c.keep_to <= c.end.max(c.keep_to)
-                    && c.end - c.start <= 30 * rate
-            );
+            assert!(c.start <= c.keep_from && c.keep_to <= c.end && c.end - c.start <= 30 * rate);
         }
+        // A silent stretch in the search range is where the next chunk starts.
+        let mut speech = loud.clone();
+        speech[340_000..341_000].fill(0.0);
+        let all = chunks(&speech, 30 * rate, 15 * rate);
+        let quiet = all[1].start;
+        assert!((340_000..341_000).contains(&quiet), "{quiet}");
+    }
+
+    #[test]
+    fn quietest_picks_the_lowest_energy_window() {
+        let mut x = vec![1f32; 4_000];
+        x[2_000..2_500].fill(0.1);
+        // The first window entirely inside the quiet stretch starts at 2,080.
+        assert_eq!(quietest(&x, 0, 3_000), 2_080 + 200);
+        assert_eq!(quietest(&x, 0, 100), 200); // one window
+        assert_eq!(quietest(&x, 50, 10), 50); // empty range
+        assert_eq!(quietest(&x[..300], 0, 100), 0); // shorter than a window
     }
 }

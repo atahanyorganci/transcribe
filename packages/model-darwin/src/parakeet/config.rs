@@ -15,7 +15,12 @@ pub struct Config {
     pub subsampling: usize,
     /// Compute dtype of the graphs; the prediction network's state is created in it.
     pub dtype: String,
+    /// Version of the MLX graphs' signatures (MLX packages).
+    #[serde(default)]
     pub graph_version: u32,
+    /// Version of the Core ML models' signatures (Core ML packages).
+    #[serde(default)]
+    pub coreml_version: u32,
     pub dims: Dims,
     /// Token id of blank (`dims.vocab_size`).
     pub blank: u32,
@@ -23,12 +28,14 @@ pub struct Config {
     pub durations: Vec<u32>,
     /// Emissions at one frame before decoding is forced forward.
     pub max_symbols: u32,
-    /// Greedy steps per `decoder` call.
+    /// Greedy steps per `decoder` call (MLX packages).
+    #[serde(default)]
     pub decode_steps: usize,
     /// Encoder input lengths (samples) the graphs are traced for, ascending.
     pub audio_buckets: Vec<usize>,
     /// Buckets up to this length are warmed up when loading (`ParakeetOptions::warmup`);
-    /// longer ones compile on first use.
+    /// longer ones compile on first use (MLX packages; Core ML ones warm up every bucket).
+    #[serde(default)]
     pub warmup_samples: usize,
     /// Overlap (samples) between consecutive chunks of long audio.
     pub chunk_overlap: usize,
