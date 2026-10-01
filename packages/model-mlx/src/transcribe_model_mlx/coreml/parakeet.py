@@ -17,7 +17,9 @@ The package (`docs/spec/parakeet-package.md`, Core ML models) has three models:
   included) and the best duration chosen independently. The host runs the TDT loop.
 
 The Neural Engine runs attention over long inputs poorly (15 s: 27 ms, 30 s: 100 ms,
-60 s: 297 ms on an M4), so the encoder has one 15 s bucket and longer audio is chunked.
+60 s: 297 ms on an M4), so the encoder stops at 30 s and longer audio is chunked in 30 s
+windows. A 15 s bucket keeps short audio fast. Not 15 s chunks: Parakeet v3 switched a
+23 s Spanish FLEURS utterance to English in a 15 s chunk starting mid-sentence.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from transcribe_model_mlx.models import parakeet as pm
 
 # Version of the Core ML models' signatures (`coreml_version` in config.json).
 COREML_VERSION = 1
-AUDIO_BUCKETS = (15 * pm.SAMPLE_RATE,)
+AUDIO_BUCKETS = (15 * pm.SAMPLE_RATE, 30 * pm.SAMPLE_RATE)
 # At most a quarter of a chunk (`decode.parakeet.Parakeet.chunks`).
 CHUNK_OVERLAP = AUDIO_BUCKETS[-1] // 4
 

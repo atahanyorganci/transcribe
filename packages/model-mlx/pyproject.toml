@@ -27,6 +27,7 @@ coreml = ["coremltools==9.0", "torch>=2.7"]
 transcribe-export = "transcribe_model_mlx.cli:main"
 transcribe-eval = "transcribe_model_mlx.eval.cli:main"
 transcribe-profile = "transcribe_model_mlx.profile:main"
+transcribe-power = "transcribe_model_mlx.power:main"
 
 [build-system]
 requires = ["uv_build>=0.12.11,<0.13"]

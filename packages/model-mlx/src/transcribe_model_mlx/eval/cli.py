@@ -78,11 +78,14 @@ def main(argv: list[str] | None = None) -> None:
     print(f"{args.set}: {len(utterances)} utterances, {audio / 60:.1f} min of audio")
 
     runs: list[runner.Run] = []
+    from transcribe_model_mlx.coreml import package as coreml_package
+
     for directory in args.packages:
-        print(f"  {directory.name} on {args.device} …", flush=True)
+        device = "coreml" if coreml_package.is_coreml(directory) else args.device
+        print(f"  {directory.name} on {device} …", flush=True)
         runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps))
         if args.short_windows and runner.architecture_of(directory) == "whisper":
-            print(f"  {directory.name} (short windows) on {args.device} …", flush=True)
+            print(f"  {directory.name} (short windows) on {device} …", flush=True)
             runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps, True))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):

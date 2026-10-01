@@ -4,6 +4,9 @@
 - `librispeech-long`: one chapter's utterances joined into a single clip of at least a
   minute (three decoding windows), for long-form decoding (written to
   `testdata/librispeech-long.{wav,json}`).
+- `fleurs-<language>` (`de`, `es`, `fr`): 10 utterances of Google's FLEURS test split
+  (read Wikipedia sentences, CC-BY-4.0), sampled with a fixed seed; only the sampled files
+  are kept from the streamed archive. Evaluate with `--language <language>`.
 
 Sets are sized so that every evaluation run finishes within 10 minutes, the largest model
 on the CPU reference included.
@@ -42,10 +45,13 @@ class Utterance:
     def samples(self) -> np.ndarray:
         """16 kHz mono float32 samples."""
         if self.path.suffix == ".wav":
-            with wave.open(str(self.path), "rb") as file:
-                assert file.getframerate() == SAMPLE_RATE and file.getnchannels() == 1
-                pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
-            return pcm.astype(np.float32) / 32768.0
+            try:
+                with wave.open(str(self.path), "rb") as file:
+                    assert file.getframerate() == SAMPLE_RATE and file.getnchannels() == 1
+                    pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
+                return pcm.astype(np.float32) / 32768.0
+            except wave.Error:
+                pass  # not 16-bit PCM (FLEURS: float32)
         import soundfile
 
         data, rate = soundfile.read(self.path, dtype="float32")
@@ -134,7 +140,40 @@ def librispeech_long(min_seconds: float = 60.0) -> LongForm:
     return LongForm(Utterance(f"long-{info['chapter']}", text, wav), parts)
 
 
+FLEURS_URL = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/{config}/{file}"
+FLEURS_CONFIGS = {"de": "de_de", "es": "es_419", "fr": "fr_fr"}
+
+
+def fleurs(language: str, n: int = 10, seed: int = 0) -> list[Utterance]:
+    """`n` utterances of FLEURS' test split for `language`, chosen with a fixed seed. The
+    references are the raw transcriptions (case and punctuation kept)."""
+    config = FLEURS_CONFIGS[language]
+    directory = testdata() / "fleurs" / config
+    tsv = directory / "test.tsv"
+    if not tsv.exists():
+        _download(FLEURS_URL.format(config=config, file="test.tsv"), tsv)
+    rows = {}
+    for line in tsv.read_text(encoding="utf-8").splitlines():
+        fields = line.split("\t")
+        rows.setdefault(fields[1], fields[2])  # file name -> raw transcription (first take)
+    chosen = sorted(random.Random(seed).sample(sorted(rows), n))
+    missing = {name for name in chosen if not (directory / name).exists()}
+    if missing:
+        url = FLEURS_URL.format(config=config, file="audio/test.tar.gz")
+        print(f"streaming {url} for {len(missing)} files")
+        with urllib.request.urlopen(url) as response, tarfile.open(fileobj=response, mode="r|gz") as tar:
+            for member in tar:
+                name = Path(member.name).name
+                if name in missing and member.isfile():
+                    (directory / name).write_bytes(tar.extractfile(member).read())
+                    missing.discard(name)
+                    if not missing:
+                        break
+    return [Utterance(f"{config}-{Path(name).stem}", rows[name], directory / name, language) for name in chosen]
+
+
 SETS: dict[str, Callable[[], list[Utterance]]] = {
     "librispeech-20": lambda: sample(librispeech("test-clean"), 20),
     "librispeech-long": lambda: [librispeech_long().utterance],
+    **{f"fleurs-{language}": (lambda language=language: fleurs(language)) for language in FLEURS_CONFIGS},
 }

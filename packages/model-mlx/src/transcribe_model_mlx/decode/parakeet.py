@@ -70,25 +70,33 @@ def quietest(audio: np.ndarray, lo: int, hi: int) -> int:
 
 def chunks(audio: np.ndarray, size: int, overlap: int) -> list[tuple[int, int, int, int]]:
     """`(start, end, keep_from, keep_to)` samples of each chunk of `audio`: windows of at
-    most `size` samples; audio of at most `size` samples is one chunk. Chunk `k + 1` is
-    planned to start `size - overlap` after chunk `k` (`overlap` at most a quarter of
-    `size`), and starts instead at the quietest point of the half-overlap before that
-    (`quietest`): a chunk starting inside a word can decode to nothing (NeMo does the same).
-    Each chunk keeps the tokens that start in `[keep_from, keep_to)`, cut in the middle of
-    the overlaps."""
+    most `size` samples; audio of at most `size` samples is one chunk. Cuts fall at quiet
+    points (`quietest`), because Parakeet transcribes a window that starts or ends inside a
+    word badly: a chunk starting mid-word can decode to nothing, and one ending mid-word can
+    switch language (NeMo does both). A chunk that doesn't reach the end of the audio ends at
+    the quietest point of its last `overlap / 2` samples; the next one is planned to start
+    `size - overlap` after it (`overlap` at most a quarter of `size`) and starts at the
+    quietest point of the half-overlap before that. Each chunk keeps the tokens that start
+    in `[keep_from, keep_to)`, cut in the middle of the overlaps."""
     n = len(audio)
     if n <= size:
         return [(0, n, 0, n)]
     overlap = min(overlap, size // 4)
-    starts = [0]
-    while starts[-1] + size < n:
-        planned = starts[-1] + size - overlap
-        starts.append(quietest(audio, planned - overlap // 2, planned))
+    half = QUIET_WINDOW // 2
+    bounds = []
+    start = 0
+    while start + size < n:
+        # Window centers in [start + size - overlap / 2, start + size].
+        end = quietest(audio, start + size - overlap // 2 - half, start + size - half + 1)
+        planned = start + size - overlap
+        following = min(quietest(audio, planned - overlap // 2, planned), end - 1)
+        bounds.append((start, end))
+        start = following
+    bounds.append((start, n))
     out = []
-    for k, start in enumerate(starts):
-        end = min(start + size, n)
+    for k, (start, end) in enumerate(bounds):
         keep_from = 0 if k == 0 else out[-1][3]
-        keep_to = n if k + 1 == len(starts) else (starts[k + 1] + end) // 2
+        keep_to = n if k + 1 == len(bounds) else (bounds[k + 1][0] + end) // 2
         out.append((start, end, keep_from, keep_to))
     return out
 

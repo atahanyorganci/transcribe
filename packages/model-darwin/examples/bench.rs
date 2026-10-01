@@ -21,7 +21,8 @@
 //! Each clip is transcribed once to warm up, then `--runs` times (default 2); the fastest
 //! run counts. `--loop SECONDS` instead transcribes the first clip with the first package
 //! repeatedly for that long after a warm-up and prints the count (sustained load, e.g. for
-//! power measurements with `powermetrics`). The first line names the machine class (chip, GPU cores, memory, macOS, MLX):
+//! power measurements with `powermetrics`, `transcribe-power`); it prints
+//! `{"ready": true}` when the warm-up is done. The first line names the machine class (chip, GPU cores, memory, macOS, MLX):
 //! timings are only comparable on the same class, and only with an otherwise idle GPU
 //! (lesson `REC-L-0003`). Defaults to `testdata/jfk.wav` and `testdata/librispeech-long.wav`
 //! (written by `transcribe-eval --set librispeech-long`).
@@ -119,6 +120,10 @@ fn sustained(
         ..TranscribeOptions::default()
     };
     model.transcribe(audio, &options)?;
+    // Loaded and warmed up: a power meter can start sampling.
+    println!(r#"{{"ready": true}}"#);
+    use std::io::Write as _;
+    std::io::stdout().flush()?;
     let start = Instant::now();
     let mut count = 0;
     while start.elapsed().as_secs_f64() < seconds {

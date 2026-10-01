@@ -153,11 +153,13 @@ pub fn quietest(samples: &[f32], lo: usize, hi: usize) -> usize {
 }
 
 /// Chunks of `samples`: windows of at most `size` samples; audio of at most `size` samples
-/// is one chunk. Chunk `k + 1` is planned to start `size - overlap` after chunk `k`
-/// (`overlap` at most a quarter of `size`) and starts instead at the quietest point of the
-/// half-overlap before that ([`quietest`]): a chunk starting inside a word can decode to
-/// nothing (NeMo's does too). Each chunk keeps the words that start in its keep range, cut
-/// in the middle of the overlaps.
+/// is one chunk. Cuts fall at quiet points ([`quietest`]), because Parakeet transcribes a
+/// window that starts or ends inside a word badly: a chunk starting mid-word can decode to
+/// nothing, and one ending mid-word can switch language (NeMo does both). A chunk that
+/// doesn't reach the end of the audio ends at the quietest point of its last `overlap / 2`
+/// samples; the next one is planned to start `size - overlap` after it (`overlap` at most a
+/// quarter of `size`) and starts at the quietest point of the half-overlap before that. Each
+/// chunk keeps the words that start in its keep range, cut in the middle of the overlaps.
 pub fn chunks(samples: &[f32], size: usize, overlap: usize) -> Vec<Chunk> {
     let n = samples.len();
     if n <= size {
@@ -169,21 +171,30 @@ pub fn chunks(samples: &[f32], size: usize, overlap: usize) -> Vec<Chunk> {
         }];
     }
     let overlap = overlap.min(size / 4);
-    let mut starts = vec![0];
-    while let Some(&last) = starts.last()
-        && last + size < n
-    {
-        let planned = last + size - overlap;
-        starts.push(quietest(samples, planned - overlap / 2, planned));
+    let half = QUIET_WINDOW / 2;
+    let mut bounds = Vec::new();
+    let mut start = 0;
+    while start + size < n {
+        // Window centers in [start + size - overlap / 2, start + size].
+        let end = quietest(
+            samples,
+            (start + size).saturating_sub(overlap / 2 + half),
+            start + size - half + 1,
+        );
+        let planned = start + size - overlap;
+        let following =
+            quietest(samples, planned.saturating_sub(overlap / 2), planned).min(end - 1);
+        bounds.push((start, end));
+        start = following;
     }
-    let mut out: Vec<Chunk> = Vec::with_capacity(starts.len());
-    for (k, &start) in starts.iter().enumerate() {
-        let end = (start + size).min(n);
+    bounds.push((start, n));
+    let mut out: Vec<Chunk> = Vec::with_capacity(bounds.len());
+    for (k, &(start, end)) in bounds.iter().enumerate() {
         out.push(Chunk {
             start,
             end,
             keep_from: out.last().map_or(0, |previous| previous.keep_to),
-            keep_to: starts.get(k + 1).map_or(n, |&next| (next + end) / 2),
+            keep_to: bounds.get(k + 1).map_or(n, |&(next, _)| (next + end) / 2),
         });
     }
     out
@@ -682,28 +693,32 @@ mod tests {
         );
         // 62 s of constant signal in 30 s chunks: overlap 7.5 s (a quarter), so chunks are
         // planned 22.5 s apart; with no quieter point, each starts at the first window of
-        // the half-overlap before that (3.75 s earlier).
+        // the half-overlap before that (3.75 s earlier). The Python decoder's tests check the
+        // same cases.
         let rate = 16_000;
         let loud = vec![0.5f32; 988_000];
         let all = chunks(&loud, 30 * rate, 15 * rate);
         let starts: Vec<usize> = all.iter().map(|c| c.start).collect();
         assert_eq!(starts, [0, 300_200, 600_400]);
+        // With no quieter point, chunks end half an overlap (3.75 s) before their maximum.
+        let ends: Vec<usize> = all.iter().map(|c| c.end).collect();
+        assert_eq!(ends, [420_000, 720_200, 988_000]);
         assert_eq!(all[0].keep_from, 0);
         for pair in all.windows(2) {
             assert_eq!(pair[0].keep_to, pair[1].keep_from);
             assert_eq!(pair[0].keep_to, (pair[1].start + pair[0].end) / 2);
         }
-        assert_eq!(all[2].end, 988_000);
         assert_eq!(all[2].keep_to, 988_000);
         for c in &all {
             assert!(c.start <= c.keep_from && c.keep_to <= c.end && c.end - c.start <= 30 * rate);
         }
-        // A silent stretch in the search range is where the next chunk starts.
+        // Silent stretches in the search ranges are where chunks start and end.
         let mut speech = loud.clone();
         speech[340_000..341_000].fill(0.0);
+        speech[430_000..431_000].fill(0.0);
         let all = chunks(&speech, 30 * rate, 15 * rate);
-        let quiet = all[1].start;
-        assert!((340_000..341_000).contains(&quiet), "{quiet}");
+        assert!((340_000..341_000).contains(&all[1].start), "{:?}", all[1]);
+        assert_eq!(all[0].end, 430_240);
     }
 
     #[test]

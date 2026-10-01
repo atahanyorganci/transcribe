@@ -100,8 +100,24 @@ def run_package(
 ) -> Run:
     """Transcribes every utterance with the package's graphs: Whisper (`decode.whisper`) in
     fixed 30 s windows or by long-form decoding with `timestamps`; Parakeet
-    (`decode.parakeet`, GPU only; `short_windows` doesn't apply)."""
-    if architecture_of(directory) == "parakeet-tdt":
+    (`decode.parakeet`, GPU only; `short_windows` doesn't apply). Core ML packages run
+    through the twins in `coreml` on their recorded compute units (`device` is `coreml`)."""
+    from transcribe_model_mlx.coreml import package as coreml_package
+
+    if coreml_package.is_coreml(directory):
+        device = "coreml"
+        if architecture_of(directory) == "parakeet-tdt":
+            from transcribe_model_mlx.coreml.parakeet import Parakeet as CoreMLParakeet
+
+            model = CoreMLParakeet(directory)
+            model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
+            short_windows = False
+        else:
+            from transcribe_model_mlx.coreml.whisper import Whisper as CoreMLWhisper
+
+            model = CoreMLWhisper(directory, short_windows=short_windows)
+            model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
+    elif architecture_of(directory) == "parakeet-tdt":
         from transcribe_model_mlx.decode.parakeet import Parakeet
 
         if device != "gpu":

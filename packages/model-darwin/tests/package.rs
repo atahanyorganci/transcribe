@@ -12,10 +12,11 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+use transcribe_coreml::{ComputeUnits, Model, ModelOptions, MultiArray};
 use transcribe_mlx::{Array, Stream, export_function_kwargs, ops, runtime, save_safetensors};
 use transcribe_model_darwin::{
     Device, Package, PackageError,
-    package::{FORMAT, mlx_series},
+    package::{FORMAT, Runtime, mlx_series},
 };
 
 fn entry(dir: &Path, path: &str) -> Value {
@@ -261,19 +262,139 @@ fn rejects_invalid_manifests() {
         open_edited(dir, &manifest, |m| m["format"] = json!(1)),
         Err(PackageError::UnsupportedFormat(1))
     ));
-    assert!(matches!(
-        open_edited(dir, &manifest, |m| m
-            .as_object_mut()
-            .unwrap()
-            .remove("weights")
-            .map(drop)
-            .unwrap()),
-        Err(PackageError::Json { .. })
-    ));
+    // Neither MLX weights nor Core ML models.
+    invalid(&|m| {
+        m.as_object_mut().unwrap().remove("weights");
+    });
     // Unknown fields are ignored.
     open_edited(dir, &manifest, |m| m["languages"] = json!(["en"])).unwrap();
     assert!(matches!(
         Package::open(dir.join("missing")),
         Err(PackageError::Io { .. })
     ));
+}
+
+/// A Core ML package: the `transcribe-coreml` fixture `multi.mlmodelc` (`double`, `negate`)
+/// as model `scale`, every file listed.
+fn coreml_package() -> (TempDir, Value) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../coreml/tests/fixtures/multi.mlmodelc");
+    let mut files = Vec::new();
+    for file in walk(&fixture) {
+        let relative = file.strip_prefix(&fixture).unwrap();
+        let path = format!("coreml/scale.mlmodelc/{}", relative.to_str().unwrap());
+        std::fs::create_dir_all(root.join(&path).parent().unwrap()).unwrap();
+        std::fs::copy(&file, root.join(&path)).unwrap();
+        files.push(entry(root, &path));
+    }
+    std::fs::write(root.join("config.json"), r#"{"width": 4}"#).unwrap();
+    std::fs::write(root.join("vocab.test"), "hello").unwrap();
+    let mut vocabulary = entry(root, "vocab.test");
+    vocabulary["kind"] = json!("test");
+    let manifest = json!({
+        "format": FORMAT,
+        "name": "scale",
+        "architecture": "scale",
+        "license": "Apache-2.0",
+        "source": "tests/package.rs",
+        "config": entry(root, "config.json"),
+        "vocabulary": vocabulary,
+        "weights": null,
+        "graphs": [],
+        "coreml": {
+            "coremltools": "9.0",
+            "minimum_macos": "15.0",
+            "models": {
+                "scale": {
+                    "path": "coreml/scale.mlmodelc",
+                    "compute_units": "cpu",
+                    "functions": ["double", "negate"],
+                    "compression": null,
+                    "files": files,
+                }
+            }
+        }
+    });
+    write_manifest(root, &manifest);
+    (dir, manifest)
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn coreml_packages_list_and_load_their_models() {
+    let (dir, _) = coreml_package();
+    let package = Package::open(dir.path()).unwrap();
+    assert_eq!(package.runtime(), Runtime::CoreMl);
+    assert!(package.devices().is_empty());
+    package.verify_coreml().unwrap();
+    assert_eq!(package.coreml_files().unwrap().len(), 5);
+    assert!(matches!(
+        package.files(Device::Gpu),
+        Err(PackageError::Runtime { .. })
+    ));
+    let (model, path) = package.coreml_model("scale").unwrap();
+    assert_eq!(model.functions, ["double", "negate"]);
+    let negate = Model::load(
+        path,
+        &ModelOptions {
+            compute_units: ComputeUnits::CpuOnly,
+            function: Some("negate".into()),
+        },
+    )
+    .unwrap();
+    let x = MultiArray::from_slice(&[1f32, 2.0, 3.0, 4.0], &[4]).unwrap();
+    let y = negate.predict(&[("x", &x)]).unwrap().get("y").unwrap();
+    assert_eq!(y.to_vec::<f32>().unwrap(), [-1.0, -2.0, -3.0, -4.0]);
+    assert!(matches!(
+        package.coreml_model("missing"),
+        Err(PackageError::MissingModel(_))
+    ));
+    // A changed file fails verification.
+    std::fs::write(
+        dir.path().join("coreml/scale.mlmodelc/model.mil"),
+        "changed",
+    )
+    .unwrap();
+    assert!(package.verify_coreml().is_err());
+}
+
+#[test]
+fn rejects_invalid_coreml_manifests() {
+    let (dir, manifest) = coreml_package();
+    let dir = dir.path();
+    let invalid = |edit: &dyn Fn(&mut Value)| {
+        let result = open_edited(dir, &manifest, edit);
+        assert!(
+            matches!(result, Err(PackageError::InvalidManifest(_))),
+            "{:?}",
+            result.map(|_| ())
+        );
+    };
+    let model = "/coreml/models/scale";
+    invalid(&|m| *m.pointer_mut(&format!("{model}/compute_units")).unwrap() = json!("npu"));
+    invalid(&|m| {
+        *m.pointer_mut(&format!("{model}/path")).unwrap() = json!("coreml/other.mlmodelc")
+    });
+    invalid(&|m| *m.pointer_mut(&format!("{model}/files")).unwrap() = json!([]));
+    invalid(&|m| m["coreml"]["models"] = json!({}));
+    invalid(&|m| m["graphs"] = json!([{ "mlx": "0.32.3", "device": "gpu", "files": {} }]));
+    invalid(&|m| {
+        m["weights"] = json!({ "dtype": "float32", "quantization": null, "files": [] });
+    });
+    open_edited(dir, &manifest, |_| {}).unwrap();
 }

@@ -165,13 +165,17 @@ def test_chunks(tmp_path) -> None:
     # its planned start (22.5 s after the previous one).
     chunks = p.chunks(loud, 30 * 16000)
     assert [c[0] for c in chunks] == [0, 300_200, 600_400]
+    assert [c[1] for c in chunks] == [420_000, 720_200, 988_000]
     for a, b in zip(chunks, chunks[1:], strict=False):
         assert a[3] == b[2] == (b[0] + a[1]) // 2
-    assert chunks[-1][1] == chunks[-1][3] == 988_000
+    assert chunks[-1][3] == 988_000
     speech = loud.copy()
     speech[340_000:341_000] = 0.0
-    assert 340_000 <= p.chunks(speech, 30 * 16000)[1][0] < 341_000
-    assert p.chunks(np.zeros(10**7, np.float32), 10**9)[0][1] == 120 * 16000  # at most the largest bucket
+    speech[430_000:431_000] = 0.0
+    chunks = p.chunks(speech, 30 * 16000)
+    assert 340_000 <= chunks[1][0] < 341_000
+    assert chunks[0][1] == 430_240
+    assert p.chunks(np.zeros(10**7, np.float32), 10**9)[0][1] <= 120 * 16000  # at most the largest bucket
 
 
 def test_quietest() -> None:
