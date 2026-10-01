@@ -22,22 +22,61 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Exported models with a reference transcript.
+/// Packages to test: comma-separated names or `*` globs (default `whisper-tiny*`, since
+/// large models take seconds and gigabytes to load). `TRANSCRIBE_TEST_MODELS='*'` tests all.
+const TEST_MODELS: &str = "TRANSCRIBE_TEST_MODELS";
+
+/// `*` matches any run of characters.
+fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((prefix, rest)) => {
+            name.starts_with(prefix)
+                && (0..=name.len() - prefix.len())
+                    .any(|skip| glob(rest, &name[prefix.len() + skip..]))
+        }
+    }
+}
+
+/// Exported models with a reference transcript, selected by `TRANSCRIBE_TEST_MODELS`.
 fn models() -> Vec<PathBuf> {
-    let mut models: Vec<PathBuf> = std::fs::read_dir(root().join("models"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.join("reference.json").exists())
-        .collect();
+    let patterns = std::env::var(TEST_MODELS).unwrap_or_else(|_| "whisper-tiny*".to_owned());
+    let (mut models, skipped): (Vec<PathBuf>, Vec<PathBuf>) =
+        std::fs::read_dir(root().join("models"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.join("reference.json").exists())
+            .partition(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                patterns.split(',').any(|p| glob(p.trim(), &name))
+            });
     models.sort();
+    if !skipped.is_empty() {
+        let mut names: Vec<_> = skipped
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        eprintln!("not tested (set {TEST_MODELS}): {}", names.join(", "));
+    }
     if models.is_empty() {
         eprintln!(
-            "skipping: no exported models (run `uv run transcribe-export whisper tiny.en tiny`)"
+            "skipping: no exported models match {patterns:?} (run `uv run transcribe-export whisper tiny.en tiny`)"
         );
     }
     models
+}
+
+#[test]
+fn glob_patterns() {
+    assert!(glob("whisper-tiny*", "whisper-tiny.en"));
+    assert!(glob("*", "anything"));
+    assert!(glob("whisper-*-q8", "whisper-large-v3-q8"));
+    assert!(!glob("whisper-*-q8", "whisper-large-v3"));
+    assert!(glob("whisper-base", "whisper-base"));
+    assert!(!glob("whisper-base", "whisper-base.en"));
 }
 
 fn read_wav(path: &Path) -> Vec<f32> {
