@@ -97,6 +97,7 @@ fn options(device: Device) -> WhisperOptions {
         device,
         compile: true,
         warmup: false,
+        ..WhisperOptions::default()
     }
 }
 

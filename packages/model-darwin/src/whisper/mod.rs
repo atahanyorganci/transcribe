@@ -39,7 +39,7 @@ use transcribe_core::{
     Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
 };
 use transcribe_mlx::{
-    Array, Device, Dtype, Function, Stream, async_eval, eval, ops,
+    Array, Device, Dtype, Function, Stream, async_eval, eval, memory, ops,
     runtime::{self, Confined},
 };
 
@@ -81,6 +81,9 @@ pub struct WhisperOptions {
     /// Run the graphs once while loading, so the first transcription does not pay for
     /// kernel compilation.
     pub warmup: bool,
+    /// Record MLX's peak memory while encoding and while decoding ([`Stats`]). Resets MLX's
+    /// process-wide peak counter around each phase; for benchmarks.
+    pub track_memory: bool,
 }
 
 impl Default for WhisperOptions {
@@ -89,6 +92,7 @@ impl Default for WhisperOptions {
             device: Device::Gpu,
             compile: true,
             warmup: true,
+            track_memory: false,
         }
     }
 }
@@ -113,10 +117,18 @@ pub struct Stats {
     pub decode: Duration,
     /// Generated tokens (without prompts and end-of-text).
     pub tokens: usize,
+    /// Highest MLX active memory (bytes) while encoding a window, weights included; with
+    /// [`WhisperOptions::track_memory`], else 0.
+    pub encoder_peak_memory: usize,
+    /// Highest MLX active memory (bytes) while decoding a window; with
+    /// [`WhisperOptions::track_memory`], else 0.
+    pub decoder_peak_memory: usize,
 }
 
 /// One decoded window and its timings.
 struct WindowOutput {
+    encoder_peak_memory: usize,
+    decoder_peak_memory: usize,
     language: String,
     /// Sampled tokens, without the prompt and end-of-text.
     tokens: Vec<u32>,
@@ -305,6 +317,14 @@ impl Whisper {
         self.stats.encode += output.encode;
         self.stats.decode += output.decode;
         self.stats.tokens += output.tokens.len();
+        self.stats.encoder_peak_memory = self
+            .stats
+            .encoder_peak_memory
+            .max(output.encoder_peak_memory);
+        self.stats.decoder_peak_memory = self
+            .stats
+            .decoder_peak_memory
+            .max(output.decoder_peak_memory);
         Ok(output)
     }
 }
@@ -314,6 +334,7 @@ type Kv = (Array, Array);
 /// The MLX side of [`Whisper`]; lives on the MLX thread.
 struct Model {
     config: Config,
+    track_memory: bool,
     /// dtype of the self-attention cache ([`Config::dtype`]).
     dtype: Dtype,
     stream: Stream,
@@ -347,6 +368,7 @@ impl Model {
             Ok(Array::from_slice(&values, &[n_vocab as i32])?)
         };
         let model = Self {
+            track_memory: options.track_memory,
             dtype,
             stream: Stream::new(options.device)?,
             encoder: graphs.take("encoder")?,
@@ -371,10 +393,20 @@ impl Model {
 
     /// Encodes and decodes one window; detects the language first if none is given.
     fn window(&self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
+        if self.track_memory {
+            memory::reset_peak()?;
+        }
         let start = Instant::now();
         let cross = self.encode(&request.samples)?;
         eval(&[&cross.0, &cross.1])?;
         let encode = start.elapsed();
+        let encoder_peak_memory = if self.track_memory {
+            let peak = memory::peak()?;
+            memory::reset_peak()?;
+            peak
+        } else {
+            0
+        };
         let start = Instant::now();
         let language = match request.language {
             Some(code) => code,
@@ -385,6 +417,10 @@ impl Model {
         output.language = language;
         output.encode = encode;
         output.decode = start.elapsed();
+        output.encoder_peak_memory = encoder_peak_memory;
+        if self.track_memory {
+            output.decoder_peak_memory = memory::peak()?;
+        }
         Ok(output)
     }
 
@@ -509,6 +545,8 @@ impl Model {
         // Tokens sampled, last, penultimate, last timestamp.
         let mut state = [state(0)?, state(-1)?, state(-1)?, state(-1)?];
         let mut output = WindowOutput {
+            encoder_peak_memory: 0,
+            decoder_peak_memory: 0,
             language: String::new(),
             tokens: Vec::new(),
             sum_logprob: 0.0,

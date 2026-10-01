@@ -22,6 +22,7 @@ eval = ["jiwer>=4", "soundfile>=0.13", "openai-whisper==20250625"]
 [project.scripts]
 transcribe-export = "transcribe_model_mlx.cli:main"
 transcribe-eval = "transcribe_model_mlx.eval.cli:main"
+transcribe-profile = "transcribe_model_mlx.profile:main"
 
 [build-system]
 requires = ["uv_build>=0.12.11,<0.13"]

@@ -8,7 +8,8 @@
 //! Per package and device:
 //! - size: the files the device needs;
 //! - load time (first load in the process; the OS file cache may already hold the files);
-//! - MLX memory after loading and the peak while transcribing;
+//! - MLX memory: weights (after loading), peaks above them while encoding and decoding, and
+//!   the buffer cache MLX keeps after the last transcription;
 //! - encoder ms per 30 s window, decoder ms per generated token;
 //! - real-time factor (processing time ÷ audio duration, lower is faster) per clip.
 //!
@@ -68,6 +69,7 @@ fn bench(
         dir,
         WhisperOptions {
             device,
+            track_memory: true,
             ..WhisperOptions::default()
         },
     )?;
@@ -101,6 +103,8 @@ fn bench(
         totals.encode += stats.encode;
         totals.decode += stats.decode;
         totals.tokens += stats.tokens;
+        totals.encoder_peak_memory = totals.encoder_peak_memory.max(stats.encoder_peak_memory);
+        totals.decoder_peak_memory = totals.decoder_peak_memory.max(stats.decoder_peak_memory);
         eprintln!(
             "  {} {device:?} {}: {:.0} ms ({} windows, {} tokens)",
             package.manifest().name,
@@ -110,16 +114,19 @@ fn bench(
             stats.tokens
         );
     }
-    let peak = runtime::run(memory::peak)?;
+    let cached = runtime::run(memory::cache)?;
     drop(whisper);
+    let above = |peak: usize| mib(peak.saturating_sub(loaded));
     Ok(format!(
-        "| {} | {} | {:.0} | {:.2} | {:.0} | {:.0} | {:.1} | {:.2} | {} |",
+        "| {} | {} | {:.0} | {:.2} | {:.0} | +{:.0} | +{:.0} | {:.0} | {:.1} | {:.2} | {} |",
         package.manifest().name,
         format!("{device:?}").to_lowercase(),
         size as f64 / f64::from(1 << 20),
         load.as_secs_f64(),
         mib(loaded),
-        mib(peak),
+        above(totals.encoder_peak_memory),
+        above(totals.decoder_peak_memory),
+        mib(cached),
         ms(totals.encode) / totals.windows.max(1) as f64,
         ms(totals.decode) / totals.tokens.max(1) as f64,
         rtfs.join(" | "),
@@ -189,11 +196,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     let mut rows = vec![
         format!(
-            "| package | device | size MiB | load s | loaded MiB | peak MiB | encoder ms/window | decoder ms/token | {} |",
+            "| package | device | size MiB | load s | weights MiB | encoder peak | decoder peak | cache after MiB | encoder ms/window | decoder ms/token | {} |",
             clip_columns.join(" | ")
         ),
         format!(
-            "|---|---|---|---|---|---|---|---|{}",
+            "|---|---|---|---|---|---|---|---|---|---|{}",
             "---|".repeat(clips.len())
         ),
     ];
