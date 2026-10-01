@@ -84,6 +84,12 @@ pub struct WhisperOptions {
     /// Record MLX's peak memory while encoding and while decoding ([`Stats`]). Resets MLX's
     /// process-wide peak counter around each phase; for benchmarks.
     pub track_memory: bool,
+    /// Encode windows shorter than 30 s at the shortest traced length that holds them (10 or
+    /// 20 s, [`Config::audio_buckets`]) instead of padding them to 30 s, as whisper.cpp's
+    /// `audio_ctx` does: up to 3× less encoder time for short audio. Whisper was trained on
+    /// 30 s windows; on LibriSpeech the word error rate did not rise (see the repository's
+    /// `PLAN-whisper-large-gpu.md`).
+    pub short_windows: bool,
     /// Caps MLX's buffer cache (process-wide, set when loading). MLX keeps freed buffers for
     /// reuse, by default up to its memory limit: 0.6–1.2 GiB after a large-v3 window. 128 MiB
     /// keeps decoding as fast and returns the rest; `None` leaves MLX's setting alone.
@@ -100,6 +106,7 @@ impl Default for WhisperOptions {
             compile: true,
             warmup: true,
             track_memory: false,
+            short_windows: true,
             cache_limit: Some(DEFAULT_CACHE_LIMIT),
         }
     }
@@ -354,6 +361,8 @@ type Cache = Vec<Array>;
 struct Model {
     config: Config,
     track_memory: bool,
+    /// Encoder input lengths to pad windows to, ascending ([`WhisperOptions::short_windows`]).
+    buckets: Vec<usize>,
     /// dtype of the self-attention cache ([`Config::dtype`]).
     dtype: Dtype,
     stream: Stream,
@@ -395,7 +404,13 @@ impl Model {
             }
             Ok(Array::from_slice(&values, &[n_vocab as i32])?)
         };
+        let buckets = if options.short_windows && !config.audio_buckets.is_empty() {
+            config.audio_buckets.clone()
+        } else {
+            vec![config.chunk_samples]
+        };
         let model = Self {
+            buckets,
             track_memory: options.track_memory,
             dtype,
             stream: Stream::new(options.device)?,
@@ -407,12 +422,15 @@ impl Model {
             config,
         };
         if options.warmup {
-            // Both decoder traces (one token, a prompt), so neither compiles mid-transcription.
-            let cross = model.encode(&[])?;
-            let sot = model.config.tokens.sot;
-            let (logits, cache) = model.run(&[sot], 0, model.empty_cache()?, &cross)?;
-            let (prompt, _) = model.run(&[sot, sot], 1, cache, &cross)?;
-            eval(&[&logits, &prompt])?;
+            // Every encoder length and both decoder traces (one token, a prompt) for each, so
+            // nothing compiles mid-transcription.
+            for &bucket in &model.buckets {
+                let cross = model.encode(&vec![0.0; bucket])?;
+                let sot = model.config.tokens.sot;
+                let (logits, cache) = model.run(&[sot], 0, model.empty_cache()?, &cross)?;
+                let (prompt, _) = model.run(&[sot, sot], 1, cache, &cross)?;
+                eval(&[&logits, &prompt])?;
+            }
         }
         Ok(model)
     }
@@ -461,9 +479,15 @@ impl Model {
             .collect()
     }
 
-    /// Encodes one window (zero-padded to 30 s).
+    /// Encodes one window, zero-padded to the shortest encoder length that holds it (30 s
+    /// unless [`WhisperOptions::short_windows`]).
     fn encode(&self, window: &[f32]) -> Result<Cross, WhisperError> {
-        let n = self.config.chunk_samples;
+        let n = self
+            .buckets
+            .iter()
+            .copied()
+            .find(|&n| n >= window.len())
+            .unwrap_or(self.config.chunk_samples);
         let audio = if window.len() == n {
             Array::from_slice(window, &[n as i32])?
         } else {

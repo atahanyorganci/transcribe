@@ -117,13 +117,15 @@ class Whisper:
     """A Whisper package loaded for one device. Graphs are compiled on the GPU, as
     `transcribe_model_darwin::Whisper` does by default, so both decode identically."""
 
-    def __init__(self, directory: Path, device: str = "gpu", compile: bool | None = None):
+    def __init__(self, directory: Path, device: str = "gpu", compile: bool | None = None, short_windows: bool = True):
         self.directory = Path(directory)
         manifest = json.loads((self.directory / "manifest.json").read_text())
         self.name = manifest["name"]
         self.config = json.loads((self.directory / manifest["config"]["path"]).read_text())
         self.vocab = Vocab(self.directory / manifest["vocabulary"]["path"])
         self.device = device
+        # Encode short windows at the shortest traced length that holds them, not 30 s.
+        self.short_windows = short_windows
         graphs = package.load_graphs(self.directory, device, device == "gpu" if compile is None else compile)
         self.encoder, self.decoder, self.sampler = graphs["encoder"], graphs["decoder"], graphs["sampler"]
         self.dims = self.config["dims"]
@@ -145,8 +147,11 @@ class Whisper:
     # Graph calls -----------------------------------------------------------------------
 
     def encode(self, window: np.ndarray) -> tuple[mx.array, mx.array]:
-        """Encodes one window, zero-padded to `chunk_samples`."""
+        """Encodes one window, zero-padded to `chunk_samples`, or with `short_windows` to the
+        shortest `audio_buckets` length that holds it."""
         n = self.config["chunk_samples"]
+        if self.short_windows:
+            n = min((b for b in self.config.get("audio_buckets", [n]) if b >= len(window)), default=n)
         padded = np.zeros(n, np.float32)
         padded[: len(window)] = window[:n]
         return tuple(self.encoder(mx.array(padded)))

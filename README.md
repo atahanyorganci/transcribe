@@ -78,6 +78,15 @@ decodes long audio like `whisper.transcribe` (greedy), starting each window wher
 complete segment ended. `Whisper::stats` reports where the time of the last transcription
 went.
 
+Memory and speed on the GPU (`WhisperOptions`):
+- **`short_windows` (default):** audio shorter than 30 s is encoded at 10 or 20 s instead
+  of being padded to 30 s.
+- **`cache_limit` (128 MiB by default, process-wide):** bounds the freed buffers MLX keeps
+  for reuse. `Whisper::release_memory()` returns them.
+- **Command buffers:** call `transcribe_mlx::runtime::limit_command_buffers(...)` at the
+  start of `main`. MLX releases buffers only when their command buffer completes, and
+  smaller command buffers lower the encoder's transient memory by ~300 MB at the same speed.
+
 `Whisper` is `Send + Sync`; transcription takes `&mut self`. Apps depend on
 `transcribe-core` for the API and pick the platform implementation at build time.
 

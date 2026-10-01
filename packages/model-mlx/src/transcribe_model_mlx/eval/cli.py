@@ -55,6 +55,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--timestamps", action="store_true", help="long-form decoding with timestamps (whisper.transcribe)"
     )
+    parser.add_argument(
+        "--short-windows",
+        action="store_true",
+        help="also run each package encoding short windows at 10/20 s instead of 30 s",
+    )
     parser.add_argument("--reference", action="store_true", help="also run openai-whisper for each checkpoint")
     parser.add_argument("--reference-device", default="cpu", help="PyTorch device for --reference")
     parser.add_argument("--baseline", help="run name to compare against (package name or openai/<checkpoint>)")
@@ -73,6 +78,9 @@ def main(argv: list[str] | None = None) -> None:
     for directory in args.packages:
         print(f"  {directory.name} on {args.device} …", flush=True)
         runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps))
+        if args.short_windows:
+            print(f"  {directory.name} (short windows) on {args.device} …", flush=True)
+            runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps, True))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
             print(f"  openai/{checkpoint} on {args.reference_device} …", flush=True)
@@ -81,7 +89,8 @@ def main(argv: list[str] | None = None) -> None:
             )
     mode = "-timestamps" if args.timestamps else ""
     for run in runs:
-        run.save(args.reports / f"{args.set}{mode}" / f"{run.name.replace('/', '-')}.json")
+        file = run.name.replace("/", "-").replace(" (short windows)", "-short-windows")
+        run.save(args.reports / f"{args.set}{mode}" / f"{file}.json")
 
     baseline = None
     if args.baseline:

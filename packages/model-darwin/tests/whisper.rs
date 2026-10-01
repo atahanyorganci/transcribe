@@ -129,11 +129,21 @@ fn reproduces_reference_transcripts() {
             "{}: no graphs for this MLX",
             model.display()
         );
-        for device in devices {
-            let mut whisper = Whisper::load(&model, options(device)).unwrap();
+        for (device, short_windows) in devices.iter().flat_map(|&d| [(d, false), (d, true)]) {
+            let mut whisper = Whisper::load(
+                &model,
+                WhisperOptions {
+                    short_windows,
+                    ..options(device)
+                },
+            )
+            .unwrap();
             let device_name = format!("{device:?}").to_lowercase();
             let cases = reference["cases"].as_array().unwrap();
-            let cases = cases.iter().filter(|c| c["device"] == device_name.as_str());
+            let cases = cases.iter().filter(|c| {
+                c["device"] == device_name.as_str()
+                    && c["short_windows"].as_bool().unwrap_or(false) == short_windows
+            });
             for case in cases {
                 let audio = root().join(case["audio"].as_str().unwrap());
                 if !audio.exists() {
@@ -150,7 +160,7 @@ fn reproduces_reference_transcripts() {
                     .transcribe(Audio::new(&samples, SAMPLE_RATE), &options)
                     .unwrap();
                 let name = format!(
-                    "{} on {device:?}, {} (timestamps: {timestamps})",
+                    "{} on {device:?}, {} (timestamps: {timestamps}, short windows: {short_windows})",
                     model.display(),
                     audio.display()
                 );

@@ -254,32 +254,35 @@ def reference_cases(out: Path) -> dict:
     """`reference.json`: transcripts of the exported graphs by the Python twin of the Rust
     decoder, per device and run as Rust runs them (compiled on the GPU, uncompiled on the
     CPU), so the Rust tests can require them token for token. Cases: the reference clip
-    without and with timestamps on every device, and the long-form clip with timestamps on
-    the GPU if it exists (the CPU runs the same decoding code, more slowly)."""
+    without and with timestamps, with 30 s and with short encoder windows, on every device;
+    and the long-form clip with timestamps (short windows, the default) on the GPU if it
+    exists (the CPU runs the same decoding code, more slowly)."""
     manifest = json.loads((out / "manifest.json").read_text())
     devices = [g["device"] for g in manifest["graphs"] if package.mlx_series(g["mlx"]) == package.mlx_series()]
     root = paths.repo_root()
     results = []
     for device in devices:
-        exported = Whisper(out, device)
-        cases = [(REFERENCE_AUDIO, False), (REFERENCE_AUDIO, True)]
-        if device == "gpu" and (root / LONG_AUDIO).exists():
-            cases.append((LONG_AUDIO, True))
-        for audio_path, timestamps in cases:
-            with wave.open(str(root / audio_path), "rb") as file:
-                pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
-            transcript = exported.transcribe(pcm.astype(np.float32) / 32768.0, timestamps=timestamps)
-            results.append(
-                {
-                    "device": device,
-                    "audio": audio_path,
-                    "timestamps": timestamps,
-                    "language": transcript.language,
-                    "text": transcript.text,
-                    "segments": [dataclasses.asdict(segment) for segment in transcript.segments],
-                }
-            )
-        del exported
+        for short_windows in (False, True):
+            exported = Whisper(out, device, short_windows=short_windows)
+            cases = [(REFERENCE_AUDIO, False), (REFERENCE_AUDIO, True)]
+            if device == "gpu" and short_windows and (root / LONG_AUDIO).exists():
+                cases.append((LONG_AUDIO, True))
+            for audio_path, timestamps in cases:
+                with wave.open(str(root / audio_path), "rb") as file:
+                    pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
+                transcript = exported.transcribe(pcm.astype(np.float32) / 32768.0, timestamps=timestamps)
+                results.append(
+                    {
+                        "device": device,
+                        "short_windows": short_windows,
+                        "audio": audio_path,
+                        "timestamps": timestamps,
+                        "language": transcript.language,
+                        "text": transcript.text,
+                        "segments": [dataclasses.asdict(segment) for segment in transcript.segments],
+                    }
+                )
+            del exported
     return {"cases": results}
 
 
@@ -309,6 +312,7 @@ def export(name: str, devices: list[str], root: Path, precision: Precision | Non
         "dtype": precision.dtype,
         "graph_version": GRAPH_VERSION,
         "prompt_tokens": wm.PROMPT_TOKENS,
+        "audio_buckets": list(wm.AUDIO_BUCKETS),
         "dims": dataclasses.asdict(model.dims),
         **decoding,
     }

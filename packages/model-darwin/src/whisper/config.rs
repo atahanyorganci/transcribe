@@ -22,6 +22,10 @@ pub struct Config {
     /// Token count of the decoder's prompt trace (prompts are padded to it).
     #[serde(default)]
     pub prompt_tokens: usize,
+    /// Encoder input lengths (samples) the graphs are traced for, ascending; the last is
+    /// `chunk_samples`. Empty: 30 s only.
+    #[serde(default)]
+    pub audio_buckets: Vec<usize>,
     /// Samples per encoder window (30 s).
     pub chunk_samples: usize,
     pub dims: Dims,

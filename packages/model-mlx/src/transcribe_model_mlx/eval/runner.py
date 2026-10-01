@@ -91,10 +91,11 @@ def run_package(
     device: str = "gpu",
     language: str | None = "en",
     timestamps: bool = False,
+    short_windows: bool = False,
 ) -> Run:
     """Transcribes every utterance with the package's graphs (`decode.whisper.Whisper`):
     fixed 30 s windows, or long-form decoding with `timestamps`."""
-    model = Whisper(directory, device)
+    model = Whisper(directory, device, short_windows=short_windows)
     model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
     results = []
     for u in utterances:
@@ -107,7 +108,8 @@ def run_package(
         result.segments = [(s.start, s.end) for s in transcript.segments]
         results.append(result)
     _score(results, language or "en")
-    return Run(model.name, device, results, timestamps)
+    name = model.name + (" (short windows)" if short_windows else "")
+    return Run(name, device, results, timestamps)
 
 
 def run_reference(

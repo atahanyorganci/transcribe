@@ -31,7 +31,7 @@ FORMAT = 2
 DEVICES = ("gpu", "cpu")
 # Keeps every file below GitHub's 2 GiB release-asset limit.
 MAX_SHARD_BYTES = 2_000_000_000
-# Graphs embed constants they capture; anything bigger belongs in the weights.
+# Graphs embed constants they capture; a trace bigger than this captured weights.
 MAX_GRAPH_BYTES = 1 << 20
 
 
@@ -139,9 +139,10 @@ def write(
                 for args in traces:
                     # `(args, kwargs)`: Python calls take at most 1024 keyword arguments.
                     exporter(args, weights)
-            if path.stat().st_size > MAX_GRAPH_BYTES:
+            if path.stat().st_size > MAX_GRAPH_BYTES * len(traces):
                 raise ValueError(
-                    f"{path} is {path.stat().st_size} bytes: the graph captured arrays that should be weights"
+                    f"{path} is {path.stat().st_size} bytes for {len(traces)} trace(s): the graph captured arrays "
+                    "that should be weights"
                 )
             files[graph.name] = file_entry(out, path)
         exports.append({"mlx": mx.__version__, "device": device, "files": files})

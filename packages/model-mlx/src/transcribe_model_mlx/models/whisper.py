@@ -5,10 +5,13 @@ no tensors. Weights are named as in the OpenAI state dict, except that projectio
 the same input are fused (`fuse_weights`): `attn.qkv` (`[3D, D]`) in every attention block
 and `cross_attn.kv` (`[2D, D]`) in the decoder, plus `frontend.mel_filters`.
 
-* `encoder(audio)`: 30 s of 16 kHz mono audio `[480000]` -> per-decoder-layer
-  cross-attention keys/values `[n_text_layer, 1, n_audio_ctx, n_text_state]`. Includes the
-  log-mel front end (reflect-padded STFT, mel filter bank, Whisper's normalization), so
-  callers only pass PCM samples.
+* `encoder(audio)`: 16 kHz mono audio `[n]` -> per-decoder-layer cross-attention
+  keys/values `[n_text_layer, 1, n / 320, n_text_state]`. Traced for 30 s (Whisper's window,
+  `n_audio_ctx` = 1500 positions) and for shorter inputs (`AUDIO_BUCKETS`: 10 and 20 s, the
+  first 500 / 1000 positional embeddings), which short audio can use instead of padding to
+  30 s, as whisper.cpp's `audio_ctx` does; the model was trained on 30 s, so this trades
+  accuracy for speed. Includes the log-mel front end (reflect-padded STFT, mel filter bank,
+  Whisper's normalization), so callers only pass PCM samples.
 * `decoder(tokens, offset, cross_k, cross_v, k_0, v_0, ..., k_L-1, v_L-1)`: `T` tokens
   `[1, T]` (int32; traced for T = 1, decoding, and T = 4, prompts) at positions
   `offset + 0..T` (`offset` `[1]`), with one preallocated `n_text_ctx`-slot
@@ -99,6 +102,8 @@ class Model:
 
 
 PROMPT_TOKENS = 4  # the longest prompt: <|startoftranscript|> language task <|notimestamps|>
+# Encoder input lengths (samples) traced: 10, 20 and 30 s.
+AUDIO_BUCKETS = (10 * SAMPLE_RATE, 20 * SAMPLE_RATE, CHUNK_SAMPLES)
 
 
 def fuse_weights(weights: dict[str, mx.array], dims: Dims) -> dict[str, mx.array]:
@@ -187,7 +192,7 @@ def encoder(m: Model, p: dict, audio: mx.array) -> tuple[mx.array, mx.array]:
     x = log_mel(m, p, audio).astype(m.dtype)  # [1, 3000, n_mels], channels last
     x = _gelu(mx.conv1d(x, p["encoder.conv1.weight"], padding=1) + p["encoder.conv1.bias"])
     x = _gelu(mx.conv1d(x, p["encoder.conv2.weight"], stride=2, padding=1) + p["encoder.conv2.bias"])
-    x = x + p["encoder.positional_embedding"]
+    x = x + p["encoder.positional_embedding"][: x.shape[1]]
     for i in range(d.n_audio_layer):
         b = f"encoder.blocks.{i}"
         h = _ln(p, f"{b}.attn_ln", x)
@@ -304,11 +309,15 @@ def empty_cache(m: Model) -> list[mx.array]:
     return [mx.zeros((1, d.n_text_ctx, d.n_text_state), dtype=m.dtype) for _ in range(2 * d.n_text_layer)]
 
 
-def example_inputs(m: Model) -> tuple[tuple, list[tuple]]:
-    """Encoder inputs, and decoder inputs for each traced token count (1 and PROMPT_TOKENS)."""
+def example_inputs(m: Model) -> tuple[list[tuple], list[tuple]]:
+    """Encoder inputs for each audio bucket, and decoder inputs for each bucket's
+    cross-attention length and each token count (1 and PROMPT_TOKENS)."""
     d = m.dims
-    audio = mx.zeros((CHUNK_SAMPLES,))
-    cross = mx.zeros((d.n_text_layer, 1, d.n_audio_ctx, d.n_text_state), dtype=m.dtype)
+    encoder = [(mx.zeros((n,)),) for n in AUDIO_BUCKETS]
     offset = mx.array([0], dtype=mx.int32)
-    decoder = [(mx.zeros((1, n), dtype=mx.int32), offset, cross, cross, *empty_cache(m)) for n in (1, PROMPT_TOKENS)]
-    return (audio,), decoder
+    decoder = []
+    for n in AUDIO_BUCKETS:
+        cross = mx.zeros((d.n_text_layer, 1, n * d.n_audio_ctx // CHUNK_SAMPLES, d.n_text_state), dtype=m.dtype)
+        for tokens in (1, PROMPT_TOKENS):
+            decoder.append((mx.zeros((1, tokens), dtype=mx.int32), offset, cross, cross, *empty_cache(m)))
+    return encoder, decoder

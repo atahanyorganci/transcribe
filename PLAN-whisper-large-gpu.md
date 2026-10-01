@@ -9,6 +9,56 @@ Scope:
   so don't compare those numbers directly.
 - **Time limit:** every benchmark and test run must finish within 10 minutes.
 
+## Status (implemented)
+
+Results on the M4 GPU, `examples/bench.rs`, two runs, the faster counting. JFK is 11 s; the
+long clip is 62 s, three windows. "Peak" is the higher of the encoder and decoder peaks
+above the weights.
+
+| Package | JFK | 62 s clip | Decoder ms/token | Peak above weights | Buffer cache afterwards |
+|---|---|---|---|---|---|
+| large-v3-q8 | 1.59 → **0.98 s** | 7.6 → **5.9 s** | 24.0 → 18.2 | 780 → **473 MiB** | 1189 → 128 MiB |
+| large-v3-q4 | 1.44 → 0.87 s | 6.6 → 5.0 s | 19.3 → 14.0 | 843 → 473 | → 129 |
+| large-v3-f16 | 1.84 → 1.17 s | 9.4 → 7.6 s | 33.0 → 26.5 | 623 → 473 | 783 → 129 |
+| turbo-q8 | 0.84 → **0.61 s** | 3.0 → **2.5 s** | 4.0 → 3.3 | 668 → **175 MiB** | 740 → 130 |
+| turbo-q4 | 0.81 → 0.57 s | 2.9 → 2.3 s | 3.2 → 2.5 | 748 → 177 | → 128 |
+| turbo-f16 | 0.85 → 0.59 s | 3.3 → 2.7 s | 5.7 → 4.9 | 510 → 191 | → 128 |
+
+- **W0:** `transcribe-profile`, and memory by phase in `bench` (`WhisperOptions::track_memory`).
+- **W1:** per-layer caches updated in place with `slice_update` (MLX reuses the memory): a
+  step's transient memory fell from a full cache copy (70 MiB) to +47 MiB, and the step
+  takes 4.6 ms less.
+- **W2:** the prompt is decoded in one 4-token call, and language detection and the
+  no-speech probability come from it.
+- **W3:** fused `attn.qkv` and `cross_attn.kv`, and `addmm` for biases. Quantized
+  matrix–vector products already reach ~91 GB/s, so S2 was kernel overhead, not slow
+  quantized kernels.
+- **W4:**
+  - **Encoder spike:** the cause is MLX's command buffers, not attention. Attention over
+    1500 × 1500 doesn't write out the score matrix (+4 MiB), but buffers are released only
+    when their command buffer completes. `runtime::limit_command_buffers(10)` lowers the
+    encoder peak by ~300 MiB at the same speed.
+  - **Buffer cache:** `cache_limit` (128 MiB) bounds it with no speed cost (a limit of 0
+    costs 24 %), and `Whisper::release_memory()` returns it.
+  - **M2:** not real. The extra cross K/V memory was Python holding references until
+    garbage collection.
+- **W5:** 10/20/30 s encoder lengths, with short windows on by default.
+  - **Accuracy, 20 utterances:** WER changes −1.00 pp (large-v3-q8, f16), −0.40 pp
+    (large-v3-q4, turbo-q8). The 30 s window's deletions disappear.
+  - **Long clip with timestamps:** same WER, and boundaries within 0.00 s.
+  - **Speed:** the Python decoder's real-time factor halves on short clips.
+  - **Cost:** warming up three encoder lengths adds ~1.5 s to loading.
+- **W6:** quantized exports are GPU-only by default. fp32 is still exported for exactness
+  checks against PyTorch, but not shipped.
+
+**Not reached:**
+- **Decoder:** ≤ 15 ms per token for large-v3-q8 (18.2; q4 manages 14.0) and ≤ 3 ms for
+  turbo-q8 (3.3). About 5 ms per large-v3 step is overhead from ~600 small kernels.
+- **large-v3 peak:** ≤ 350 MiB (473, of which 234 MiB is the cross K/V the decoder needs).
+- **JFK:** 0.98 s for large-v3-q8 and 0.61 s for turbo-q8 against the "with W5" targets
+  of 0.7 and 0.45 s. JFK is 11 s, so it is encoded at 20 s; a 15 s length would help clips
+  just over 10 s.
+
 ## 1. What this machine can do
 
 Measured with MLX 0.32.3 (random weights, real shapes, GPU idle apart from the desktop):
