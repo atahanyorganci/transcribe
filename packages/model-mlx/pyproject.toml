@@ -20,6 +20,8 @@ whisper = ["openai-whisper==20250625"]
 eval = ["jiwer>=4", "soundfile>=0.13", "openai-whisper==20250625"]
 # Parakeet checkpoints (.nemo) and the reference implementation used for verification.
 parakeet = ["nemo_toolkit[asr]==3.0.0"]
+# Core ML exports (`transcribe-export … --coreml`): conversion from PyTorch ports of the models.
+coreml = ["coremltools==9.0", "torch>=2.7"]
 
 [project.scripts]
 transcribe-export = "transcribe_model_mlx.cli:main"

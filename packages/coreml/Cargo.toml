@@ -1,0 +1,16 @@
+[package]
+name = "transcribe-coreml"
+description = "Safe Rust bindings to the parts of Core ML that running exported models needs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-core-ml = { workspace = true }
+objc2-foundation = { workspace = true }
+thiserror = { workspace = true }
