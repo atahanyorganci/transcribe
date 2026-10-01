@@ -162,5 +162,7 @@ def load_graphs(out: Path, device: str) -> dict[str, Callable]:
     graphs = {}
     for name, file in export["files"].items():
         imported = mx.import_function(str(out / file["path"]))
-        graphs[name] = lambda *args, imported=imported: imported(*args, **weights)
+        # `f(args, kwargs)` rather than `f(*args, **kwargs)`: Python calls take at most 1024
+        # keyword arguments, and large-v3 has more weights.
+        graphs[name] = lambda *args, imported=imported: imported(args, weights)
     return graphs

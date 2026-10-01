@@ -85,6 +85,18 @@ def test_graphs_hold_no_weights(tmp_path: Path) -> None:
         write(tmp_path / "leaky", big, graphs=[package.Graph("leaky", leaky, (mx.zeros((512,)),))])
 
 
+def test_more_than_1024_weights(tmp_path: Path) -> None:
+    weights = {f"w.{i}": mx.array([float(i)]) for i in range(1100)}
+
+    def total(x, **weights):
+        return (x + sum(weights.values()),)
+
+    out = tmp_path / "many"
+    write(out, weights, graphs=[package.Graph("total", total, (mx.zeros((1,)),))], devices=["gpu"])
+    (y,) = package.load_graphs(out, "gpu")["total"](mx.array([1.0]))
+    assert y.item() == 1 + sum(range(1100))
+
+
 def test_shards_large_weights(tmp_path: Path) -> None:
     weights = {f"layer.{i}.weight": mx.full((256,), float(i)) for i in range(4)}  # 1 KiB each
     out = tmp_path / "sharded"
