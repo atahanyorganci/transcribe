@@ -45,8 +45,12 @@ SUBSAMPLING = 8
 FRAME_SECONDS = HOP_LENGTH * SUBSAMPLING / SAMPLE_RATE  # 0.08 s per encoder frame
 ATTN_MASK = -10000.0  # NeMo's INF_VAL
 DECODE_STEPS = 8
-# Audio lengths (samples) the graphs are traced for; longer audio is cut into chunks.
-AUDIO_BUCKETS = tuple(s * SAMPLE_RATE for s in (5, 10, 20, 30, 60, 120))
+# Audio lengths (samples) the graphs are traced for; longer audio is cut into chunks. Encoder
+# time is about proportional to the bucket, so consecutive buckets differ by at most 2x at
+# the bottom and 1.5x above 10 s.
+AUDIO_BUCKETS = tuple(s * SAMPLE_RATE for s in (5, 10, 15, 20, 30, 45, 60, 90, 120))
+# Buckets a runtime warms up when loading; longer ones compile on first use (~10-35 ms).
+WARMUP_SAMPLES = 30 * SAMPLE_RATE
 
 
 @dataclass(frozen=True)

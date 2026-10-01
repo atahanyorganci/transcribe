@@ -27,6 +27,9 @@ pub struct Config {
     pub decode_steps: usize,
     /// Encoder input lengths (samples) the graphs are traced for, ascending.
     pub audio_buckets: Vec<usize>,
+    /// Buckets up to this length are warmed up when loading (`ParakeetOptions::warmup`);
+    /// longer ones compile on first use.
+    pub warmup_samples: usize,
     /// Overlap (samples) between consecutive chunks of long audio.
     pub chunk_overlap: usize,
     /// ISO 639-1 codes the model was trained on.

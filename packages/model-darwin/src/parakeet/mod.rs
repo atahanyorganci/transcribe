@@ -67,8 +67,9 @@ pub enum ParakeetError {
 pub struct ParakeetOptions {
     /// Compile the graphs (fused kernels).
     pub compile: bool,
-    /// Run every traced audio length once while loading, so no transcription pays for
-    /// kernel compilation.
+    /// Run the traced audio lengths up to [`Config::warmup_samples`] (30 s) once while
+    /// loading, so short transcriptions don't pay for kernel compilation; longer lengths
+    /// compile on first use (10-35 ms).
     pub warmup: bool,
     /// Record peak memory per phase in [`Stats`] (benchmarks).
     pub track_memory: bool,
@@ -427,7 +428,8 @@ impl Model {
             config,
         };
         if options.warmup {
-            for &bucket in &model.config.audio_buckets {
+            let warmup = model.config.warmup_samples;
+            for &bucket in model.config.audio_buckets.iter().filter(|&&b| b <= warmup) {
                 let (enc, enc_length, _) = model.encode(&vec![0.0; bucket])?;
                 let outputs = model.decoder.call(&model.decoder_args(
                     &enc,

@@ -360,6 +360,7 @@ def export(name: str, root: Path, precision: Precision | None = None) -> Path:
             "max_symbols": model.max_symbols,
             "decode_steps": pm.DECODE_STEPS,
             "audio_buckets": list(pm.AUDIO_BUCKETS),
+            "warmup_samples": pm.WARMUP_SAMPLES,
             "chunk_overlap": 15 * pm.SAMPLE_RATE,
             "languages": LANGUAGES[name],
             "punctuation": punctuation(pieces),
