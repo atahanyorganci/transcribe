@@ -1,0 +1,80 @@
+"""`transcribe-eval`: word error rate and speed of model packages on an evaluation set.
+
+    transcribe-eval models/whisper-small models/whisper-small-q8 --set librispeech-200 \\
+        --reference --baseline whisper-small
+
+Packages are decoded with the Python twin of the Rust decoder. `--reference` also runs
+openai-whisper (float32, greedy) for each package's checkpoint. Per-utterance reports go to
+`testdata/eval/<set>/<name>.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from transcribe_model_mlx.eval import datasets, runner, wer
+
+
+def _table(runs: list[runner.Run], baseline: runner.Run | None) -> str:
+    header = f"{'name':<28} {'WER':>7} {'sub':>5} {'del':>5} {'ins':>5} {'RTF':>8} {'tok/s':>7}"
+    if baseline:
+        header += f"  ΔWER vs {baseline.name} [95% CI]"
+    lines = [header, "-" * len(header)]
+    for run in runs:
+        s = run.summary()
+        line = (
+            f"{run.name:<28} {s['wer'] * 100:>6.2f}% {s['substitutions']:>5} {s['deletions']:>5} "
+            f"{s['insertions']:>5} {s['real_time_factor']:>8.4f} {s['tokens_per_second']:>7.0f}"
+        )
+        if baseline and run is not baseline:
+            delta, low, high = wer.bootstrap_delta(
+                [r.errors for r in run.results], [r.errors for r in baseline.results]
+            )
+            line += f"  {delta * 100:+.2f} pp [{low * 100:+.2f}, {high * 100:+.2f}]"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="transcribe-eval", description=__doc__.split("\n")[0])
+    parser.add_argument("packages", nargs="*", type=Path, help="package directories")
+    parser.add_argument("--set", default="librispeech-200", choices=sorted(datasets.SETS))
+    parser.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
+    parser.add_argument("--language", default="en", help="spoken language, or `auto` to detect it")
+    parser.add_argument("--reference", action="store_true", help="also run openai-whisper for each checkpoint")
+    parser.add_argument("--reference-device", default="cpu", help="PyTorch device for --reference")
+    parser.add_argument("--baseline", help="run name to compare against (package name or openai/<checkpoint>)")
+    parser.add_argument("--limit", type=int, help="only the first N utterances")
+    parser.add_argument("--reports", type=Path, default=datasets.testdata() / "eval", help="report directory")
+    args = parser.parse_args(argv)
+    if not args.packages:
+        parser.error("give at least one package")
+
+    utterances = datasets.SETS[args.set]()[: args.limit]
+    language = None if args.language == "auto" else args.language
+    audio = sum(len(u.samples()) for u in utterances) / datasets.SAMPLE_RATE
+    print(f"{args.set}: {len(utterances)} utterances, {audio / 60:.1f} min of audio")
+
+    runs: list[runner.Run] = []
+    for directory in args.packages:
+        print(f"  {directory.name} on {args.device} …", flush=True)
+        runs.append(runner.run_package(directory, utterances, args.device, language))
+    if args.reference:
+        for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
+            print(f"  openai/{checkpoint} on {args.reference_device} …", flush=True)
+            runs.append(runner.run_reference(checkpoint, utterances, args.reference_device, language or "en"))
+    for run in runs:
+        run.save(args.reports / args.set / f"{run.name.replace('/', '-')}.json")
+
+    baseline = None
+    if args.baseline:
+        baseline = next((r for r in runs if r.name == args.baseline), None)
+        if baseline is None:
+            parser.error(f"--baseline {args.baseline!r} is not one of {[r.name for r in runs]}")
+    print()
+    print(_table(runs, baseline))
+
+
+if __name__ == "__main__":
+    main()

@@ -15,9 +15,13 @@ dependencies = [
 [project.optional-dependencies]
 # Checkpoints, tokenizer assets and the PyTorch reference used for verification.
 whisper = ["openai-whisper==20250625"]
+# `transcribe-eval`: word error rate on speech datasets. Whisper's text normalizers come from
+# openai-whisper.
+eval = ["jiwer>=4", "soundfile>=0.13", "openai-whisper==20250625"]
 
 [project.scripts]
 transcribe-export = "transcribe_model_mlx.cli:main"
+transcribe-eval = "transcribe_model_mlx.eval.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.11,<0.13"]
