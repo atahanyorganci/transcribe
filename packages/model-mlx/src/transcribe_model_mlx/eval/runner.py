@@ -25,6 +25,8 @@ class Result:
     seconds: float
     tokens: int
     errors: wer.Errors = field(default_factory=wer.Errors)
+    # (start, end) of every segment, in seconds.
+    segments: list[tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -32,6 +34,7 @@ class Run:
     name: str
     device: str
     results: list[Result]
+    timestamps: bool = False
 
     @property
     def errors(self) -> wer.Errors:
@@ -51,6 +54,7 @@ class Run:
         return {
             "name": self.name,
             "device": self.device,
+            "timestamps": self.timestamps,
             "utterances": len(self.results),
             "audio_seconds": round(self.audio_seconds, 2),
             "seconds": round(self.seconds, 3),
@@ -82,26 +86,37 @@ def checkpoint_of(directory: Path) -> str:
 
 
 def run_package(
-    directory: Path, utterances: list[Utterance], device: str = "gpu", language: str | None = "en", **options
+    directory: Path,
+    utterances: list[Utterance],
+    device: str = "gpu",
+    language: str | None = "en",
+    timestamps: bool = False,
 ) -> Run:
-    """Transcribes every utterance with the package's graphs (`decode.whisper.Whisper`)."""
+    """Transcribes every utterance with the package's graphs (`decode.whisper.Whisper`):
+    fixed 30 s windows, or long-form decoding with `timestamps`."""
     model = Whisper(directory, device)
     model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
     results = []
     for u in utterances:
         audio = u.samples()
         start = time.perf_counter()
-        transcript = model.transcribe(audio, language=language, **options)
+        transcript = model.transcribe(audio, language=language, timestamps=timestamps)
         seconds = time.perf_counter() - start
         tokens = sum(len(s.tokens) for s in transcript.segments)
-        results.append(Result(u.id, u.text, transcript.text, len(audio) / SAMPLE_RATE, seconds, tokens))
+        result = Result(u.id, u.text, transcript.text, len(audio) / SAMPLE_RATE, seconds, tokens)
+        result.segments = [(s.start, s.end) for s in transcript.segments]
+        results.append(result)
     _score(results, language or "en")
-    return Run(model.name, device, results)
+    return Run(model.name, device, results, timestamps)
 
 
-def run_reference(checkpoint: str, utterances: list[Utterance], device: str = "cpu", language: str = "en") -> Run:
-    """Transcribes every utterance with openai-whisper in float32, greedy and without
-    timestamps, in the same fixed 30 s windows as the package decoder."""
+def run_reference(
+    checkpoint: str, utterances: list[Utterance], device: str = "cpu", language: str = "en", timestamps: bool = False
+) -> Run:
+    """Transcribes every utterance with openai-whisper in float32 and greedy: in the same
+    fixed 30 s windows as the package decoder without timestamps (`whisper.decode`), or with
+    `whisper.transcribe` (temperature 0, no conditioning on previous text, default
+    no-speech skip) with `timestamps`."""
     import torch
     import whisper
 
@@ -111,6 +126,18 @@ def run_reference(checkpoint: str, utterances: list[Utterance], device: str = "c
     for u in utterances:
         audio = u.samples()
         start = time.perf_counter()
+        if timestamps:
+            with torch.inference_mode():
+                out = whisper.transcribe(
+                    model, audio, language=language, temperature=0.0, condition_on_previous_text=False, fp16=False
+                )
+            seconds = time.perf_counter() - start
+            kept = [s for s in out["segments"] if s["text"].strip() and s["start"] != s["end"]]
+            tokens = sum(len(s["tokens"]) for s in kept)
+            result = Result(u.id, u.text, out["text"].strip(), len(audio) / SAMPLE_RATE, seconds, tokens)
+            result.segments = [(s["start"], s["end"]) for s in kept]
+            results.append(result)
+            continue
         texts, tokens = [], 0
         for offset in range(0, len(audio), whisper.audio.N_SAMPLES):
             window = whisper.pad_or_trim(torch.from_numpy(audio[offset : offset + whisper.audio.N_SAMPLES]))
@@ -123,4 +150,20 @@ def run_reference(checkpoint: str, utterances: list[Utterance], device: str = "c
         text = " ".join(t for t in texts if t)
         results.append(Result(u.id, u.text, text, len(audio) / SAMPLE_RATE, seconds, tokens))
     _score(results, language)
-    return Run(f"openai/{checkpoint}", device, results)
+    return Run(f"openai/{checkpoint}", device, results, timestamps)
+
+
+def boundary_delta(run: Run, baseline: Run) -> float | None:
+    """Median distance (s) from each segment boundary (start and end) of `run` to the nearest
+    boundary of `baseline` on the same utterance; None without segments."""
+    distances = []
+    for a, b in zip(run.results, baseline.results, strict=True):
+        theirs = sorted({t for segment in b.segments for t in segment})
+        if not theirs:
+            continue
+        for t in (t for segment in a.segments for t in segment):
+            distances.append(min(abs(t - other) for other in theirs))
+    if not distances:
+        return None
+    distances.sort()
+    return distances[len(distances) // 2]

@@ -18,8 +18,13 @@ from transcribe_model_mlx.eval import datasets, runner, wer
 
 def _table(runs: list[runner.Run], baseline: runner.Run | None) -> str:
     header = f"{'name':<28} {'WER':>7} {'sub':>5} {'del':>5} {'ins':>5} {'RTF':>8} {'tok/s':>7}"
+    timestamps = any(run.timestamps for run in runs)
+    if timestamps:
+        header += f" {'segments':>8}"
     if baseline:
         header += f"  ΔWER vs {baseline.name} [95% CI]"
+        if timestamps:
+            header += "  boundary Δ (median)"
     lines = [header, "-" * len(header)]
     for run in runs:
         s = run.summary()
@@ -27,11 +32,16 @@ def _table(runs: list[runner.Run], baseline: runner.Run | None) -> str:
             f"{run.name:<28} {s['wer'] * 100:>6.2f}% {s['substitutions']:>5} {s['deletions']:>5} "
             f"{s['insertions']:>5} {s['real_time_factor']:>8.4f} {s['tokens_per_second']:>7.0f}"
         )
+        if timestamps:
+            line += f" {sum(len(r.segments) for r in run.results):>8}"
         if baseline and run is not baseline:
             delta, low, high = wer.bootstrap_delta(
                 [r.errors for r in run.results], [r.errors for r in baseline.results]
             )
             line += f"  {delta * 100:+.2f} pp [{low * 100:+.2f}, {high * 100:+.2f}]"
+            boundary = runner.boundary_delta(run, baseline) if timestamps else None
+            if boundary is not None:
+                line += f"  {boundary:.2f} s"
         lines.append(line)
     return "\n".join(lines)
 
@@ -42,6 +52,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--set", default="librispeech-200", choices=sorted(datasets.SETS))
     parser.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     parser.add_argument("--language", default="en", help="spoken language, or `auto` to detect it")
+    parser.add_argument(
+        "--timestamps", action="store_true", help="long-form decoding with timestamps (whisper.transcribe)"
+    )
     parser.add_argument("--reference", action="store_true", help="also run openai-whisper for each checkpoint")
     parser.add_argument("--reference-device", default="cpu", help="PyTorch device for --reference")
     parser.add_argument("--baseline", help="run name to compare against (package name or openai/<checkpoint>)")
@@ -59,13 +72,16 @@ def main(argv: list[str] | None = None) -> None:
     runs: list[runner.Run] = []
     for directory in args.packages:
         print(f"  {directory.name} on {args.device} …", flush=True)
-        runs.append(runner.run_package(directory, utterances, args.device, language))
+        runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
             print(f"  openai/{checkpoint} on {args.reference_device} …", flush=True)
-            runs.append(runner.run_reference(checkpoint, utterances, args.reference_device, language or "en"))
+            runs.append(
+                runner.run_reference(checkpoint, utterances, args.reference_device, language or "en", args.timestamps)
+            )
+    mode = "-timestamps" if args.timestamps else ""
     for run in runs:
-        run.save(args.reports / args.set / f"{run.name.replace('/', '-')}.json")
+        run.save(args.reports / f"{args.set}{mode}" / f"{run.name.replace('/', '-')}.json")
 
     baseline = None
     if args.baseline:
