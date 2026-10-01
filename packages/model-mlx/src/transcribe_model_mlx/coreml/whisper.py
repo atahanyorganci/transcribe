@@ -495,6 +495,11 @@ def reference_cases(out: Path) -> dict:
     return {"cases": results}
 
 
+def write_references(out: Path) -> None:
+    """Rewrites `out/reference.json` from the package's models (no checkpoint needed)."""
+    (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
+
+
 def export(name: str, root: Path, decoder_compression: str = "int8") -> Path:
     """Exports checkpoint `name` (e.g. `large-v3`) to `root/whisper-<name>-coreml<suffix>`
     (the suffix names a decoder compression other than int8), verifies it against
@@ -532,7 +537,7 @@ def export(name: str, root: Path, decoder_compression: str = "int8") -> Path:
     del reference, models
     gc.collect()
     verify(out, name)
-    (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
+    write_references(out)
     size = sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"]) / 2**20
     print(f"  wrote {out} (Core ML models {size:.0f} MiB; converted in {seconds} s)")
     return out

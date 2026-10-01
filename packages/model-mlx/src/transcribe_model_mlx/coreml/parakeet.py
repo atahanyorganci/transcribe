@@ -467,6 +467,11 @@ def reference_cases(out: Path) -> dict:
     return {"cases": results}
 
 
+def write_references(out: Path) -> None:
+    """Rewrites `out/reference.json` from the package's models (no checkpoint needed)."""
+    (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
+
+
 def export(name: str, root: Path, decoder_units: str = "ane") -> Path:
     """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name>-coreml`,
     verifies it against NeMo and writes `reference.json`."""
@@ -509,7 +514,7 @@ def export(name: str, root: Path, decoder_units: str = "ane") -> Path:
         )
     seconds = round(time.perf_counter() - start, 1)
     verify(out, nemo, sd, dims)
-    (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
+    write_references(out)
     size = sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"]) / 2**20
     print(f"  wrote {out} (Core ML models {size:.0f} MiB; converted in {seconds} s)")
     return out

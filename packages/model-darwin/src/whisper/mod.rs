@@ -1,5 +1,7 @@
 //! OpenAI Whisper on MLX, from packages ([`crate::package`]) exported by
-//! `transcribe-export whisper` (`packages/model-mlx`).
+//! `transcribe-export whisper` (`packages/model-mlx`); or on Core ML from
+//! `transcribe-export whisper --coreml` packages ([`coreml`]), with the same windowing and
+//! segmentation.
 //!
 //! The package's architecture is `whisper`, its vocabulary `tiktoken`, and it has two graphs
 //! per device:

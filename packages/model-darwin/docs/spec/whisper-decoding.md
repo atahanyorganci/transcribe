@@ -94,3 +94,24 @@ the previous window's speculative step isn't counted).
 Measured effect on long-form transcription (4-minute LibriSpeech clip): tiny.en matches
 OpenAI's WER and segments exactly; tiny is +0.16 pp with the same 54 segments
 ([REC-0007](../../../../docs/decisions/REC-0007-timestamp-sampler.md)).
+
+## Core ML packages
+
+The same requests, windows, seek loop, segments and silence rule, with these differences
+(`transcribe_model_mlx.coreml.whisper.Whisper` is the Python twin; the Rust tests reproduce
+its transcripts token for token):
+
+- **Encode.** The `frontend` and `encoder` functions of the window's length run, and the
+  cross-attention keys and values are copied into the leading frames of the decoder's
+  `cross_k`/`cross_v` states; `cross_mask` is 0 for those frames and −10000 for the rest.
+  One decoder state lives as long as the model: every self-attention slot a window attends
+  to is written in that window first, and stale cross frames are masked.
+- **Prompt.** Token by token from offset 0. `<|startoftranscript|>` comes first; on a
+  multilingual model without a language its logits pick the language (the same rule), then
+  the rest of the prompt follows. The no-speech probability is the softmax of those logits
+  at `tokens.no_speech`, in float64.
+- **Sample.** On the host: the logits (float16 from the decoder) plus the suppression bias,
+  and with timestamps the rules of the MLX `sampler` graph, computed in float64; the first
+  highest score wins ties. The log-probabilities are float64 and summed in float64.
+- **Steps** run one after another (no overlap); a step after the last allowed token is not
+  run.

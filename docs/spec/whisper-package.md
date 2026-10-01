@@ -6,7 +6,9 @@ The contract between `transcribe_model_mlx.export.whisper` (writer) and
 [`whisper-decoding.md`](../../packages/model-darwin/docs/spec/whisper-decoding.md); why the
 graphs look like this: [REC-0007](../decisions/REC-0007-timestamp-sampler.md) (sampler),
 [REC-0008](../decisions/REC-0008-whisper-graphs-v2.md) (graph version 2),
-[REC-0009](../decisions/REC-0009-short-windows.md) (encoder lengths).
+[REC-0009](../decisions/REC-0009-short-windows.md) (encoder lengths). [Core ML packages](#core-ml-packages)
+(`whisper-<name>-coreml`, written by `transcribe_model_mlx.coreml.whisper`) share the
+vocabulary and most of the config.
 
 - **Vocabulary:** `tiktoken` (`<base64 token bytes> <rank>` per line).
 - **Config:**
@@ -63,3 +65,31 @@ graphs look like this: [REC-0007](../decisions/REC-0007-timestamp-sampler.md) (s
   - the long-form clip, when it is present (GPU).
 
   The Rust and Python decoders must reproduce them token for token.
+
+## Core ML packages
+
+A [Core ML package](model-package.md#core-ml-packages) with three models, written by
+`transcribe-export whisper --coreml` ([REC-0011](../decisions/REC-0011-coreml-route.md)):
+
+- **Config:** as above, without `graph_version` and `prompt_tokens`, and with
+  `coreml_version` (1); `dtype` is `float16`; `audio_buckets` are 10, 20 and 30 s.
+- **Models** (functions `audio_<n>` for every bucket `n`):
+  - `frontend` (float32, `cpu`): `audio [n] f32 -> mel [1, n_mels, n / 160] f32`,
+    `whisper.log_mel_spectrogram` of the zero-padded window (the STFT as a convolution with
+    the windowed Fourier basis).
+  - `encoder` (float16, `ane`): `mel -> (cross_k, cross_v)`, each
+    `[n_text_layer, n / 320, n_text_state]` float16; inputs shorter than 30 s use the first
+    `n / 320` positional embeddings.
+  - `decoder` (float16, `ane`; weights int8 per output channel, or float16 in `-fp16`
+    packages), stateful, one token per call: `(token [1, 1] i32, offset [1] i32,
+    cross_mask [1, 1, 1, n_audio_ctx] f16) -> logits [1, n_vocab] f16`. States (float16):
+    `k_cache`, `v_cache` `[n_text_layer, n_text_ctx, n_text_state]`, written at `offset`,
+    attention causal over `position <= offset`; `cross_k`, `cross_v` `[n_text_layer,
+    n_audio_ctx, n_text_state]`, which the caller fills from the encoder (the first
+    `n / 320` frames) before decoding a window. `cross_mask` is added to the
+    cross-attention scores: 0 for the window's frames, −10000 for the rest.
+- No sampler model: Whisper's rules run on the host
+  ([whisper-decoding.md](../../packages/model-darwin/docs/spec/whisper-decoding.md#core-ml-packages)).
+- **Exporter tests:** `reference.json` cases have `"device": "coreml"`, for 30 s and short
+  windows: the reference clip without and with timestamps; the long-form clip with
+  timestamps and short windows.

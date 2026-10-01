@@ -1,6 +1,6 @@
 [package]
 name = "transcribe-model-darwin"
-description = "Speech-to-text models for Apple silicon, running MLX exports through transcribe-mlx."
+description = "Speech-to-text models for Apple silicon, running exported packages on MLX (transcribe-mlx) or Core ML (transcribe-coreml)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

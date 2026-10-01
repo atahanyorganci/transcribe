@@ -16,9 +16,14 @@ because each changes for a different reason:
 `manifest.json` ties them together and is the only file a loader or downloader needs to know
 about in advance.
 
+A **Core ML package** replaces the weights and graphs with compiled Core ML models
+([Core ML packages](#core-ml-packages), [REC-0015](../decisions/REC-0015-coreml-packages.md)):
+the same manifest, config and vocabulary, run by Core ML instead of MLX.
+
 Readers: `transcribe_model_darwin::package` (Rust) and `transcribe_model_mlx.package`
-(Python, `packages/model-mlx`). Writer: `transcribe_model_mlx.package.write`, called by the
-per-architecture exporters (`transcribe-export <architecture> …`).
+(Python, `packages/model-mlx`). Writers: `transcribe_model_mlx.package.write` (MLX) and
+`transcribe_model_mlx.coreml.package.write` (Core ML), called by the per-architecture
+exporters (`transcribe-export <architecture> [--coreml] …`).
 
 ## Layout
 
@@ -84,7 +89,8 @@ not part of the package.
 | `weights.dtype` | Floating-point dtype of the tensors: `float32`, `float16` or `bfloat16`. |
 | `weights.quantization` | `null`, or `{ "bits": 4 \| 8, "group_size": 32 \| 64 \| 128, "mode": "affine" }` for `mx.quantize`d weights (scales and biases are stored as extra tensors). |
 | `weights.files` | One or more safetensors files. Tensor names must be unique across files. |
-| `graphs` | Graph sets. Each one has the MLX version that exported it (`mlx`), its `device` (`gpu` or `cpu`), and its graphs by name. |
+| `graphs` | Graph sets. Each one has the MLX version that exported it (`mlx`), its `device` (`gpu` or `cpu`), and its graphs by name. Empty or absent in Core ML packages. |
+| `coreml` | Core ML packages only (then `weights` is `null`): the [Core ML models](#core-ml-packages). |
 
 Every file entry has:
 
@@ -160,10 +166,63 @@ Typical flow for an app that downloads models:
 When the app moves to a new MLX minor version, only the graphs (a few hundred KiB) need to
 be re-exported and re-downloaded. The weights, vocabulary and config stay as they are.
 
+## Core ML packages
+
+A Core ML package has `"weights": null`, no graph sets, and a `coreml` section; a manifest
+with both MLX weights and Core ML models is invalid. Readers pick the runtime from it
+(`Package::runtime`).
+
+```
+whisper-large-v3-coreml/
+├── manifest.json
+├── config.json
+├── vocab.tiktoken
+└── coreml/
+    ├── frontend.mlmodelc/…   (model.mil, coremldata.bin, weights/weight.bin, …)
+    ├── encoder.mlmodelc/…
+    └── decoder.mlmodelc/…
+```
+
+```json
+"weights": null,
+"graphs": [],
+"coreml": {
+  "coremltools": "9.0",
+  "minimum_macos": "15.0",
+  "models": {
+    "encoder": {
+      "path": "coreml/encoder.mlmodelc",
+      "compute_units": "ane",
+      "functions": ["audio_160000", "audio_320000", "audio_480000"],
+      "compression": null,
+      "files": [{ "path": "coreml/encoder.mlmodelc/model.mil", "bytes": 1234, "sha256": "…" }, "…"]
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `coremltools` | Version that converted the models. |
+| `minimum_macos` | Oldest macOS that runs them: `15.0` (stateful and multifunction models). |
+| `models` | Model name (defined by the architecture) → a compiled model (`.mlmodelc` directory). |
+| `models.*.path` | The `.mlmodelc` directory. |
+| `models.*.compute_units` | What the exporter chose and verified: `cpu`, `gpu` (CPU and GPU), `ane` (CPU and Neural Engine) or `all`. Runtimes may override it. |
+| `models.*.functions` | Functions of a multifunction model (one per input shape, weights stored once), the default first; empty for a single function. |
+| `models.*.compression` | Weight compression, e.g. `int8 linear symmetric per-channel`, or `null`. |
+| `models.*.files` | Every file of the directory, each inside `path`. |
+
+Models embed their weights, so there is nothing to bind, and they don't depend on the MLX
+version. On first use on a machine, Core ML compiles each Neural Engine model (seconds per
+model) and caches the result per executable, in a cache of limited size
+([REC-L-0004](../lessons/REC-L-0004-ane-compile-cache.md)). The config carries
+`coreml_version` (the models' signatures) instead of `graph_version`.
+
 ## Architectures
 
 Each architecture defines its config, vocabulary kind, weight names and graph signatures:
 
-- [`whisper`](whisper-package.md): OpenAI Whisper (encoder, decoder and sampler graphs).
+- [`whisper`](whisper-package.md): OpenAI Whisper (encoder, decoder and sampler graphs; or
+  Core ML front end, encoder and stateful decoder).
 - [`parakeet-tdt`](parakeet-package.md): NVIDIA Parakeet TDT (bucketed encoder, on-device
-  greedy decoder; GPU graphs only).
+  greedy decoder; GPU graphs only; or Core ML front end, encoder and one-step decoder).

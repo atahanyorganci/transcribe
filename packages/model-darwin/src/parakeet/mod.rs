@@ -1,5 +1,6 @@
 //! NVIDIA Parakeet TDT (v2 English, v3 25 European languages) on MLX, GPU only, from
-//! packages exported by `transcribe-export parakeet` (`packages/model-mlx`).
+//! packages exported by `transcribe-export parakeet` (`packages/model-mlx`); or on Core ML
+//! from `transcribe-export parakeet --coreml` packages ([`coreml`]).
 //!
 //! The package's architecture is `parakeet-tdt`, its vocabulary `sentencepiece`, and it has
 //! two graphs, both traced for each of [`Config::audio_buckets`]:
@@ -126,8 +127,8 @@ const QUIET_WINDOW: usize = 400;
 /// Step (samples) between the windows [`quietest`] compares.
 const QUIET_HOP: usize = 160;
 
-/// Center of the [`QUIET_WINDOW`]-sample window of `samples` with the least energy among
-/// those starting at `lo`, `lo + QUIET_HOP`, … below `hi` (the first on ties). Energies are
+/// Center of the 400-sample (25 ms) window of `samples` with the least energy among those
+/// starting at `lo`, `lo + 160`, … below `hi` (the first on ties). Energies are
 /// differences of `f64` prefix sums, like the Python decoder's, so both pick the same one.
 pub fn quietest(samples: &[f32], lo: usize, hi: usize) -> usize {
     let hi = hi.min((samples.len() + 1).saturating_sub(QUIET_WINDOW));

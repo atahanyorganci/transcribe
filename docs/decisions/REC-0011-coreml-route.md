@@ -1,11 +1,12 @@
 ---
 id: REC-0011
-status: open
+status: proposed
 provenance:
   - PLAN-fluid-voice-models.md §4.4 (deleted in this branch; at commit 4c2e49b)
   - PLAN-whisper-large-gpu.md §7 (deleted in this branch; at commit 4c2e49b)
   - REC-0001 evidence (export-route benchmark)
   - spikes/coreml-parakeet (issue #8): Parakeet TDT v3, Core ML Neural Engine vs MLX GPU
+  - branch feat/coreml (commits 1f7e824, ed39837, 2828937, 1311010): transcribe-coreml, Core ML Parakeet v3 and Whisper large-v3
 supersedes: []
 superseded-by: []
 ---
@@ -28,25 +29,56 @@ should a `transcribe-coreml` crate exist?
   runtimes in one model; encoder output handed from Core ML to MLX.
 - **C. Core ML for whole models** where the decode loop is small (transducers), as
   FluidVoice does; MLX for Whisper.
+- **D. Core ML packages for whole models of every architecture, next to MLX packages:** the
+  package says which runtime runs it; Whisper's decoder becomes a stateful Core ML model.
+
+How Rust calls Core ML (asked on 2026-10-01): the `objc2-core-ml` bindings in a crate of our
+own; a Swift shim over FluidAudio (Xcode's toolchain at build time, decoding logic outside
+our tests); `coreml-rs` (small, unmaintained since mid-2025); ONNX Runtime's Core ML
+provider (13.5 s cold start, no control over Neural Engine placement in the export-route
+study). Whose conversion: FluidAudio's Core ML files (15 s windows, not verifiable against
+our reference chain) or our own from PyTorch.
 
 ## Decision
 
-Open, for review. The spike (#8,
-[spikes/coreml-parakeet](../../spikes/coreml-parakeet/README.md)) measured FluidVoice's
-Parakeet TDT v3 on the Neural Engine against our MLX packages (evidence below): the Neural
-Engine encoder is 3.4× faster, transcription 2.4× faster, and energy per transcription 6–8×
-lower, at equal word error rate within the noise of 20 utterances. For encoder-heavy models
-this favors option C (Core ML for whole transducer models) or B (Core ML encoders with the
-decode loop on MLX; MLX's decoding step was 1.6× faster, but decoding is a small share of the
-time). Whisper's decoder-heavy loop was not re-measured; on the GPU, MLX was ahead there
-(REC-0001).
+**D**, implemented for Parakeet TDT v3 and Whisper large-v3 (the user chose the
+`objc2-core-ml` route and asked for both models): Core ML packages
+([REC-0015](REC-0015-coreml-packages.md)) run whole models on the Neural Engine through
+`transcribe-coreml` (safe wrappers over `objc2-core-ml`), converted by us from PyTorch
+ports verified against the references, with decode loops and Whisper's sampling rules in
+Rust. MLX packages stay; `Whisper` and `Parakeet` pick the runtime from the package.
+
+The spike's case held with our own conversion (evidence below, Apple M4): at equal word
+error rate, Core ML transcribes Parakeet 1.5–2.5× faster than MLX q8 with 4.8–5.7× less
+energy, and Whisper large-v3 as fast as MLX q8 (faster than f16) with 4.5–5× less energy,
+in 813 MiB of process footprint instead of 2.1 GiB. Option B (Core ML encoders, MLX
+decoding) would keep MLX's faster Whisper decoder steps (q8 18.2 ms, q4 13.9 ms against
+23.6 ms), but the decoder then runs on the GPU and takes most of the energy back; the
+decoder-heavy Whisper loop on the Neural Engine is what makes the energy difference.
+
+Pending the user's review: proposed, not accepted.
 
 ## Consequences
 
-To be written when decided. Known costs of B and C: a second runtime and exporter
-(`objc2-core-ml` worked in the export-route study), Core ML's first-load compilation for
-the Neural Engine (seconds, cached by the OS), and a correctness gate for float16 on the
-Neural Engine, which failed for Whisper tiny.en in the export-route study.
+- Two runtimes, two exporters, two Python twins. Every architecture change lands in the MLX
+  model, the PyTorch port and both decoders; the Rust tests reproduce both twins' references
+  token for token.
+- Core ML runs in float16 on the Neural Engine, so its transcripts aren't the reference's
+  token for token. Its gate is word error rate against the reference
+  ([coreml-export.md](../../packages/model-mlx/docs/spec/coreml-export.md)), and its accuracy
+  is measured with `transcribe-eval` like quantized packages.
+- First loads compile for the Neural Engine: 19 s (Parakeet) and 55 s (Whisper large-v3) on
+  an M4, cached per executable in a size-limited cache, so switching between large models
+  recompiles ([REC-L-0004](../lessons/REC-L-0004-ane-compile-cache.md)). Apps load in the
+  background.
+- Core ML packages need macOS 15 (states, multifunction models).
+- Neural Engine memory isn't charged to the process: footprints don't compare memory across
+  runtimes, and the OS's compiled-model cache adds disk use outside the package.
+- Parakeet's chunking now cuts at quiet points for both runtimes
+  ([DARWIN-L-0002](../../packages/model-darwin/docs/lessons/DARWIN-L-0002-parakeet-window-edges.md)).
+- Follow-ups: Core ML exports of the other sizes (turbo, Parakeet v2), a faster Whisper
+  decoder step (4-bit weights the Neural Engine compiles), and FluidAudio-style smaller
+  encoders (6-bit palettes) are not done.
 
 ## Evidence
 
@@ -98,3 +130,60 @@ The same Core ML encoder on the GPU took 83.6 ms and on the CPU 99.0 ms for 15 s
 −6 % against MLX f16). The first Neural Engine load per executable compiles for 12–13 s
 ([REC-L-0004](../lessons/REC-L-0004-ane-compile-cache.md)).
 
+
+### Implementation (branch feat/coreml), 2026-10-01
+
+Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1, MLX 0.32.3, AC power.
+Core ML packages exported by `transcribe-export --coreml` (coremltools 9.0); speed and
+memory from the Rust `bench` example (fastest of 3 runs after a warm-up, one package per
+process); energy from `transcribe-power` (`powermetrics` during a 35–40 s loop); WER from
+`transcribe-eval` (Python twins).
+
+**Parakeet TDT 0.6B v3** (Core ML: float32 front end on the CPU, float16 encoder of 15 and
+30 s and one-step decoder on the Neural Engine):
+
+| | Core ML | MLX q8 (GPU) | MLX f16 (GPU) |
+|---|---|---|---|
+| Package size | 1,204 MiB | 656 MiB | 1,200 MiB |
+| WER, LibriSpeech-20 (NeMo float32: 1.80 %) | 1.80 % | 1.80 % | 1.80 % |
+| WER, FLEURS de / fr / es (10 utterances each) | 4.74 / 10.32 / 5.08 % | 5.21 / 10.32 / 5.86 % | — |
+| JFK (11 s) | 47 ms (RTF 0.0043) | 115 ms (0.0106) | 0.0104 |
+| 62 s clip | 484 ms (0.0078) | 736 ms (0.0119) | 0.0113 |
+| Decoder ms per token | 0.57 | 0.41 | 0.41 |
+| Load, cached / first | 0.39 s / 19.4 s | 1.21 s | 1.40 s |
+| Process footprint after load / peak | 38 / 51 MiB (Neural Engine memory not charged) | 905 / 1,256 MiB | 1,452 / 1,813 MiB |
+| Energy per transcription, JFK / 62 s | 0.35 J / 2.95 J | 1.98 J / 14.25 J | — |
+| Mean power, JFK loop | 7.4 W (CPU 4.0, ANE 3.4) | 16.8 W (GPU 15.6) | — |
+
+**Whisper large-v3** (Core ML: float32 front end on the CPU, float16 encoder of 10/20/30 s
+writing cross keys/values, stateful decoder with int8 weights, both on the Neural Engine;
+sampling on the host):
+
+| | Core ML | MLX f16 | MLX q8 | MLX q4 |
+|---|---|---|---|---|
+| Package size | 2,188 MiB | 2,948 MiB | 1,576 MiB | 844 MiB |
+| WER, LibriSpeech-20, 30 s / short windows | 1.80 / 0.80 % | 1.80 / 0.80 % | 1.80 / 0.80 % | 1.40 / 1.00 % |
+| WER, FLEURS de / fr / es, 30 s windows | 4.74 / 10.71 / 4.30 % | — | 4.74 / 10.71 / 4.30 % | — |
+| JFK (11 s), RTF | 0.0894 | 0.1066 | 0.0895 | 0.0787 |
+| 62 s clip, RTF | 0.1036 | 0.1221 | 0.0949 | 0.0801 |
+| Encoder ms per window (20 and 30 s windows) | 404 | 561 | 605 | 603 |
+| Decoder ms per token | 23.6 | 26.5 | 18.2 | 13.9 |
+| Load, cached / first | 1.5–2.3 s / 55 s | 3.3 s | 2.7 s | 2.3 s |
+| Process footprint after load / peak | 813 / 823 MiB | 3,421 / 3,661 MiB | 2,078 / 2,295 MiB | 1,354 / 1,562 MiB |
+| Energy per transcription, JFK / 62 s | 3.12 J / 17.9 J | — | 15.8 J / 79.6 J | — |
+| Mean power, JFK loop | 3.2 W (ANE 2.3, CPU 0.8) | — | 16.0 W (GPU 14.7) | — |
+
+Options measured and not taken (same machine):
+
+| Option | Result |
+|---|---|
+| Parakeet encoder of 15 s only (FluidAudio's choice) | 62 s clip in 370 ms and 2.50 J, but FLEURS es WER 10.94 %: a 15 s chunk of a 23 s utterance switched to English |
+| Parakeet encoder of 60 s | 297 ms per window on the Neural Engine (15 s: 26.6 ms, 30 s: 100 ms) |
+| Parakeet decoder, 8 steps unrolled per call (as the MLX graph) | 4.4 ms per call on the Neural Engine (0.56 ms per step), 7.9 ms on the GPU; one step per call takes 0.38 ms from Rust |
+| Parakeet joint over all 188 frames per call | 1.08 ms per call; decoding takes 1.1–1.25 steps per token, so no fewer calls |
+| Parakeet decoder step in float32 on the CPU | 0.81 ms (Python), against 0.44 ms in float16 on the Neural Engine |
+| Whisper decoder in float16 | 34.5 ms per step on the Neural Engine, 33.0 ms on Core ML's GPU |
+| Whisper decoder, int8, on Core ML's GPU | 47 ms per step |
+| Whisper decoder, 4-bit uniform palettes per 16 output channels | 17.6 ms per step, but large-v3 transcribes JFK as "andSSSS…" |
+| Whisper decoder, 4-bit k-means palettes | 17.7 ms per step; the palettization alone takes 8 minutes |
+| Whisper decoder, int4 per block of 32 | fails to compile for the Neural Engine (error −14); 21.4 ms on the GPU |

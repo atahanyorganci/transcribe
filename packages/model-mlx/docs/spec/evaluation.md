@@ -15,15 +15,21 @@ including the openai-whisper reference on the CPU for the largest model, finishe
   joined in reading order with 0.3 s of silence between utterances
   (`testdata/librispeech-long.wav`, 62 s, 9 utterances; positions in
   `librispeech-long.json`). Three decoding windows, for long-form decoding.
+- **`fleurs-de`, `fleurs-es`, `fleurs-fr`:** 10 utterances each of Google's FLEURS test split
+  (read Wikipedia sentences, 5–25 s, CC-BY-4.0), drawn with `random.Random(0)` from the
+  split's distinct files; references are the raw transcriptions. Only the drawn files are
+  kept from the streamed archive (`testdata/fleurs/<config>/`). Run with `--language de`
+  (etc.). Ten utterances are a smoke test of a language, not a measurement of it (#17).
 
 ## Runs
 
 - **Packages** are decoded with the Python twin of the Rust decoder for their architecture
   (`decode.whisper.Whisper`, `decode.parakeet.Parakeet`), compiled on the GPU, after one
-  warm-up. Whisper: without `--timestamps` in fixed 30 s windows, with it by long-form
+  warm-up; Core ML packages with the Core ML twins (`coreml.whisper.Whisper`,
+  `coreml.parakeet.Parakeet`) on their recorded compute units (device `coreml`). Whisper: without `--timestamps` in fixed 30 s windows, with it by long-form
   decoding; `--short-windows` adds a second run of each Whisper package with short encoder
-  windows. Parakeet: always whole utterances (chunks above 120 s); `--timestamps` gives
-  sentence segments.
+  windows. Parakeet: always whole utterances (chunks above 120 s, 30 s on Core ML); `--timestamps`
+  gives sentence segments.
 - **`--reference`** runs NVIDIA NeMo for Parakeet checkpoints (`nemo/<checkpoint>`: float32,
   CPU, `transcribe` with its default greedy decoding, sentence timestamps with
   `--timestamps`), and openai-whisper for Whisper checkpoints (from the manifest's `source`)

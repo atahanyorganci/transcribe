@@ -1,8 +1,12 @@
 """`transcribe-export`: exports checkpoints as model packages.
 
     transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models] [--bits 8] [--dtype float16]
+    transcribe-export whisper large-v3 --coreml [--decoder-compression int8|fp16]
     transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--out models] [--bits 8] [--dtype float16]
+    transcribe-export parakeet tdt-0.6b-v3 --coreml
     transcribe-export references models/<package>...
+
+`--coreml` writes Core ML packages (`transcribe_model_mlx.coreml`) instead of MLX ones.
 
 Architecture modules are imported on demand, so their heavy dependencies (PyTorch for the
 references) only load when used.
@@ -17,6 +21,12 @@ from transcribe_model_mlx import package, paths
 
 
 def _export_whisper(args: argparse.Namespace) -> None:
+    if args.coreml:
+        from transcribe_model_mlx.coreml import whisper as coreml_whisper
+
+        for name in args.models:
+            coreml_whisper.export(name, args.out, args.decoder_compression)
+        return
     from transcribe_model_mlx.export import whisper
 
     precision = whisper.Precision(
@@ -33,6 +43,12 @@ def _export_whisper(args: argparse.Namespace) -> None:
 
 
 def _export_parakeet(args: argparse.Namespace) -> None:
+    if args.coreml:
+        from transcribe_model_mlx.coreml import parakeet as coreml_parakeet
+
+        for name in args.models:
+            coreml_parakeet.export(name, args.out)
+        return
     from transcribe_model_mlx.export import parakeet
 
     precision = parakeet.Precision(
@@ -51,10 +67,12 @@ def _write_references(args: argparse.Namespace) -> None:
 
     modules = {"whisper": "whisper", "parakeet-tdt": "parakeet"}
     for directory in args.packages:
-        architecture = json.loads((directory / "manifest.json").read_text())["architecture"]
+        manifest = json.loads((directory / "manifest.json").read_text())
+        architecture = manifest["architecture"]
         if architecture not in modules:
             raise SystemExit(f"{directory}: no reference cases for architecture {architecture!r}")
-        module = importlib.import_module(f"transcribe_model_mlx.export.{modules[architecture]}")
+        kind = "coreml" if manifest.get("coreml") else "export"
+        module = importlib.import_module(f"transcribe_model_mlx.{kind}.{modules[architecture]}")
         start = time.perf_counter()
         module.write_references(directory)
         print(f"{directory.name}: reference.json ({time.perf_counter() - start:.0f} s)", flush=True)
@@ -81,6 +99,12 @@ def main(argv: list[str] | None = None) -> None:
     whisper.add_argument("--bits", type=int, choices=[4, 8], help="quantize linear layers and the token embedding")
     whisper.add_argument("--group-size", type=int, default=64, choices=[32, 64, 128], help="quantization group size")
     whisper.add_argument("--keep-embedding", action="store_true", help="do not quantize the token embedding")
+    whisper.add_argument(
+        "--decoder-compression",
+        default="int8",
+        choices=["int8", "fp16"],
+        help="Core ML decoder weights (default int8; fp16 adds a -fp16 suffix)",
+    )
     whisper.set_defaults(run=_export_whisper)
 
     whisper.add_argument(
@@ -101,6 +125,11 @@ def main(argv: list[str] | None = None) -> None:
     for subparser in (whisper, parakeet):
         subparser.add_argument(
             "--out", type=Path, default=paths.models_dir(), help="output directory (default: <repo>/models)"
+        )
+        subparser.add_argument(
+            "--coreml",
+            action="store_true",
+            help="write a Core ML package (Neural Engine; needs the coreml extra) instead of an MLX one",
         )
 
     references = architectures.add_parser(

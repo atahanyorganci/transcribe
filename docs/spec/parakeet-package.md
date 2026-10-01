@@ -7,7 +7,9 @@ The contract between `transcribe_model_mlx.export.parakeet` (writer) and
 [`parakeet-decoding.md`](../../packages/model-darwin/docs/spec/parakeet-decoding.md); why the
 graphs look like this: [REC-0013](../decisions/REC-0013-parakeet-graphs.md).
 
-Packages have **GPU graphs only** ([REC-0014](../decisions/REC-0014-parakeet-precisions.md)).
+MLX packages have **GPU graphs only** ([REC-0014](../decisions/REC-0014-parakeet-precisions.md)).
+[Core ML packages](#core-ml-packages) (`parakeet-tdt-0.6b-v3-coreml`, written by
+`transcribe_model_mlx.coreml.parakeet`) share the vocabulary and most of the config.
 
 - **Vocabulary:** `sentencepiece`, one piece per line in id order (`\n`-terminated), from
   the checkpoint's `tokenizer.vocab`. Token `dims.vocab_size` is blank and has no piece.
@@ -71,3 +73,28 @@ Packages have **GPU graphs only** ([REC-0014](../decisions/REC-0014-parakeet-pre
   Python decoder's transcripts of the GPU graphs (compiled): JFK without and with
   timestamps; the long-form clip with timestamps, whole and in 30 s chunks, and without
   timestamps in 30 s chunks. The Rust decoder must reproduce them token for token.
+
+## Core ML packages
+
+A [Core ML package](model-package.md#core-ml-packages) with three models, written by
+`transcribe-export parakeet --coreml` ([REC-0011](../decisions/REC-0011-coreml-route.md)):
+
+- **Config:** as above, without `graph_version`, `decode_steps` and `warmup_samples`, and
+  with `coreml_version` (1). `dtype` is `float16`. `audio_buckets` are 15 and 30 s: the
+  Neural Engine runs attention over longer inputs poorly, so longer audio is chunked in 30 s
+  windows (`chunk_overlap` 7.5 s, a quarter).
+- **Models** (functions `audio_<n>` for every bucket `n`, `T` the encoder frames of `n`):
+  - `frontend` (float32, `cpu`): `(audio [n] f32, length [1] i32) -> (mel [1, n_mels,
+    n / 160 + 1] f32, mel_length [1] i32)`: the log-mel features of the MLX encoder graph
+    (the STFT as a convolution with the windowed Fourier basis), zero past `mel_length`.
+  - `encoder` (float16, `ane`): `(mel, mel_length) -> (enc [1, T, joint_hidden] f32,
+    enc_length [1] i32)`: subsampling, conformer layers and the joint's encoder projection,
+    masked to the valid length like the MLX graph.
+  - `decoder` (float16, `ane`): one greedy TDT step, `(enc [1, joint_hidden] f32,
+    label [1] i32, h, c [layers, 1, pred_hidden] f32) -> (token [1] i32, duration [1] i32,
+    h_out, c_out)`: the prediction network on `label` with state `(h, c)`, the joint on one
+    encoder frame; the best token (blank included) and the best duration (in frames, from
+    `durations`) chosen independently. The host keeps the loop state.
+- **Exporter tests:** `reference.json` cases have `"device": "coreml"` (the package's
+  compute units): JFK without and with timestamps, and the long-form clip with and without
+  timestamps (chunked).

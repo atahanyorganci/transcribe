@@ -1,8 +1,9 @@
 # transcribe
 
 Speech-to-text for Rust applications. Models: OpenAI Whisper (`tiny` … `large-v3`) and
-NVIDIA Parakeet TDT 0.6B v2/v3, on Apple silicon through MLX. Models are developed and exported in Python, then
-run natively from Rust behind a platform-independent trait.
+NVIDIA Parakeet TDT 0.6B v2/v3, on Apple silicon through MLX (GPU) or Core ML (Neural
+Engine). Models are developed and exported in Python, then run natively from Rust behind a
+platform-independent trait.
 
 ## Layout
 
@@ -10,8 +11,9 @@ run natively from Rust behind a platform-independent trait.
 | ------------------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript`                           | [SPEC](packages/core/docs/SPEC.md)         |
 | [`packages/mlx`](packages/mlx)                   | `transcribe-mlx` (Rust)          | Safe Rust bindings to MLX (via the vendored C API, mlx-c) and the MLX thread runtime                | [SPEC](packages/mlx/docs/SPEC.md)          |
-| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet) on `transcribe-mlx`; loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
-| [`packages/model-mlx`](packages/model-mlx)       | `transcribe-model-mlx` (Python)  | MLX model implementations, exporters (`transcribe-export`) and evaluation (`transcribe-eval`)       | [SPEC](packages/model-mlx/docs/SPEC.md)    |
+| [`packages/coreml`](packages/coreml)             | `transcribe-coreml` (Rust)       | Safe Rust bindings to Core ML (over `objc2-core-ml`): models, multi-arrays, states                  | [SPEC](packages/coreml/docs/SPEC.md)       |
+| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet) on MLX or Core ML; loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
+| [`packages/model-mlx`](packages/model-mlx)       | `transcribe-model-mlx` (Python)  | MLX model implementations, Core ML conversion, exporters (`transcribe-export`) and evaluation (`transcribe-eval`) | [SPEC](packages/model-mlx/docs/SPEC.md)    |
 
 The repository is a Cargo workspace and a uv workspace (`pyproject.toml`, one `.venv` at the
 root). Exported packages go to `models/` and test audio to `testdata/` at the root; both are
@@ -49,12 +51,16 @@ uv sync
 uv run transcribe-export whisper tiny.en tiny   # also: base small medium large-v3-turbo large-v3
 uv run transcribe-export whisper large-v3-turbo --bits 8   # -> whisper-large-v3-turbo-q8 (also --dtype float16, --bits 4)
 uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 --bits 8   # -> parakeet-tdt-0.6b-v3-q8 (GPU only)
+uv run transcribe-export parakeet tdt-0.6b-v3 --coreml   # -> parakeet-tdt-0.6b-v3-coreml (Neural Engine)
+uv run transcribe-export whisper large-v3 --coreml       # -> whisper-large-v3-coreml
 
 # Word error rate on LibriSpeech (downloaded to testdata/), optionally against the reference.
 uv run transcribe-eval models/whisper-small models/whisper-small-q8 --baseline whisper-small [--reference]
 uv run transcribe-eval models/parakeet-tdt-0.6b-v3-q8 --reference --baseline nemo/parakeet-tdt-0.6b-v3
+uv run transcribe-eval models/whisper-large-v3-coreml --set fleurs-de --language de
+uv run transcribe-power models/parakeet-tdt-0.6b-v3-coreml models/parakeet-tdt-0.6b-v3-q8   # joules per transcription (sudo powermetrics)
 
-cargo test --workspace                          # tests whisper-tiny*, parakeet-tdt-0.6b-v2-q8; TRANSCRIBE_TEST_MODELS='*' for all
+cargo test --workspace                          # tests whisper-tiny*, parakeet-tdt-0.6b-v2-q8, parakeet-tdt-0.6b-v3-coreml; TRANSCRIBE_TEST_MODELS='*' for all
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
   models/parakeet-tdt-0.6b-v3-q8 testdata/jfk.wav  # any package
 cargo run --release -p transcribe-model-darwin --example bench -- models/parakeet-* models/whisper-*
@@ -68,7 +74,8 @@ cargo deny check licenses
 
 An export (`models/whisper-<name>/`) is a [model package](docs/spec/model-package.md):
 `manifest.json`, `config.json`, `vocab.tiktoken`, `weights.safetensors`, and per MLX version
-and device the `encoder`, `decoder` and `sampler` graphs. The exporter also writes
+and device the `encoder`, `decoder` and `sampler` graphs; a Core ML package (`--coreml`)
+has compiled Core ML models instead of weights and graphs. The exporter also writes
 `reference.json`, the transcripts the Rust tests must reproduce; it is not part of the
 package.
 

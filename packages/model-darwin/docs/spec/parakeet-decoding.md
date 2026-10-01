@@ -19,12 +19,24 @@ Audio of at most one chunk decodes exactly like NVIDIA NeMo's `transcribe` (gree
 
 ## Chunks
 
-Audio longer than the chunk length (the largest bucket, 120 s, or
-`ParakeetOptions::chunk_samples`, at most that) is cut into chunks that overlap by
-`config.chunk_overlap` (15 s), at most a quarter of a chunk. Chunk `k` starts at
-`k × (size − overlap)`; the last chunk ends at the end of the audio. Each chunk keeps the
-samples from the middle of its overlap with the previous chunk to the middle of its overlap
-with the next one.
+Audio longer than the chunk length (the largest bucket: 120 s on MLX, 30 s on Core ML; or
+`ParakeetOptions::chunk_samples`, at most that) is cut into overlapping chunks. Cuts fall at
+quiet points, because Parakeet transcribes a window that starts or ends inside a word badly
+([DARWIN-L-0002](../lessons/DARWIN-L-0002-parakeet-window-edges.md)):
+
+- **Quiet point** of a range: the center of the 400-sample window with the least energy
+  (sum of squares) among windows starting every 160 samples in the range; the first on
+  ties. Energies are differences of float64 prefix sums, so the Rust and Python decoders
+  pick the same point.
+- With `size` the chunk length and `overlap` = `config.chunk_overlap`, at most a quarter of
+  `size`: the first chunk starts at 0. A chunk that would not reach the end of the audio
+  ends at the quiet point of its last `overlap / 2` samples (window centers in
+  `[start + size − overlap / 2, start + size]`). The next chunk is planned to start at
+  `start + size − overlap` and starts at the quiet point of the half-overlap before that
+  (windows starting in `[planned − overlap / 2, planned)`), before the previous end. The
+  last chunk ends at the end of the audio.
+- Each chunk keeps the samples from the middle of its overlap with the previous chunk to the
+  middle of its overlap with the next one.
 
 ## One chunk
 
@@ -44,6 +56,18 @@ with the next one.
    - after `max_symbols` emissions in a row at one frame without advancing, the frame
      advances by one.
 3. Tokens keep their chunk-relative frame and duration.
+
+## Core ML packages
+
+Encoding runs the `frontend` and `encoder` functions of the shortest bucket (15 or 30 s)
+that holds the chunk. Decoding applies the same rules, one `decoder` call per step: the call
+returns the step's token and duration for the current frame (the host passes that frame's
+encoder row, the last emitted label and the LSTM state); a blank with duration 0 advances
+one frame; an emission takes the call's new LSTM state and label; `max_symbols` forces the
+frame forward as above. `transcribe_model_mlx.coreml.parakeet.Parakeet` (Python) is the twin;
+the Rust tests reproduce its transcripts token for token. The Neural Engine computes in
+float16, so transcripts are not NeMo's token for token (LibriSpeech-20: 1.80 % WER, NeMo's
+float32 1.80 %).
 
 ## Merging chunks
 
@@ -75,8 +99,8 @@ between chunks.
 
 ## Known differences from NeMo
 
-- Audio longer than 120 s: NeMo attends over the whole recording (memory grows with its
-  square); here chunks are decoded independently and merged by words, which can change
-  punctuation or capitalization next to the cuts.
+- Audio longer than one chunk (120 s on MLX, 30 s on Core ML): NeMo attends over the whole
+  recording (memory grows with its square); here chunks are decoded independently and
+  merged by words, which can change punctuation or capitalization next to the cuts.
 - Nothing else measured: on LibriSpeech-20 and the 62 s clip, float32 packages give NeMo's
   tokens, frames, durations, text and segment times.

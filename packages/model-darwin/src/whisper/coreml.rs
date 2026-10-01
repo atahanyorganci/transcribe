@@ -9,7 +9,7 @@
 //!   `(token [1, 1], offset [1], cross_mask [1, 1, 1, n_audio_ctx] f16) -> logits [1, n_vocab]
 //!   f16`. Its states are the self-attention caches (`k_cache`, `v_cache`, written at
 //!   `offset`) and the cross-attention keys and values (`cross_k`, `cross_v`, `n_audio_ctx`
-//!   frames), which [`CoreMlModel::encode`] fills from the encoder for each window; frames
+//!   frames), which the host fills from the encoder for each window; frames
 //!   past the window are masked by `cross_mask`.
 //!
 //! Prompts are decoded one token at a time, and Whisper's suppression and timestamp rules
