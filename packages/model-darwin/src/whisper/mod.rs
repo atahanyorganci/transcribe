@@ -27,11 +27,13 @@
 //! ([`transcribe_mlx::runtime`]) and each window is processed there.
 
 mod config;
+pub mod coreml;
 pub mod segments;
 mod vocab;
 
 use std::{
     path::Path,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -43,13 +45,14 @@ use transcribe_mlx::{
     runtime::{self, Confined},
 };
 
+use self::coreml::CoreMlModel;
 pub use self::{
     config::{Config, Dims, GRAPH_VERSION, SpecialTokens},
     vocab::{Vocab, VocabError},
 };
 use crate::{
-    DEFAULT_CACHE_LIMIT, Stats,
-    package::{Package, PackageError},
+    ComputeUnits, DEFAULT_CACHE_LIMIT, Stats,
+    package::{Package, PackageError, Runtime},
 };
 
 /// `architecture` of Whisper packages.
@@ -59,6 +62,8 @@ pub const ARCHITECTURE: &str = "whisper";
 pub enum WhisperError {
     #[error(transparent)]
     Mlx(#[from] transcribe_mlx::Error),
+    #[error(transparent)]
+    CoreMl(#[from] transcribe_coreml::Error),
     #[error(transparent)]
     Audio(#[from] AudioError),
     #[error(transparent)]
@@ -97,6 +102,9 @@ pub struct WhisperOptions {
     /// reuse, by default up to its memory limit: 0.6–1.2 GiB after a large-v3 window. 128 MiB
     /// keeps decoding as fast and returns the rest; `None` leaves MLX's setting alone.
     pub cache_limit: Option<usize>,
+    /// Core ML packages: run every model on these compute units instead of the ones the
+    /// package records. (`device`, `compile`, `track_memory` and `cache_limit` are MLX's.)
+    pub compute_units: Option<ComputeUnits>,
 }
 
 impl Default for WhisperOptions {
@@ -108,16 +116,26 @@ impl Default for WhisperOptions {
             track_memory: false,
             short_windows: true,
             cache_limit: Some(DEFAULT_CACHE_LIMIT),
+            compute_units: None,
         }
     }
 }
 
-/// A loaded Whisper model; a `Send + Sync` handle to graphs living on the MLX thread.
+/// What runs a [`Whisper`]'s models.
+enum Backend {
+    /// Graphs living on the MLX thread.
+    Mlx(Confined<Model>),
+    /// Core ML models (`Send`, not `Sync`: the mutex is only ever taken through `&mut`).
+    CoreMl(Box<Mutex<CoreMlModel>>),
+}
+
+/// A loaded Whisper model: MLX graphs on the MLX thread, or Core ML models; a
+/// `Send + Sync` handle either way.
 pub struct Whisper {
     config: Config,
     info: ModelInfo,
     vocab: Vocab,
-    model: Confined<Model>,
+    backend: Backend,
     stats: Stats,
 }
 
@@ -190,15 +208,22 @@ impl Whisper {
             },
             translate: config.multilingual,
         };
-        let model = Confined::try_new({
-            let config = config.clone();
-            move || Model::load(&package, config, options)
-        })?;
+        let backend = match package.runtime() {
+            Runtime::Mlx => Backend::Mlx(Confined::try_new({
+                let config = config.clone();
+                move || Model::load(&package, config, options)
+            })?),
+            Runtime::CoreMl => Backend::CoreMl(Box::new(Mutex::new(CoreMlModel::load(
+                &package,
+                config.clone(),
+                &options,
+            )?))),
+        };
         Ok(Self {
             config,
             info,
             vocab,
-            model,
+            backend,
             stats: Stats::default(),
         })
     }
@@ -219,7 +244,18 @@ impl Whisper {
     /// Returns the buffers MLX keeps for reuse (process-wide) to the system, e.g. when the
     /// app goes idle. The model's weights stay loaded.
     pub fn release_memory(&self) -> Result<(), WhisperError> {
-        Ok(runtime::run(memory::clear_cache)?)
+        match self.backend {
+            Backend::Mlx(_) => Ok(runtime::run(memory::clear_cache)?),
+            Backend::CoreMl(_) => Ok(()),
+        }
+    }
+
+    /// What runs the model.
+    pub fn runtime(&self) -> Runtime {
+        match self.backend {
+            Backend::Mlx(_) => Runtime::Mlx,
+            Backend::CoreMl(_) => Runtime::CoreMl,
+        }
     }
 }
 
@@ -312,9 +348,16 @@ impl Transcriber for Whisper {
 }
 
 impl Whisper {
-    /// Decodes one window on the MLX thread and adds its timings to [`Whisper::stats`].
+    /// Decodes one window (on the MLX thread, or with Core ML) and adds its timings to
+    /// [`Whisper::stats`].
     fn window(&mut self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
-        let output = self.model.with(move |model| model.window(request))?;
+        let output = match &mut self.backend {
+            Backend::Mlx(model) => model.with(move |model| model.window(request))?,
+            Backend::CoreMl(model) => model
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .window(request)?,
+        };
         self.stats.windows += 1;
         self.stats.encode += output.encode;
         self.stats.decode += output.decode;
@@ -329,6 +372,35 @@ impl Whisper {
             .max(output.decoder_peak_memory);
         Ok(output)
     }
+}
+
+/// Most likely language after `<|startoftranscript|>`, from that position's logits; the
+/// last of the sorted codes wins ties.
+fn best_language(config: &Config, logits: &[f32]) -> String {
+    config
+        .languages
+        .iter()
+        .max_by(|a, b| logits[*a.1 as usize].total_cmp(&logits[*b.1 as usize]))
+        .map(|(code, _)| code.clone())
+        .unwrap_or_else(|| "en".to_owned())
+}
+
+/// `<|startoftranscript|>`, then language and task on multilingual models, then
+/// `<|notimestamps|>` unless decoding timestamps.
+fn prompt(config: &Config, language: &str, task: Task, timestamps: bool) -> Vec<u32> {
+    let t = &config.tokens;
+    let mut prompt = vec![t.sot];
+    if config.multilingual {
+        prompt.push(config.languages[language]);
+        prompt.push(match task {
+            Task::Transcribe => t.transcribe,
+            Task::Translate => t.translate,
+        });
+    }
+    if !timestamps {
+        prompt.push(t.no_timestamps);
+    }
+    prompt
 }
 
 /// Cross-attention keys and values of every decoder layer, `[n_text_layer, 1, n_audio_ctx,
@@ -548,32 +620,11 @@ impl Model {
 
     /// Most likely language after `<|startoftranscript|>` (`logits` of that position).
     fn best_language(&self, logits: &Array) -> Result<String, WhisperError> {
-        let logits = logits.to_vec::<f32>()?;
-        Ok(self
-            .config
-            .languages
-            .iter()
-            .max_by(|a, b| logits[*a.1 as usize].total_cmp(&logits[*b.1 as usize]))
-            .map(|(code, _)| code.clone())
-            .unwrap_or_else(|| "en".to_owned()))
+        Ok(best_language(&self.config, &logits.to_vec::<f32>()?))
     }
 
-    /// `<|startoftranscript|>`, then language and task on multilingual models, then
-    /// `<|notimestamps|>` unless decoding timestamps.
     fn prompt(&self, language: &str, task: Task, timestamps: bool) -> Vec<u32> {
-        let t = &self.config.tokens;
-        let mut prompt = vec![t.sot];
-        if self.config.multilingual {
-            prompt.push(self.config.languages[language]);
-            prompt.push(match task {
-                Task::Transcribe => t.transcribe,
-                Task::Translate => t.translate,
-            });
-        }
-        if !timestamps {
-            prompt.push(t.no_timestamps);
-        }
-        prompt
+        prompt(&self.config, language, task, timestamps)
     }
 
     /// Prompts and decodes one window greedily through the `sampler` graph (Whisper's

@@ -12,7 +12,7 @@ mod common;
 use common::{SAMPLE_RATE, glob, json, read_wav, root, tokens};
 use transcribe_core::{Audio, AudioError, Task, TranscribeOptions, Transcriber};
 use transcribe_model_darwin::{
-    Device, Package, PackageError, Whisper, WhisperError, WhisperOptions,
+    Device, Package, PackageError, Whisper, WhisperError, WhisperOptions, package::Runtime,
 };
 
 const ARCHITECTURE: &str = "whisper";
@@ -51,7 +51,14 @@ fn options(device: Device) -> WhisperOptions {
 fn reproduces_reference_transcripts() {
     for model in models() {
         let reference = json(&model.join("reference.json"));
-        let devices = Package::open(&model).unwrap().devices();
+        let package = Package::open(&model).unwrap();
+        // Core ML packages run on the compute units they record (one "device").
+        let coreml = package.runtime() == Runtime::CoreMl;
+        let devices = if coreml {
+            vec![Device::Gpu]
+        } else {
+            package.devices()
+        };
         assert!(
             !devices.is_empty(),
             "{}: no graphs for this MLX",
@@ -66,7 +73,11 @@ fn reproduces_reference_transcripts() {
                 },
             )
             .unwrap();
-            let device_name = format!("{device:?}").to_lowercase();
+            let device_name = if coreml {
+                "coreml".to_owned()
+            } else {
+                format!("{device:?}").to_lowercase()
+            };
             let cases = reference["cases"].as_array().unwrap();
             let cases = cases.iter().filter(|c| {
                 c["device"] == device_name.as_str()
@@ -126,6 +137,9 @@ fn exported_packages_verify() {
     for model in models() {
         let package = Package::open(&model).unwrap();
         assert_eq!(package.manifest().architecture, "whisper");
+        if package.runtime() == Runtime::CoreMl {
+            package.verify_coreml().unwrap();
+        }
         for device in package.devices() {
             package.verify(device).unwrap();
         }

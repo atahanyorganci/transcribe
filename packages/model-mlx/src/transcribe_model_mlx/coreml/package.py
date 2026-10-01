@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import coremltools as ct
+import numpy as np
 
 from transcribe_model_mlx.package import FORMAT, file_entry
 
@@ -119,12 +120,32 @@ def size(directory: Path) -> int:
     return sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"])
 
 
-def load(
-    directory: Path, name: str, function: str | None = None, compute_units: str | None = None
-) -> ct.models.CompiledMLModel:
+class Runner:
+    """A compiled model and its predictions, with every input kept alive.
+
+    coremltools hands NumPy inputs to Core ML without copying them, and Core ML may release
+    them after `predict` returns; the release then frees the NumPy array's memory under
+    Python's allocator unsafely, and later allocations crash (segmentation faults in NumPy,
+    lesson `MODEL-MLX-L-0002`). Holding a reference to every input (inputs are small, bar
+    one audio window per encoder call) avoids it."""
+
+    def __init__(self, model: ct.models.CompiledMLModel):
+        self.model = model
+        self.inputs: list[dict] = []
+
+    def predict(self, inputs: dict, state=None) -> dict:
+        self.inputs.append(inputs)
+        out = self.model.predict(inputs) if state is None else self.model.predict(inputs, state=state)
+        return {name: np.array(value, copy=True) for name, value in out.items()}
+
+    def make_state(self):
+        return self.model.make_state()
+
+
+def load(directory: Path, name: str, function: str | None = None, compute_units: str | None = None) -> Runner:
     """Model `name` of the package (function `function` of a multifunction model), on its
     recorded compute units unless `compute_units` is given."""
     manifest = json.loads((Path(directory) / "manifest.json").read_text())
     entry = manifest["coreml"]["models"][name]
     units = COMPUTE_UNITS[compute_units or entry["compute_units"]]
-    return ct.models.CompiledMLModel(str(Path(directory) / entry["path"]), units, function_name=function)
+    return Runner(ct.models.CompiledMLModel(str(Path(directory) / entry["path"]), units, function_name=function))

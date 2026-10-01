@@ -375,6 +375,12 @@ impl State {
         self.with_buffer(name, |array| source.copy_to(array))?
     }
 
+    /// Copies `source` into the leading region of buffer `name`
+    /// ([`MultiArray::copy_into_region`]): same rank and data type, at most as large.
+    pub fn copy_region_from(&mut self, name: &str, source: &MultiArray) -> Result<()> {
+        self.with_buffer(name, |array| source.copy_into_region(array))?
+    }
+
     /// Buffer `name` as `f32`, row-major.
     pub fn read_f32(&mut self, name: &str) -> Result<Vec<f32>> {
         self.with_buffer(name, |array| array.to_f32())?

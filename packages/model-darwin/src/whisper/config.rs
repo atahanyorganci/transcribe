@@ -16,9 +16,12 @@ pub struct Config {
     /// cache is created in it.
     #[serde(default = "float32")]
     pub dtype: String,
-    /// Version of the graphs' signatures; this crate runs [`GRAPH_VERSION`].
+    /// Version of the MLX graphs' signatures; this crate runs [`GRAPH_VERSION`].
     #[serde(default)]
     pub graph_version: u32,
+    /// Version of the Core ML models' signatures (Core ML packages).
+    #[serde(default)]
+    pub coreml_version: u32,
     /// Token count of the decoder's prompt trace (prompts are padded to it).
     #[serde(default)]
     pub prompt_tokens: usize,

@@ -217,6 +217,50 @@ fn for_each_row(shape: &[usize], strides: &[usize], mut f: impl FnMut(usize, usi
     }
 }
 
+/// Like [`for_each_row`] for two buffers with the same shape and their own strides:
+/// `f(offset_a, offset_b, run)` for runs that are contiguous in both.
+fn for_each_row_pair(
+    shape: &[usize],
+    a: &[usize],
+    b: &[usize],
+    mut f: impl FnMut(usize, usize, usize),
+) {
+    if shape.contains(&0) {
+        return;
+    }
+    let Some((&inner, outer)) = shape.split_last() else {
+        f(0, 0, 1);
+        return;
+    };
+    let last = shape.len() - 1;
+    let contiguous = a[last] == 1 && b[last] == 1;
+    let mut position = vec![0usize; outer.len()];
+    loop {
+        let offset =
+            |strides: &[usize]| -> usize { position.iter().zip(strides).map(|(i, s)| i * s).sum() };
+        let (oa, ob) = (offset(a), offset(b));
+        if contiguous {
+            f(oa, ob, inner);
+        } else {
+            for k in 0..inner {
+                f(oa + k * a[last], ob + k * b[last], 1);
+            }
+        }
+        let mut axis = outer.len();
+        loop {
+            if axis == 0 {
+                return;
+            }
+            axis -= 1;
+            position[axis] += 1;
+            if position[axis] < outer[axis] {
+                break;
+            }
+            position[axis] = 0;
+        }
+    }
+}
+
 impl MultiArray {
     pub(crate) fn from_raw(inner: Retained<MLMultiArray>) -> Self {
         Self { inner }
@@ -412,6 +456,40 @@ impl MultiArray {
         })
     }
 
+    /// Copies the elements into the leading region of `destination`
+    /// (`destination[..n0, ..n1, …]` for this array's shape `[n0, n1, …]`), which must have
+    /// the same rank and data type and be at least as large on every axis. The rest of
+    /// `destination` is left as it is.
+    pub fn copy_into_region(&self, destination: &MultiArray) -> Result<()> {
+        let data_type = self.data_type()?;
+        let other = destination.data_type()?;
+        if data_type != other {
+            return Err(Error::DataTypeMismatch {
+                expected: other,
+                actual: data_type,
+            });
+        }
+        let shape = self.shape();
+        let bounds = destination.shape();
+        if shape.len() != bounds.len() || shape.iter().zip(&bounds).any(|(a, b)| a > b) {
+            return Err(Error::ShapeMismatch {
+                len: shape.iter().product(),
+                shape: bounds,
+            });
+        }
+        let source_strides = self.strides();
+        let size = data_type.size();
+        self.with_bytes(|source| {
+            destination.with_bytes_mut(|target, target_strides| {
+                for_each_row_pair(&shape, &source_strides, target_strides, |from, to, run| {
+                    let (from, to, bytes) = (from * size, to * size, run * size);
+                    target[to..to + bytes].copy_from_slice(&source[from..from + bytes]);
+                });
+            })
+        });
+        Ok(())
+    }
+
     /// Copies the elements into `destination`, converting the data type and strides
     /// (`transferToMultiArray`). The shapes must be equal.
     pub fn copy_to(&self, destination: &MultiArray) -> Result<()> {
@@ -476,6 +554,18 @@ mod tests {
         assert_eq!(half.to_f32().unwrap(), data);
         let ints = MultiArray::from_slice(&[7i32, -1], &[2]).unwrap();
         assert_eq!(ints.to_f32().unwrap(), [7.0, -1.0]);
+        let big = MultiArray::from_slice(&[9f32; 12], &[3, 4]).unwrap();
+        array.copy_into_region(&big).unwrap();
+        assert_eq!(
+            big.to_vec::<f32>().unwrap(),
+            [0.0, 0.5, 1.0, 9.0, 1.5, 2.0, 2.5, 9.0, 9.0, 9.0, 9.0, 9.0]
+        );
+        assert!(
+            big.copy_into_region(&array).is_err(),
+            "larger than the destination"
+        );
+        assert!(array.copy_into_region(&half).is_err(), "data type");
+        assert!(ints.copy_into_region(&big).is_err(), "rank and data type");
         assert!(MultiArray::from_slice(&data, &[4]).is_err());
     }
 }

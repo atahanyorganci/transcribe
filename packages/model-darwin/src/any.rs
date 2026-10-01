@@ -70,6 +70,7 @@ impl AnyModel {
                     warmup: options.warmup,
                     track_memory: options.track_memory,
                     cache_limit: options.cache_limit,
+                    compute_units: options.compute_units,
                     ..WhisperOptions::default()
                 },
             )?)),
