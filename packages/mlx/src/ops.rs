@@ -50,3 +50,11 @@ pub fn contiguous(a: &Array, stream: &Stream) -> Result<Array> {
     // SAFETY: valid handles and stream.
     Array::try_from_op(|res| unsafe { sys::mlx_contiguous(res, a.raw, false, stream.raw) })
 }
+
+/// Softmax along `axis` (negative counts from the end), as `mx.softmax(a, axis)`.
+pub fn softmax(a: &Array, axis: i32, stream: &Stream) -> Result<Array> {
+    // SAFETY: valid handles and stream.
+    Array::try_from_op(|res| unsafe {
+        sys::mlx_softmax_axis(res, a.raw, axis as c_int, false, stream.raw)
+    })
+}

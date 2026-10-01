@@ -29,11 +29,16 @@ Python side pins the same MLX (`packages/model-mlx/pyproject.toml`).
 # Export model packages (OpenAI checkpoints -> weights + MLX graphs) into models/, verified
 # against PyTorch token for token.
 uv sync
-uv run transcribe-export whisper tiny.en tiny   # also: base.en small large-v3-turbo ...
+uv run transcribe-export whisper tiny.en tiny   # also: base small medium large-v3-turbo large-v3
+uv run transcribe-export whisper large-v3-turbo --bits 8   # -> whisper-large-v3-turbo-q8 (also --dtype float16, --bits 4)
 
-cargo test --workspace                          # model tests are skipped without exports
+# Word error rate on LibriSpeech (downloaded to testdata/), optionally against openai-whisper.
+uv run transcribe-eval models/whisper-small models/whisper-small-q8 --baseline whisper-small [--reference]
+
+cargo test --workspace                          # tests whisper-tiny*; TRANSCRIBE_TEST_MODELS='*' for all
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
   models/whisper-tiny.en testdata/jfk.wav
+cargo run --release -p transcribe-model-darwin --example bench -- models/whisper-*
 
 uv run pytest
 nix fmt                                         # alejandra, deadnix, ruff (format + check), …
@@ -67,6 +72,11 @@ let mut whisper = Whisper::load("models/whisper-tiny.en", WhisperOptions::defaul
 let transcript = whisper.transcribe(Audio::new(&samples_16k_mono, 16_000), &TranscribeOptions::default())?;
 println!("{}", transcript.text);
 ```
+
+Segments carry the model's timestamps (`TranscribeOptions::timestamps`, on by default): Whisper
+decodes long audio like `whisper.transcribe` (greedy), starting each window where the last
+complete segment ended. `Whisper::stats` reports where the time of the last transcription
+went.
 
 `Whisper` is `Send + Sync`; transcription takes `&mut self`. Apps depend on
 `transcribe-core` for the API and pick the platform implementation at build time.

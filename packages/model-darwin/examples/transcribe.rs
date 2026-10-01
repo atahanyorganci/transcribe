@@ -5,7 +5,8 @@
 //!     models/whisper-tiny.en testdata/jfk.wav
 //! ```
 //!
-//! Options: `--language <code>`, `--translate`, `--cpu`, `--no-compile`.
+//! Options: `--language <code>`, `--translate`, `--no-timestamps` (fixed 30 s windows),
+//! `--cpu`, `--no-compile`.
 //! Convert other audio with `ffmpeg -i input -ar 16000 -ac 1 output.wav`.
 
 use std::{error::Error, path::PathBuf, time::Instant};
@@ -36,7 +37,7 @@ fn read_wav(path: &PathBuf) -> Result<(Vec<f32>, u32), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: transcribe <model-dir> <audio.wav> [--language <code>] [--translate] [--cpu] [--no-compile]";
+    let usage = "usage: transcribe <model-dir> <audio.wav> [--language <code>] [--translate] [--no-timestamps] [--cpu] [--no-compile]";
     let model = PathBuf::from(args.next().ok_or(usage)?);
     let audio_path = PathBuf::from(args.next().ok_or(usage)?);
     let mut options = TranscribeOptions::default();
@@ -45,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         match arg.as_str() {
             "--language" => options.language = Some(args.next().ok_or(usage)?),
             "--translate" => options.task = Task::Translate,
+            "--no-timestamps" => options.timestamps = false,
             "--cpu" => whisper_options.device = Device::Cpu,
             "--no-compile" => whisper_options.compile = false,
             _ => return Err(usage.into()),

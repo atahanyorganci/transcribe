@@ -9,14 +9,25 @@
 //! - `decoder(tokens, offset, self_k, self_v, cross_k, cross_v)`: one token with a
 //!   preallocated self-attention KV cache → logits and the updated cache.
 //!
-//! Audio is split into 30 s windows. Each window is encoded, then decoded greedily with
-//! Whisper's token suppression rules, as `whisper.decode` does without timestamps. On a
-//! multilingual model the language is detected from the first window unless given.
+//! - `sampler(logits, bias, timestamps, n, last, penultimate, last_timestamp)`: the next
+//!   token under Whisper's suppression and timestamp rules, with the rules' state kept on the
+//!   device.
+//!
+//! With [`TranscribeOptions::timestamps`] (the default), audio is decoded like
+//! `whisper.transcribe` with greedy decoding: segments come from timestamp tokens, each
+//! window starts where the last complete segment ended, and likely-silent windows are
+//! skipped (see [`segments`]). Without, audio is split into fixed 30 s windows decoded like
+//! `whisper.decode` without timestamps, one segment each. On a multilingual model the
+//! language is detected from the first window unless given.
+//!
+//! `transcribe_model_mlx.decode.whisper` (Python) implements the same decoding; the tests
+//! reproduce its transcripts token for token.
 //!
 //! [`Whisper`] is a `Send + Sync` handle: the graphs live on the MLX thread
 //! ([`transcribe_mlx::runtime`]) and each window is processed there.
 
 mod config;
+pub mod segments;
 mod vocab;
 
 use std::{
@@ -107,9 +118,34 @@ pub struct Stats {
 /// One decoded window and its timings.
 struct WindowOutput {
     language: String,
+    /// Sampled tokens, without the prompt and end-of-text.
     tokens: Vec<u32>,
+    /// Sum of the sampled tokens' log-probabilities, end-of-text included.
+    sum_logprob: f32,
+    /// Probability of `<|nospeech|>` after `<|startoftranscript|>`.
+    no_speech_prob: f32,
     encode: Duration,
     decode: Duration,
+}
+
+impl WindowOutput {
+    fn avg_logprob(&self) -> f32 {
+        self.sum_logprob / (self.tokens.len() + 1) as f32
+    }
+
+    fn is_silence(&self) -> bool {
+        self.no_speech_prob > segments::NO_SPEECH_THRESHOLD
+            && self.avg_logprob() <= segments::LOGPROB_THRESHOLD
+    }
+}
+
+/// One window to decode, as sent to the MLX thread.
+struct WindowRequest {
+    samples: Vec<f32>,
+    language: Option<String>,
+    task: Task,
+    max_tokens: usize,
+    timestamps: bool,
 }
 
 impl std::fmt::Debug for Whisper {
@@ -198,37 +234,78 @@ impl Transcriber for Whisper {
         let max_tokens = options
             .max_tokens_per_segment
             .unwrap_or(self.config.max_tokens);
-        let rate = f64::from(self.config.sample_rate);
-        let chunk = self.config.chunk_samples;
-        let task = options.task;
-
         self.stats = Stats::default();
+        let request = |samples: &[f32], language: &Option<String>, timestamps| WindowRequest {
+            samples: samples.to_vec(),
+            language: language.clone(),
+            task: options.task,
+            max_tokens,
+            timestamps,
+        };
+        let samples = audio.samples();
         let mut segments = Vec::new();
-        for (index, window) in audio.samples().chunks(chunk).enumerate() {
-            let samples = window.to_vec();
-            let requested = language.clone();
-            let WindowOutput {
-                language: code,
-                tokens,
-                encode,
-                decode,
-            } = self
-                .model
-                .with(move |model| model.window(&samples, requested, task, max_tokens))?;
-            self.stats.windows += 1;
-            self.stats.encode += encode;
-            self.stats.decode += decode;
-            self.stats.tokens += tokens.len();
-            language = Some(code);
-            let start = (index * chunk) as f64 / rate;
-            segments.push(Segment {
-                start: Duration::from_secs_f64(start),
-                end: Duration::from_secs_f64(start + window.len() as f64 / rate),
-                text: self.vocab.decode(&tokens).trim().to_owned(),
-                tokens,
-            });
+        if options.timestamps {
+            let hop = self.config.sample_rate as usize / segments::FRAMES_PER_SECOND;
+            let window_frames = self.config.chunk_samples / hop;
+            let content_frames = samples.len() / hop;
+            let mut seek = 0;
+            while seek < content_frames {
+                let frames = window_frames.min(content_frames - seek);
+                let window = &samples[seek * hop..(seek + frames) * hop];
+                let output = self.window(request(window, &language, true))?;
+                language = Some(output.language.clone());
+                if output.is_silence() {
+                    seek += frames;
+                    continue;
+                }
+                let (pieces, advance) = segments::split_window(
+                    &output.tokens,
+                    self.config.tokens.timestamp_begin,
+                    seek,
+                    frames,
+                );
+                for piece in pieces {
+                    let text = self.vocab.decode(&piece.tokens).trim().to_owned();
+                    // Like whisper.transcribe, which clears instantaneous and empty segments.
+                    if piece.start != piece.end && !text.is_empty() {
+                        segments.push(Segment {
+                            start: Duration::from_secs_f64(piece.start),
+                            end: Duration::from_secs_f64(piece.end),
+                            text,
+                            tokens: piece.tokens,
+                        });
+                    }
+                }
+                seek += advance;
+            }
+        } else {
+            let rate = f64::from(self.config.sample_rate);
+            let chunk = self.config.chunk_samples;
+            for (index, window) in samples.chunks(chunk).enumerate() {
+                let output = self.window(request(window, &language, false))?;
+                language = Some(output.language.clone());
+                let start = (index * chunk) as f64 / rate;
+                segments.push(Segment {
+                    start: Duration::from_secs_f64(start),
+                    end: Duration::from_secs_f64(start + window.len() as f64 / rate),
+                    text: self.vocab.decode(&output.tokens).trim().to_owned(),
+                    tokens: output.tokens,
+                });
+            }
         }
         Ok(Transcript::from_segments(segments, language))
+    }
+}
+
+impl Whisper {
+    /// Decodes one window on the MLX thread and adds its timings to [`Whisper::stats`].
+    fn window(&mut self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
+        let output = self.model.with(move |model| model.window(request))?;
+        self.stats.windows += 1;
+        self.stats.encode += output.encode;
+        self.stats.decode += output.decode;
+        self.stats.tokens += output.tokens.len();
+        Ok(output)
     }
 }
 
@@ -242,6 +319,7 @@ struct Model {
     stream: Stream,
     encoder: Function,
     decoder: Function,
+    sampler: Function,
     /// `[n_vocab]` logit bias: `-inf` for suppressed tokens, 0 elsewhere.
     suppress: Array,
     /// `suppress` plus the blank/EOT suppression of the first sampled token.
@@ -273,6 +351,7 @@ impl Model {
             stream: Stream::new(options.device)?,
             encoder: graphs.take("encoder")?,
             decoder: graphs.take("decoder")?,
+            sampler: graphs.take("sampler")?,
             suppress: bias(&[&config.suppress_tokens])?,
             suppress_first: bias(&[&config.suppress_tokens, &config.suppress_blank])?,
             config,
@@ -290,30 +369,23 @@ impl Model {
         Ok(model)
     }
 
-    /// Encodes and decodes one window; detects the language first if `language` is `None`.
-    fn window(
-        &self,
-        samples: &[f32],
-        language: Option<String>,
-        task: Task,
-        max_tokens: usize,
-    ) -> Result<WindowOutput, WhisperError> {
+    /// Encodes and decodes one window; detects the language first if none is given.
+    fn window(&self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
         let start = Instant::now();
-        let cross = self.encode(samples)?;
+        let cross = self.encode(&request.samples)?;
         eval(&[&cross.0, &cross.1])?;
         let encode = start.elapsed();
         let start = Instant::now();
-        let language = match language {
+        let language = match request.language {
             Some(code) => code,
             None => self.detect_language(&cross)?,
         };
-        let tokens = self.decode(&cross, &self.prompt(&language, task), max_tokens)?;
-        Ok(WindowOutput {
-            language,
-            tokens,
-            encode,
-            decode: start.elapsed(),
-        })
+        let prompt = self.prompt(&language, request.task, request.timestamps);
+        let mut output = self.decode(&cross, &prompt, request.max_tokens, request.timestamps)?;
+        output.language = language;
+        output.encode = encode;
+        output.decode = start.elapsed();
+        Ok(output)
     }
 
     fn token(&self, id: u32) -> Result<Array, WhisperError> {
@@ -388,72 +460,94 @@ impl Model {
             .unwrap_or_else(|| "en".to_owned()))
     }
 
-    fn prompt(&self, language: &str, task: Task) -> Vec<u32> {
+    /// `<|startoftranscript|>`, then language and task on multilingual models, then
+    /// `<|notimestamps|>` unless decoding timestamps.
+    fn prompt(&self, language: &str, task: Task, timestamps: bool) -> Vec<u32> {
         let t = &self.config.tokens;
-        if !self.config.multilingual {
-            return vec![t.sot, t.no_timestamps];
+        let mut prompt = vec![t.sot];
+        if self.config.multilingual {
+            prompt.push(self.config.languages[language]);
+            prompt.push(match task {
+                Task::Transcribe => t.transcribe,
+                Task::Translate => t.translate,
+            });
         }
-        let task = match task {
-            Task::Transcribe => t.transcribe,
-            Task::Translate => t.translate,
-        };
-        vec![
-            t.sot,
-            self.config.languages[language],
-            task,
-            t.no_timestamps,
-        ]
+        if !timestamps {
+            prompt.push(t.no_timestamps);
+        }
+        prompt
     }
 
-    /// Greedy decoding of one window. Each step's graph is scheduled before the previous
-    /// token is read back, so the host and the device overlap.
+    /// Greedy decoding of one window through the `sampler` graph (Whisper's suppression
+    /// rules, and its timestamp rules if `timestamps`). Each step's graph is scheduled before
+    /// the previous token is read back, so the host and the device overlap; the rules' state
+    /// stays on the device.
     fn decode(
         &self,
         cross: &Kv,
         prompt: &[u32],
         max_tokens: usize,
-    ) -> Result<Vec<u32>, WhisperError> {
+        timestamps: bool,
+    ) -> Result<WindowOutput, WhisperError> {
+        let tokens_config = &self.config.tokens;
         let mut cache = self.empty_cache()?;
         let mut logits = None;
+        let mut no_speech_prob = 0.0;
         for (offset, &id) in prompt.iter().enumerate() {
             let (l, c) = self.step(&self.token(id)?, offset, cache, cross)?;
+            if id == tokens_config.sot {
+                let probs = ops::softmax(&l, -1, &self.stream)?.to_vec::<f32>()?;
+                no_speech_prob = probs[tokens_config.no_speech as usize];
+            }
             (logits, cache) = (Some(l), c);
         }
         let mut logits = logits.expect("non-empty prompt");
         let mut offset = prompt.len();
         let max_tokens = max_tokens.min(self.config.dims.n_text_ctx.saturating_sub(offset));
-        let mut tokens = Vec::new();
-        while tokens.len() < max_tokens {
-            let bias = if tokens.is_empty() {
+        let flag = Array::from_slice(&[timestamps], &[1])?;
+        let state = |value: i32| Array::from_slice(&[value], &[1]);
+        // Tokens sampled, last, penultimate, last timestamp.
+        let mut state = [state(0)?, state(-1)?, state(-1)?, state(-1)?];
+        let mut output = WindowOutput {
+            language: String::new(),
+            tokens: Vec::new(),
+            sum_logprob: 0.0,
+            no_speech_prob,
+            encode: Duration::ZERO,
+            decode: Duration::ZERO,
+        };
+        while output.tokens.len() < max_tokens {
+            let bias = if output.tokens.is_empty() {
                 &self.suppress_first
             } else {
                 &self.suppress
             };
-            let next = ops::argmax(
-                &ops::add(&logits, bias, &self.stream)?,
-                -1,
-                false,
-                &self.stream,
-            )?;
-            let next = ops::astype(&next, Dtype::I32, &self.stream)?;
-            let ahead = if tokens.len() + 1 < max_tokens {
+            let [s0, s1, s2, s3] = &state;
+            let sampled = self.sampler.call(&[&logits, bias, &flag, s0, s1, s2, s3])?;
+            let [next, logprob, n, last, penultimate, last_timestamp] =
+                <[Array; 6]>::try_from(sampled).map_err(|_| {
+                    WhisperError::Unsupported("sampler must return 6 arrays".into())
+                })?;
+            let ahead = if output.tokens.len() + 1 < max_tokens {
                 let step = self.step(&next, offset, cache, cross)?;
-                async_eval(&[&step.0])?;
+                async_eval(&[&step.0, &logprob, &n, &last, &penultimate, &last_timestamp])?;
                 Some(step)
             } else {
                 None
             };
             let id = next.item::<i32>()? as u32;
-            if id == self.config.tokens.eot {
+            output.sum_logprob += logprob.item::<f32>()?;
+            if id == tokens_config.eot {
                 break;
             }
-            tokens.push(id);
+            output.tokens.push(id);
             offset += 1;
+            state = [n, last, penultimate, last_timestamp];
             match ahead {
                 Some((l, c)) => (logits, cache) = (l, c),
                 None => break,
             }
         }
-        Ok(tokens)
+        Ok(output)
     }
 }

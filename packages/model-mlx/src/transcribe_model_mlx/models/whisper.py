@@ -11,6 +11,10 @@ state dict plus `frontend.mel_filters`), so exported graphs hold no tensors.
   position `offset` `[1]` with a preallocated `n_text_ctx`-slot self-attention cache. The
   cache is updated with a positional `where` and attention is masked additively, so no shape
   depends on the decoding step. Returns logits `[1, 1, n_vocab]` and the updated cache.
+* `sampler(logits, bias, timestamps, n, last, penultimate, last_timestamp)`: picks the next
+  token greedily under Whisper's rules (`SuppressBlank`/`SuppressTokens` via `bias`, and
+  `ApplyTimestampRules` when `timestamps`), keeping the rules' state on the device so a
+  decoder can schedule the next step before reading the token. Uses no weights.
 
 Precision: the log-mel front end always runs in float32 (power values overflow float16); the
 rest runs in `Model.dtype`. Linear layers and the token embedding may be quantized
@@ -198,6 +202,79 @@ def decoder(m: Model, p: dict, positions, tokens, offset, self_k, self_v, cross_
         x = x + _linear(m, p, f"{b}.mlp.2", _gelu(_linear(m, p, f"{b}.mlp.0", h)))
     logits = _matmul_t(m, p, "decoder.token_embedding", _ln(p, "decoder.ln", x)).astype(mx.float32)
     return logits, mx.stack(new_k), mx.stack(new_v)
+
+
+@dataclass(frozen=True)
+class SamplerTokens:
+    """Token ids the timestamp rules need."""
+
+    eot: int
+    no_timestamps: int
+    timestamp_begin: int
+    # `max_initial_timestamp` (1.0 s) in timestamp steps of 0.02 s.
+    max_initial_timestamp: int = 50
+
+
+def sample(t: SamplerTokens, logits, bias, timestamps, n, last, penultimate, last_timestamp):
+    """Greedy choice of the next token, as `whisper.decode` with temperature 0.
+
+    Inputs: `logits` `[1, 1, V]` float32; `bias` `[V]` (`-inf` for suppressed tokens,
+    including `SuppressBlank` at the first step); `timestamps` `[1]` bool; the state, `[1]`
+    int32 each: `n` tokens sampled so far, the `last` and `penultimate` of them (-1 if none)
+    and the `last_timestamp` token sampled (-1 if none).
+
+    Returns the token `[1, 1]` int32, its log-probability `[1]` float32 (after the rules, as
+    `GreedyDecoder` sums them), and the next state `(n, last, penultimate, last_timestamp)`.
+
+    With `timestamps`, `ApplyTimestampRules` applies: `<|notimestamps|>` is suppressed;
+    timestamps come in pairs (after one, a timestamp or EOT must follow; after two, or a lone
+    first one, text or EOT); timestamps never decrease (and a segment cannot end where it
+    started); the first token is a timestamp of at most `max_initial_timestamp`; and if the
+    timestamp tokens together are likelier than the best text token, a timestamp is forced.
+    """
+    tb = t.timestamp_begin
+    scores = logits.reshape(-1) + bias
+    ids = mx.arange(scores.shape[0], dtype=mx.int32)
+    is_timestamp = ids >= tb
+    first = n == 0
+    last_was_timestamp = (n >= 1) & (last >= tb)
+    penultimate_was_timestamp = (n < 2) | (penultimate >= tb)
+    lower = mx.where(last_was_timestamp & ~penultimate_was_timestamp, last_timestamp, last_timestamp + 1)
+    masked = (
+        (ids == t.no_timestamps)
+        | (last_was_timestamp & penultimate_was_timestamp & is_timestamp)
+        | (last_was_timestamp & ~penultimate_was_timestamp & (ids < t.eot))
+        | ((last_timestamp >= 0) & is_timestamp & (ids < lower))
+        | (first & ~is_timestamp)
+        | (first & (ids > tb + t.max_initial_timestamp))
+    )
+    neg_inf = mx.array(-mx.inf, dtype=mx.float32)
+    scores = mx.where(masked & timestamps, neg_inf, scores)
+    logprobs = scores - mx.logsumexp(scores)
+    timestamp_logprob = mx.logsumexp(mx.where(is_timestamp, logprobs, neg_inf))
+    text_logprob = mx.max(mx.where(is_timestamp, neg_inf, logprobs))
+    force = timestamps & (timestamp_logprob > text_logprob)
+    scores = mx.where(force & ~is_timestamp, neg_inf, scores)
+    token = mx.argmax(scores).astype(mx.int32).reshape(1)
+    logprob = (scores - mx.logsumexp(scores))[token]
+    new_last_timestamp = mx.where(token >= tb, token, last_timestamp)
+    return token.reshape(1, 1), logprob, n + 1, token, last, new_last_timestamp
+
+
+def sampler_fn(t: SamplerTokens):
+    """`fn(logits, bias, timestamps, n, last, penultimate, last_timestamp, **weights)`."""
+
+    def fn(*args, **weights):
+        return sample(t, *args)
+
+    return fn
+
+
+def sampler_inputs(m: Model) -> tuple:
+    logits = mx.zeros((1, 1, m.dims.n_vocab))
+    bias = mx.zeros((m.dims.n_vocab,))
+    state = mx.array([0], dtype=mx.int32)
+    return (logits, bias, mx.array([True]), state, state, state, state)
 
 
 def example_inputs(m: Model) -> tuple[tuple, tuple]:

@@ -179,11 +179,39 @@ NEAR_TIE = 1e-3
 SANITY_WER = 0.1
 
 
-def verify(out: Path, reference: whisper.Whisper, model: wm.Model, exact: bool = True) -> dict:
-    """Checks the exported GPU graphs against PyTorch: log-mel, encoder output, language
-    detection and the greedy transcript of the reference clip (token for token if `exact`,
-    else within `SANITY_WER`). Returns the `reference.json` contents: the transcript of the
-    exported graphs, which Rust must match."""
+LONG_AUDIO = "testdata/librispeech-long.wav"  # written by `transcribe-eval --set librispeech-long`
+
+
+def _compare(label: str, window, expected, exact: bool, vocab) -> None:
+    """Asserts the exported graphs' tokens equal PyTorch's (`exact`; a near-tie excepted) or
+    that the transcripts are within `SANITY_WER`."""
+    text = vocab.decode([t for t in window.tokens if t < len(vocab.tokens)]).strip()
+    print(f"  {label} mlx:     {text!r}\n  {label} whisper: {expected.text.strip()!r}")
+    if not exact:
+        from transcribe_model_mlx.eval import wer
+
+        normalize = wer.normalizer("en")
+        error = wer.errors(normalize(expected.text), normalize(text)).wer
+        print(f"  {label} word error rate vs PyTorch float32: {error:.1%}")
+        assert error <= SANITY_WER, f"{label}: transcript differs from PyTorch's by {error:.1%} of words"
+        return
+    if window.tokens != list(expected.tokens):
+        step = next(
+            (i for i, (a, b) in enumerate(zip(window.tokens, expected.tokens, strict=False)) if a != b),
+            min(len(window.tokens), len(expected.tokens)),
+        )
+        margin = window.margins[step]
+        assert margin < NEAR_TIE, (
+            f"{label}: token {step} differs (mlx {window.tokens[step : step + 3]}, whisper "
+            f"{list(expected.tokens[step : step + 3])}) with logit margin {margin:.2e}"
+        )
+        print(f"  {label}: near-tie at token {step} (logit margin {margin:.1e}); transcripts diverge from there")
+
+
+def verify(out: Path, reference: whisper.Whisper, model: wm.Model, exact: bool = True) -> None:
+    """Checks the exported GPU graphs against PyTorch on the reference clip: log-mel, encoder
+    output, language detection, and the greedy transcript without and with timestamps (token
+    for token if `exact`, else within `SANITY_WER`)."""
     audio = whisper.pad_or_trim(reference_audio())
     mx.set_default_device(mx.gpu)
     exported = Whisper(out, "gpu")
@@ -200,40 +228,48 @@ def verify(out: Path, reference: whisper.Whisper, model: wm.Model, exact: bool =
     enc_err = float(diff.max() / np.abs(k_ref).max())
     enc_mean = float(diff.mean() / np.abs(k_ref).mean())
     enc_cos = float(np.sum(cross_k * k_ref) / np.linalg.norm(cross_k) / np.linalg.norm(k_ref))
-
     window = exported.decode_window(audio, margins=True)
-    expected = whisper.decode(
-        reference, mel_ref, whisper.DecodingOptions(language="en", without_timestamps=True, fp16=False)
-    )
-    text = exported.vocab.decode(window.tokens).strip()
     print(
         f"  log-mel max|Δ| {mel_err:.1e}, encoder max|Δ|/max {enc_err:.1e} "
         f"(mean {enc_mean:.1e}, cosine {enc_cos:.5f}), language {window.language}"
     )
-    print(f"  mlx:     {text!r}\n  whisper: {expected.text!r}")
     assert mel_err < 1e-3, f"log-mel differs by {mel_err}"
     assert window.language == "en", window.language
-    if not exact:
-        from transcribe_model_mlx.eval import wer
+    if exact:
+        assert enc_err < ENCODER_RTOL, f"encoder output differs by {enc_err} of its range"
 
-        normalize = wer.normalizer("en")
-        error = wer.errors(normalize(expected.text), normalize(text)).wer
-        print(f"  word error rate vs PyTorch float32: {error:.1%}")
-        assert error <= SANITY_WER, f"transcript differs from PyTorch's by {error:.1%} of words"
-        return {"audio": REFERENCE_AUDIO, "language": window.language, "text": text, "tokens": window.tokens}
-    assert enc_err < ENCODER_RTOL, f"encoder output differs by {enc_err} of its range"
-    if window.tokens != list(expected.tokens):
-        step = next(
-            (i for i, (a, b) in enumerate(zip(window.tokens, expected.tokens, strict=False)) if a != b),
-            min(len(window.tokens), len(expected.tokens)),
+    for timestamps in (False, True):
+        options = whisper.DecodingOptions(language="en", without_timestamps=not timestamps, fp16=False)
+        expected = whisper.decode(reference, mel_ref, options)
+        if timestamps:
+            window = exported.decode_window(audio, language="en", timestamps=True, margins=True)
+        _compare("timestamps" if timestamps else "text", window, expected, exact, exported.vocab)
+
+
+def reference_cases(out: Path) -> dict:
+    """`reference.json`: transcripts of the exported graphs (Python twin of the Rust decoder),
+    which the Rust tests must reproduce token for token: the reference clip without and with
+    timestamps, and the long-form clip with timestamps if it exists."""
+    exported = Whisper(out, "gpu")
+    root = paths.repo_root()
+    cases = [(REFERENCE_AUDIO, False), (REFERENCE_AUDIO, True)]
+    if (root / LONG_AUDIO).exists():
+        cases.append((LONG_AUDIO, True))
+    results = []
+    for audio_path, timestamps in cases:
+        with wave.open(str(root / audio_path), "rb") as file:
+            pcm = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
+        transcript = exported.transcribe(pcm.astype(np.float32) / 32768.0, timestamps=timestamps)
+        results.append(
+            {
+                "audio": audio_path,
+                "timestamps": timestamps,
+                "language": transcript.language,
+                "text": transcript.text,
+                "segments": [dataclasses.asdict(segment) for segment in transcript.segments],
+            }
         )
-        margin = window.margins[step]
-        assert margin < NEAR_TIE, (
-            f"token {step} differs (mlx {window.tokens[step : step + 3]}, whisper "
-            f"{list(expected.tokens[step : step + 3])}) with logit margin {margin:.2e}"
-        )
-        print(f"  near-tie at token {step} (logit margin {margin:.1e}): transcripts diverge from there")
-    return {"audio": REFERENCE_AUDIO, "language": window.language, "text": text, "tokens": window.tokens}
+    return {"cases": results}
 
 
 def export(name: str, devices: list[str], root: Path, precision: Precision | None = None) -> Path:
@@ -259,6 +295,8 @@ def export(name: str, devices: list[str], root: Path, precision: Precision | Non
         **decoding,
     }
     encoder_args, decoder_args = wm.example_inputs(model)
+    tokens = decoding["tokens"]
+    sampler_tokens = wm.SamplerTokens(tokens["eot"], tokens["no_timestamps"], tokens["timestamp_begin"])
     encoding = "multilingual" if reference.is_multilingual else "gpt2"
     t = time.perf_counter()
     manifest = package.write(
@@ -273,6 +311,7 @@ def export(name: str, devices: list[str], root: Path, precision: Precision | Non
         graphs=[
             package.Graph("encoder", model.encoder_fn(), encoder_args),
             package.Graph("decoder", model.decoder_fn(), decoder_args),
+            package.Graph("sampler", wm.sampler_fn(sampler_tokens), wm.sampler_inputs(model)),
         ],
         devices=devices,
         dtype=precision.dtype,
@@ -281,8 +320,8 @@ def export(name: str, devices: list[str], root: Path, precision: Precision | Non
     seconds = round(time.perf_counter() - t, 2)
 
     if "gpu" in devices:
-        result = verify(out, reference, model, exact=precision == Precision())
-        (out / "reference.json").write_text(json.dumps(result, indent=2) + "\n")
+        verify(out, reference, model, exact=precision == Precision())
+        (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
     weights = sum(f["bytes"] for f in manifest["weights"]["files"]) / 2**20
     graphs = sum(f["bytes"] for g in manifest["graphs"] for f in g["files"].values()) / 2**10
     print(f"  wrote {out} (weights {weights:.0f} MiB, graphs {graphs:.0f} KiB; {seconds} s)")

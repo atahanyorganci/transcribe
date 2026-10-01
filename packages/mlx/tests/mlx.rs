@@ -122,6 +122,10 @@ fn ops_on_every_device() {
                 [1, 0]
             );
 
+            let probs = ops::softmax(&b, -1, &stream)?.to_vec::<f32>()?;
+            assert!((probs.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+            assert!(probs[2] > probs[1] && probs[1] > probs[0]);
+
             let identity =
                 Array::from_slice(&[1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], &[3, 3])?;
             assert_eq!(

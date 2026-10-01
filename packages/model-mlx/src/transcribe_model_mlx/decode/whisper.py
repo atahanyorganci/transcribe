@@ -38,9 +38,61 @@ class Window:
     """One decoded window."""
 
     language: str
+    # Sampled tokens, without the prompt and end-of-text.
     tokens: list[int]
+    # Sum of the sampled tokens' log-probabilities, end-of-text included (`GreedyDecoder`).
+    sum_logprob: float = 0.0
+    # Probability of `<|nospeech|>` after `<|startoftranscript|>`.
+    no_speech_prob: float = 0.0
     # Per sampled token: top-1 minus top-2 logit after suppression (filled on request).
     margins: list[float] = field(default_factory=list)
+
+    @property
+    def avg_logprob(self) -> float:
+        return self.sum_logprob / (len(self.tokens) + 1)
+
+
+# Long-form decoding (`whisper.transcribe`): mel frames per second, encoder frames per
+# timestamp step, seconds per timestamp step, and the no-speech skip thresholds.
+FRAMES_PER_SECOND = 100
+INPUT_STRIDE = 2
+TIME_PRECISION = 0.02
+NO_SPEECH_THRESHOLD = 0.6
+LOGPROB_THRESHOLD = -1.0
+
+
+def split_window(
+    tokens: list[int], timestamp_begin: int, time_offset: float, segment_frames: int
+) -> tuple[list[tuple[float, float, list[int]]], int]:
+    """Splits a timestamped window into `(start, end, tokens)` segments and returns how many
+    mel frames to advance, as `whisper.transcribe` does.
+
+    Segments end where two timestamps follow each other. If the window ends with a single
+    timestamp, every segment is complete and the whole window is consumed; otherwise the next
+    window starts at the last complete segment's end, so cut-off speech is decoded again."""
+    is_timestamp = [t >= timestamp_begin for t in tokens]
+    single_ending = is_timestamp[-2:] == [False, True]
+    consecutive = [i + 1 for i in range(len(tokens) - 1) if is_timestamp[i] and is_timestamp[i + 1]]
+    segments = []
+    if consecutive:
+        slices = consecutive + ([len(tokens)] if single_ending else [])
+        last = 0
+        for current in slices:
+            sliced = tokens[last:current]
+            start = time_offset + (sliced[0] - timestamp_begin) * TIME_PRECISION
+            end = time_offset + (sliced[-1] - timestamp_begin) * TIME_PRECISION
+            segments.append((start, end, sliced))
+            last = current
+        advance = segment_frames if single_ending else (tokens[last - 1] - timestamp_begin) * INPUT_STRIDE
+    else:
+        duration = segment_frames / FRAMES_PER_SECOND
+        timestamps = [t for t in tokens if t >= timestamp_begin]
+        if timestamps and timestamps[-1] != timestamp_begin:
+            duration = (timestamps[-1] - timestamp_begin) * TIME_PRECISION
+        segments.append((time_offset, time_offset + duration, tokens))
+        advance = segment_frames
+    # Never stall (not reachable under the timestamp rules, but cheap to rule out).
+    return segments, advance if advance > 0 else segment_frames
 
 
 class Vocab:
@@ -71,7 +123,7 @@ class Whisper:
         self.config = json.loads((self.directory / manifest["config"]["path"]).read_text())
         self.vocab = Vocab(self.directory / manifest["vocabulary"]["path"])
         graphs = package.load_graphs(self.directory, device)
-        self.encoder, self.decoder = graphs["encoder"], graphs["decoder"]
+        self.encoder, self.decoder, self.sampler = graphs["encoder"], graphs["decoder"], graphs["sampler"]
         self.dims = self.config["dims"]
         self.tokens = self.config["tokens"]
         vocab = self.dims["n_vocab"]
@@ -124,29 +176,40 @@ class Whisper:
                 best = code
         return best
 
-    def prompt(self, language: str, task: str = "transcribe") -> list[int]:
+    def prompt(self, language: str, task: str = "transcribe", timestamps: bool = False) -> list[int]:
         t = self.tokens
-        if not self.multilingual:
-            return [t["sot"], t["no_timestamps"]]
-        return [t["sot"], self.config["languages"][language], t[task], t["no_timestamps"]]
+        prompt = [t["sot"]]
+        if self.multilingual:
+            prompt += [self.config["languages"][language], t[task]]
+        return prompt if timestamps else prompt + [t["no_timestamps"]]
 
-    def decode(self, cross, prompt: list[int], max_tokens: int, margins: bool = False) -> Window:
-        """Greedy decoding with Whisper's token suppression (`SuppressTokens`, `SuppressBlank`)."""
+    def decode(
+        self, cross, prompt: list[int], max_tokens: int, timestamps: bool = False, margins: bool = False
+    ) -> Window:
+        """Greedy decoding with Whisper's rules (`SuppressTokens`, `SuppressBlank`, and
+        `ApplyTimestampRules` if `timestamps`), through the `sampler` graph."""
         cache = self.empty_cache()
+        window = Window(language="", tokens=[])
         for offset, token in enumerate(prompt):
             logits, cache = self.step(token, offset, cache, cross)
+            if token == self.tokens["sot"]:
+                window.no_speech_prob = float(mx.softmax(logits)[self.tokens["no_speech"]].item())
         offset = len(prompt)
         max_tokens = min(max_tokens, self.dims["n_text_ctx"] - offset)
-        window = Window(language="", tokens=[])
+        state = [mx.array([v], dtype=mx.int32) for v in (0, -1, -1, -1)]
+        flag = mx.array([timestamps])
         while len(window.tokens) < max_tokens:
-            biased = logits + (self.suppress_first if not window.tokens else self.suppress)
-            token = int(mx.argmax(biased).item())
+            bias = self.suppress_first if not window.tokens else self.suppress
+            token, logprob, *next_state = self.sampler(logits.reshape(1, 1, -1), bias, flag, *state)
+            token = int(token.item())
+            window.sum_logprob += float(logprob.item())
             if margins:
-                top2 = mx.topk(biased, 2)
+                top2 = mx.topk(logits + bias, 2)
                 window.margins.append(float(mx.max(top2) - mx.min(top2)))
             if token == self.tokens["eot"]:
                 break
             window.tokens.append(token)
+            state = next_state
             logits, cache = self.step(token, offset, cache, cross)
             offset += 1
         return window
@@ -157,13 +220,15 @@ class Whisper:
         language: str | None = None,
         task: str = "transcribe",
         max_tokens: int | None = None,
+        timestamps: bool = False,
         margins: bool = False,
     ) -> Window:
         """Encodes and decodes one window; detects the language first if `language` is None."""
         cross = self.encode(samples)
         if language is None:
             language = self.detect_language(cross) if self.multilingual else "en"
-        window = self.decode(cross, self.prompt(language, task), max_tokens or self.config["max_tokens"], margins)
+        prompt = self.prompt(language, task, timestamps)
+        window = self.decode(cross, prompt, max_tokens or self.config["max_tokens"], timestamps, margins)
         window.language = language
         return window
 
@@ -173,8 +238,43 @@ class Whisper:
         language: str | None = None,
         task: str = "transcribe",
         max_tokens: int | None = None,
+        timestamps: bool = False,
     ) -> Transcript:
-        """Fixed 30 s windows; the language detected on the first window is kept."""
+        """Transcribes `audio`; the language detected on the first window is kept.
+
+        Without `timestamps`: fixed 30 s windows, each decoded as `whisper.decode` with
+        `without_timestamps=True`, one segment per window.
+
+        With `timestamps`: `whisper.transcribe` with greedy decoding (temperature 0, no
+        conditioning on previous text): segments come from timestamp tokens, the next window
+        starts where the last complete segment ended, and windows that are likely silence
+        (no-speech probability > 0.6 and average log-probability < -1) are skipped."""
+        if not timestamps:
+            return self._fixed_windows(audio, language, task, max_tokens)
+        hop = self.config["sample_rate"] // FRAMES_PER_SECOND
+        n_frames = self.config["chunk_samples"] // hop
+        content_frames = len(audio) // hop
+        segments, seek = [], 0
+        while seek < content_frames:
+            time_offset = seek / FRAMES_PER_SECOND
+            segment_frames = min(n_frames, content_frames - seek)
+            samples = audio[seek * hop : (seek + segment_frames) * hop]
+            window = self.decode_window(samples, language, task, max_tokens, timestamps=True)
+            language = window.language
+            if window.no_speech_prob > NO_SPEECH_THRESHOLD and window.avg_logprob <= LOGPROB_THRESHOLD:
+                seek += segment_frames
+                continue
+            pieces, advance = split_window(window.tokens, self.tokens["timestamp_begin"], time_offset, segment_frames)
+            for start, end, tokens in pieces:
+                text = self.vocab.decode([t for t in tokens if t < self.tokens["eot"]]).strip()
+                # Like whisper.transcribe, which clears instantaneous and empty segments.
+                if start != end and text:
+                    segments.append(Segment(start=start, end=end, text=text, tokens=tokens))
+            seek += advance
+        text = " ".join(s.text for s in segments)
+        return Transcript(text=text, language=language, segments=segments)
+
+    def _fixed_windows(self, audio, language, task, max_tokens) -> Transcript:
         rate, chunk = self.config["sample_rate"], self.config["chunk_samples"]
         segments = []
         for start in range(0, len(audio), chunk):

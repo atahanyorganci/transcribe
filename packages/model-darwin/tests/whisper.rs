@@ -100,11 +100,13 @@ fn options(device: Device) -> WhisperOptions {
     }
 }
 
+/// Every case of every tested package's `reference.json` (the Python decoder's transcripts
+/// of the same graphs) on every device: language, text, and each segment's times, text and
+/// tokens.
 #[test]
 fn reproduces_reference_transcripts() {
     for model in models() {
         let reference = json(&model.join("reference.json"));
-        let samples = read_wav(&root().join(reference["audio"].as_str().unwrap()));
         let devices = Package::open(&model).unwrap().devices();
         assert!(
             !devices.is_empty(),
@@ -113,31 +115,57 @@ fn reproduces_reference_transcripts() {
         );
         for device in devices {
             let mut whisper = Whisper::load(&model, options(device)).unwrap();
-            let transcript = whisper
-                .transcribe(
-                    Audio::new(&samples, SAMPLE_RATE),
-                    &TranscribeOptions::default(),
-                )
-                .unwrap();
-            let name = format!("{} on {device:?}", model.display());
-            assert_eq!(
-                transcript.text,
-                reference["text"].as_str().unwrap(),
-                "{name}"
-            );
-            assert_eq!(
-                transcript.language.as_deref(),
-                reference["language"].as_str(),
-                "{name}"
-            );
-            assert_eq!(transcript.segments.len(), 1, "{name}");
-            let tokens: Vec<u32> = reference["tokens"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t.as_u64().unwrap() as u32)
-                .collect();
-            assert_eq!(transcript.segments[0].tokens, tokens, "{name}");
+            for case in reference["cases"].as_array().unwrap() {
+                let audio = root().join(case["audio"].as_str().unwrap());
+                if !audio.exists() {
+                    eprintln!("skipping {}: missing", audio.display());
+                    continue;
+                }
+                let samples = read_wav(&audio);
+                let timestamps = case["timestamps"].as_bool().unwrap();
+                let options = TranscribeOptions {
+                    timestamps,
+                    ..TranscribeOptions::default()
+                };
+                let transcript = whisper
+                    .transcribe(Audio::new(&samples, SAMPLE_RATE), &options)
+                    .unwrap();
+                let name = format!(
+                    "{} on {device:?}, {} (timestamps: {timestamps})",
+                    model.display(),
+                    audio.display()
+                );
+                assert_eq!(
+                    transcript.language.as_deref(),
+                    case["language"].as_str(),
+                    "{name}"
+                );
+                let expected = case["segments"].as_array().unwrap();
+                for (index, (segment, want)) in transcript.segments.iter().zip(expected).enumerate()
+                {
+                    let tokens: Vec<u32> = want["tokens"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| t.as_u64().unwrap() as u32)
+                        .collect();
+                    assert_eq!(segment.tokens, tokens, "{name}: segment {index}");
+                    assert_eq!(
+                        segment.text,
+                        want["text"].as_str().unwrap(),
+                        "{name}: segment {index}"
+                    );
+                    for (time, key) in [(segment.start, "start"), (segment.end, "end")] {
+                        let want = want[key].as_f64().unwrap();
+                        assert!(
+                            (time.as_secs_f64() - want).abs() < 1e-6,
+                            "{name}: segment {index} {key} {time:?}, expected {want}"
+                        );
+                    }
+                }
+                assert_eq!(transcript.segments.len(), expected.len(), "{name}");
+                assert_eq!(transcript.text, case["text"].as_str().unwrap(), "{name}");
+            }
         }
     }
 }
@@ -153,6 +181,7 @@ fn exported_packages_verify() {
     }
 }
 
+/// Fixed 30 s windows without timestamps.
 #[test]
 fn long_audio_is_split_into_windows() {
     let Some(model) = models().into_iter().next() else {
@@ -168,11 +197,12 @@ fn long_audio_is_split_into_windows() {
         .copied()
         .collect();
     let mut whisper = Whisper::load(&model, options(Device::Gpu)).unwrap();
+    let fixed = TranscribeOptions {
+        timestamps: false,
+        ..TranscribeOptions::default()
+    };
     let transcript = whisper
-        .transcribe(
-            Audio::new(&samples, SAMPLE_RATE),
-            &TranscribeOptions::default(),
-        )
+        .transcribe(Audio::new(&samples, SAMPLE_RATE), &fixed)
         .unwrap();
     assert_eq!(transcript.segments.len(), 2);
     assert_eq!(transcript.segments[1].start.as_secs(), 30);
@@ -187,6 +217,42 @@ fn long_audio_is_split_into_windows() {
         .transcribe(Audio::new(&[], SAMPLE_RATE), &TranscribeOptions::default())
         .unwrap();
     assert!(empty.segments.is_empty() && empty.text.is_empty());
+}
+
+/// Timestamped segments of ~44 s of speech: ordered, non-overlapping, inside the audio,
+/// covering every repetition of the clip.
+#[test]
+fn timestamped_segments_are_ordered() {
+    let Some(model) = models().into_iter().next() else {
+        return;
+    };
+    let clip = read_wav(&root().join("testdata/jfk.wav"));
+    let samples: Vec<f32> = std::iter::repeat_n(&clip, 4).flatten().copied().collect();
+    let duration = samples.len() as f64 / f64::from(SAMPLE_RATE);
+    let mut whisper = Whisper::load(&model, options(Device::Gpu)).unwrap();
+    let transcript = whisper
+        .transcribe(
+            Audio::new(&samples, SAMPLE_RATE),
+            &TranscribeOptions::default(),
+        )
+        .unwrap();
+    assert!(transcript.segments.len() >= 4, "{:#?}", transcript.segments);
+    let mut previous_end = 0.0;
+    for segment in &transcript.segments {
+        let (start, end) = (segment.start.as_secs_f64(), segment.end.as_secs_f64());
+        assert!(
+            previous_end <= start + 1e-9 && start < end && end <= duration + 1e-9,
+            "{segment:?}"
+        );
+        assert!(!segment.text.is_empty());
+        previous_end = end;
+    }
+    assert!(
+        transcript.text.matches("fellow Americans").count() >= 3,
+        "{}",
+        transcript.text
+    );
+    assert!(whisper.stats().windows >= 2);
 }
 
 #[test]

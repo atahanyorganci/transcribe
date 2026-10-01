@@ -166,6 +166,13 @@ unsafe extern "C" {
         s: mlx_stream,
     ) -> c_int;
     pub fn mlx_astype(res: *mut mlx_array, a: mlx_array, dtype: mlx_dtype, s: mlx_stream) -> c_int;
+    pub fn mlx_softmax_axis(
+        res: *mut mlx_array,
+        a: mlx_array,
+        axis: c_int,
+        precise: bool,
+        s: mlx_stream,
+    ) -> c_int;
     pub fn mlx_reshape(
         res: *mut mlx_array,
         a: mlx_array,

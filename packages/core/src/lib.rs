@@ -62,13 +62,28 @@ pub enum Task {
     Translate,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscribeOptions {
     /// Spoken language as an ISO 639-1 code (`"en"`); `None` detects it if the model can.
     pub language: Option<String>,
     pub task: Task,
-    /// Upper bound on generated tokens per segment (the model's own limit if `None`).
+    /// Upper bound on generated tokens per decoding window (the model's own limit if
+    /// `None`).
     pub max_tokens_per_segment: Option<usize>,
+    /// Segment the transcript at the model's timestamps (default). Without, segments are
+    /// the model's fixed input windows, if it has any.
+    pub timestamps: bool,
+}
+
+impl Default for TranscribeOptions {
+    fn default() -> Self {
+        Self {
+            language: None,
+            task: Task::default(),
+            max_tokens_per_segment: None,
+            timestamps: true,
+        }
+    }
 }
 
 /// A contiguous span of the transcript.
