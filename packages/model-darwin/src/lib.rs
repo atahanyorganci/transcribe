@@ -3,7 +3,8 @@
 //!
 //! Models are distributed as [`package`]s: a manifest plus separate configuration,
 //! vocabulary, weights (safetensors) and computation graphs (`.mlxfn`, per device and MLX
-//! version), specified in `docs/model-format.md`.
+//! version), specified in `docs/spec/model-package.md` (repository root). The crate's
+//! contract is `packages/model-darwin/docs/SPEC.md`.
 //!
 //! - [`Whisper`]: OpenAI Whisper (tiny … large-v3-turbo), exported with
 //!   `transcribe-export whisper` (`packages/model-mlx`).

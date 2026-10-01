@@ -87,8 +87,8 @@ pub struct WhisperOptions {
     /// Encode windows shorter than 30 s at the shortest traced length that holds them (10 or
     /// 20 s, [`Config::audio_buckets`]) instead of padding them to 30 s, as whisper.cpp's
     /// `audio_ctx` does: up to 3× less encoder time for short audio. Whisper was trained on
-    /// 30 s windows; on LibriSpeech the word error rate did not rise (see the repository's
-    /// `PLAN-whisper-large-gpu.md`).
+    /// 30 s windows; on LibriSpeech the word error rate did not rise (decision `REC-0009`,
+    /// `docs/decisions/REC-0009-short-windows.md` at the repository root).
     pub short_windows: bool,
     /// Caps MLX's buffer cache (process-wide, set when loading). MLX keeps freed buffers for
     /// reuse, by default up to its memory limit: 0.6–1.2 GiB after a large-v3 window. 128 MiB

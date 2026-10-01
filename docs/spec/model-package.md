@@ -1,7 +1,9 @@
 # Model package format (format 2)
 
-This is how `transcribe-model-darwin` distributes models for MLX. A package is a directory,
-or the files of one hosted under a common URL prefix. It keeps four kinds of files apart,
+The contract between the exporters that write model packages (`transcribe-model-mlx`) and
+the runtimes that read them (`transcribe-model-darwin`). Why the format looks like this:
+[REC-0002](../decisions/REC-0002-model-package.md). A package is a directory, or the files of
+one hosted under a common URL prefix. It keeps four kinds of files apart,
 because each changes for a different reason:
 
 | Component | Files | Changes when |
@@ -30,10 +32,10 @@ whisper-tiny.en/
     └── mlx-0.32/
         ├── gpu/
         │   ├── encoder.mlxfn
-        │   └── decoder.mlxfn
+        │   ├── decoder.mlxfn
+        │   └── sampler.mlxfn
         └── cpu/
-            ├── encoder.mlxfn
-            └── decoder.mlxfn
+            └── …
 ```
 
 File names other than `manifest.json` are conventions. Readers use the paths listed in the
@@ -108,14 +110,17 @@ Weights are [safetensors](https://github.com/huggingface/safetensors) files writ
 
 ## Graphs
 
-A graph is an MLX function exported with `mx.export_function`. Its arguments are:
+A graph is an MLX function exported with `mx.exporter`, possibly with several traces (one
+per input shape the architecture needs; an imported graph picks the trace matching its
+arguments). Its arguments are:
 
 - **positional:** the runtime inputs (audio, tokens, caches), as the architecture defines
   them;
 - **keyword:** every tensor of the weights, by name: `fn(*inputs, **weights)`.
 
 So graphs hold no tensors. Constants a graph captures are stored in the `.mlxfn` file, and
-the exporter rejects graphs above 1 MiB. Whisper tiny's four graphs total 219 KiB.
+the exporter rejects files above 1 MiB per trace. Whisper's graph sets are 0.3–2.6 MiB per
+package, against 0.4–5.9 GiB of weights.
 
 To load a graph, read the weights, evaluate them, and bind them to it as keyword arguments
 (`ImportedFunction::bind`). Compiling a bound graph treats the weights as constants. MLX
@@ -125,7 +130,8 @@ weights that don't belong to the graph are rejected.
 Graphs are specific to:
 
 - **The MLX version.** `.mlxfn` stores each operation's parameters positionally, with no
-  schema. MLX records its version in the file but does not check it. Readers use a graph
+  schema. MLX records its version in the file but does not check it
+  ([REC-L-0001](../lessons/REC-L-0001-mlxfn-version.md)). Readers use a graph
   set only if its `mlx` version has the same major.minor as the linked MLX (`0.32.x`). The
   directory is named after that series (`mlx-0.32`).
 - **The device.** A graph records the stream (GPU or CPU) it was traced on, so each device
@@ -156,68 +162,6 @@ be re-exported and re-downloaded. The weights, vocabulary and config stay as the
 
 ## Architectures
 
-### `whisper`
+Each architecture defines its config, vocabulary kind, weight names and graph signatures:
 
-- **Vocabulary:** `tiktoken` (`<base64 token bytes> <rank>` per line).
-- **Config:**
-  - `sample_rate`, `chunk_samples` (30 s);
-  - `dtype`: compute dtype, in which callers create the self-attention caches;
-  - `graph_version`: the graph signatures below are version 2, and readers reject other
-    versions;
-  - `prompt_tokens`: the decoder's prompt trace (4);
-  - `audio_buckets`: encoder input lengths in samples, ascending, ending with
-    `chunk_samples` (10, 20 and 30 s);
-  - `dims` (OpenAI `ModelDimensions`), `multilingual`;
-  - special `tokens`, `languages` (code → token);
-  - `suppress_tokens`, `suppress_blank`, `max_tokens`.
-- **Weights:**
-  - the OpenAI state dict, with conv kernels transposed to `[out, kernel, in]` and fused
-    projections: every attention block's query/key/value become `attn.qkv` (`[3D, D]`, and
-    the key's bias is zero), and the decoder's cross-attention key/value become
-    `cross_attn.kv` (`[2D, D]`);
-  - `frontend.mel_filters` `[n_mels, 201]`, always float32; the other tensors are in
-    `weights.dtype`;
-  - when quantized (`weights.quantization`), the `qkv`/`kv`/`query`/`out` and MLP linear
-    weights and the token embedding become `<name>.weight` (packed `uint32`),
-    `<name>.scales` and `<name>.biases`, the layout `mlx.nn.QuantizedLinear` uses.
-- **Graphs:**
-  - `encoder(audio [n] f32) -> (cross_k, cross_v)`, each
-    `[n_text_layer, 1, n / 320, n_text_state]` in the compute dtype, traced for every
-    `audio_buckets` length.
-    - The log-mel front end is part of the graph and runs in float32.
-    - Inputs shorter than 30 s use the first `n / 320` positional embeddings, like
-      whisper.cpp's `audio_ctx`.
-  - `decoder(tokens [1, T] i32, offset [1] i32, cross_k, cross_v, k_0, v_0, …, k_L-1,
-    v_L-1) -> (logits [1, T, n_vocab] f32, k_0, v_0, …)`:
-    - traced for T = 1 and T = `prompt_tokens`, for every encoder length;
-    - one self-attention cache `[1, n_text_ctx, n_text_state]` per layer for keys and for
-      values;
-    - the tokens are written at `offset` with `slice_update`, so a caller that gives up its
-      references lets MLX update the caches in place;
-    - attention is causal over `position <= offset + t`, so prompts may be padded with any
-      token.
-  - `sampler(logits [1, 1, n_vocab] f32, bias [n_vocab] f32, timestamps [1] bool, n, last,
-    penultimate, last_timestamp) -> (token [1, 1] i32, logprob [1] f32, n, last, penultimate,
-    last_timestamp)`. It picks the next token greedily under Whisper's rules:
-    - `bias` carries `SuppressTokens`, plus `SuppressBlank` at the first step;
-    - `ApplyTimestampRules` applies when `timestamps` is set.
-
-    The state (`[1]` i32 each) is the number of tokens sampled so far, the last and
-    penultimate tokens, and the last timestamp token, each `-1` if there is none. It stays
-    on the device, so a decoder can schedule the next step before reading the token. The
-    sampler uses no weights.
-- **Exporter tests:** the exporter writes a `reference.json` next to the package, which is
-  not part of it. It holds transcripts of the exported graphs, per device (compiled on the
-  GPU, uncompiled on the CPU) and per encoder mode (30 s, short windows):
-  - the reference clip without and with timestamps;
-  - the long-form clip, when it is present (GPU).
-
-  The Rust and Python decoders must reproduce them token for token.
-
-## Changes from format 1
-
-Format 1 (the first Whisper exports) had no manifest. `config.json` held the format,
-architecture, name, MLX version and device list. Each `<device>/` directory held graphs
-with the weights embedded, so every device had a full copy of the weights: whisper tiny was
-289 MiB, and is now 145 MiB of weights plus 219 KiB of graphs. Format 1 directories have no
-`manifest.json` and fail to load; re-export them.
+- [`whisper`](whisper-package.md): OpenAI Whisper (encoder, decoder and sampler graphs).

@@ -1,0 +1,76 @@
+# `transcribe-model-mlx` - MLX models, exporters and evaluation
+
+The Python side of the repository: speech models implemented in MLX, exported as
+[model packages](../../../docs/spec/model-package.md) that `transcribe-model-darwin` runs
+from Rust, verified against the reference implementation, and evaluated by word error rate.
+It is a member of the repository's uv workspace and pins the MLX that the Rust side links
+(`mlx==0.32.3`), because graphs are specific to an MLX minor version.
+
+## API
+
+- **`transcribe_model_mlx.package`:** the package format.
+  - `write(out, name=, architecture=, license=, source=, config=, vocabulary=, weights=,
+    graphs=, devices=, dtype=, quantization=)`: writes a package and returns its manifest.
+    `Graph(name, fn, args)` takes one example input tuple or a list of them (several traces
+    in one file). Graphs are exported with every weight as a keyword argument; a file above
+    1 MiB per trace means the graph captured weights and is rejected. Weights are sharded
+    at 2 GB.
+  - `load_weights(out)`, `load_graphs(out, device, compile=False)`: a package's graphs bound
+    to its weights, `fn(*args)`. Compiled graphs round like the Rust runtime on the GPU.
+- **`transcribe_model_mlx.models.<arch>`:** MLX implementations with mlx and numpy only;
+  no PyTorch. `models.whisper`: `Model`, `Dims`, `Quantization`, the `encoder`, `decoder`
+  and `sample` functions, `fuse_weights`, `AUDIO_BUCKETS`, `PROMPT_TOKENS`.
+- **`transcribe_model_mlx.decode.<arch>`:** Python twins of the Rust decoders, used for
+  verification and evaluation. `decode.whisper.Whisper(dir, device, compile=None,
+  short_windows=True)` follows
+  [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md) step for step.
+- **`transcribe_model_mlx.eval`:** datasets, WER and runners
+  ([evaluation.md](spec/evaluation.md)).
+- **`transcribe_model_mlx.paths`:** `repo_root()` (the directory whose `pyproject.toml`
+  declares the uv workspace), `models_dir()`.
+
+Exported packages go to `<repo>/models/` and test audio to `<repo>/testdata/`, both
+gitignored and shared with the Rust tests ([REC-0003](../../../docs/decisions/REC-0003-repo-layout.md)).
+
+## Application
+
+All three are console scripts installed by `uv sync` and run from anywhere in the
+repository. Every run is sized to finish within 10 minutes on the development machine
+([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)).
+
+### `transcribe-export`
+
+- `transcribe-export whisper <checkpoint>... [--device gpu,cpu] [--out DIR] [--dtype
+  float32|float16|bfloat16] [--bits 4|8] [--group-size 32|64|128] [--keep-embedding]`:
+  converts OpenAI checkpoints, writes `models/whisper-<checkpoint><suffix>`, verifies the
+  export against PyTorch and writes `reference.json`
+  ([whisper-export.md](spec/whisper-export.md)). Devices default to GPU and CPU, and to GPU
+  only for quantized exports ([REC-0006](../../../docs/decisions/REC-0006-quantization.md)).
+- `transcribe-export references <package>...`: rewrites `reference.json` from a package's
+  graphs, without the checkpoint.
+- Dependencies: the `whisper` extra (openai-whisper, which brings PyTorch) for checkpoints,
+  tokenizer assets and the reference.
+
+### `transcribe-eval`
+
+`transcribe-eval <package>... [--set librispeech-20|librispeech-long] [--device gpu|cpu]
+[--language CODE|auto] [--timestamps] [--short-windows] [--reference] [--reference-device D]
+[--baseline NAME] [--limit N] [--reports DIR]`: WER, error counts, real-time factor and
+tokens per second for each package, and differences against a baseline run with a 95 %
+interval ([evaluation.md](spec/evaluation.md),
+[MODEL-MLX-0001](decisions/MODEL-MLX-0001-eval-method.md)). Dependencies: the `eval` extra
+(jiwer, soundfile, openai-whisper); datasets download to `testdata/` on first use.
+
+### `transcribe-profile`
+
+`transcribe-profile whisper [--dims large-v3|large-v3-turbo|medium] [--dtype …] [--bits 4|8]
+[--group-size …] [--part decoder|encoder|both]`: times the parts of a decoder step and an
+encoder window with random weights of the real shapes, next to the machine's measured
+bandwidth and compute ceilings. No package needed.
+
+### Tests
+
+`uv run pytest` (from the repository root): the package writer and reader on synthetic
+packages, the sampler against openai-whisper's logit filters, the splitting rules, WER and
+normalization, and an evaluation smoke test when `whisper-tiny.en` and LibriSpeech are
+present.

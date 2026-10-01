@@ -1,6 +1,6 @@
 """Exports OpenAI Whisper checkpoints as model packages for `transcribe-model-darwin`.
 
-For each checkpoint writes the package (`docs/model-format.md`) `models/whisper-<name>/`:
+For each checkpoint writes the package (`docs/spec/whisper-package.md`) `models/whisper-<name>/`:
 
     manifest.json         package identity, files, sizes and SHA-256
     config.json           dimensions, special tokens, languages, decoding rules

@@ -14,7 +14,9 @@
 //! - real-time factor (processing time ÷ audio duration, lower is faster) per clip.
 //!
 //! Each clip is transcribed once to warm up, then `--runs` times (default 2); the fastest
-//! run counts. Defaults to `testdata/jfk.wav` and `testdata/librispeech-long.wav`
+//! run counts. The first line names the machine class (chip, GPU cores, memory, macOS, MLX):
+//! timings are only comparable on the same class, and only with an otherwise idle GPU
+//! (lesson `REC-L-0003`). Defaults to `testdata/jfk.wav` and `testdata/librispeech-long.wav`
 //! (written by `transcribe-eval --set librispeech-long`).
 
 use std::{
@@ -37,6 +39,35 @@ fn read_wav(path: &Path) -> Result<Vec<f32>, Box<dyn Error>> {
         .samples::<i16>()
         .map(|s| s.map(|s| f32::from(s) / 32768.0))
         .collect::<Result<_, _>>()?)
+}
+
+/// Output of a command, trimmed; empty if it fails.
+fn command(program: &str, args: &[&str]) -> String {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// e.g. `Apple M4, 10-core GPU, 16 GiB, macOS 27.0.1, MLX 0.32.3`.
+fn machine_class() -> String {
+    let chip = command("sysctl", &["-n", "machdep.cpu.brand_string"]);
+    let memory = command("sysctl", &["-n", "hw.memsize"])
+        .parse::<u64>()
+        .map_or_else(
+            |_| "? GiB".to_owned(),
+            |bytes| format!("{} GiB", bytes >> 30),
+        );
+    let gpu_cores = command("ioreg", &["-rc", "AGXAccelerator", "-d1"])
+        .lines()
+        .find_map(|line| line.split_once("\"gpu-core-count\" = "))
+        .map_or_else(|| "?".to_owned(), |(_, n)| n.trim().to_owned());
+    let macos = command("sw_vers", &["-productVersion"]);
+    let mlx = transcribe_mlx::version().unwrap_or_default();
+    format!("{chip}, {gpu_cores}-core GPU, {memory}, macOS {macos}, MLX {mlx}")
 }
 
 fn mib(bytes: usize) -> f64 {
@@ -212,6 +243,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             rows.push(bench(dir, device, &clips, runs)?);
         }
     }
+    println!("Machine: {}\n", runtime::run(machine_class));
     println!("{}", rows.join("\n"));
     Ok(())
 }

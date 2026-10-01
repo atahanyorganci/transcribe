@@ -1,8 +1,9 @@
 # transcribe-model-mlx
 
 The Python side of `transcribe`. Speech models are implemented in MLX and exported as
-model packages ([docs/model-format.md](../../docs/model-format.md)), which
-`transcribe-model-darwin` runs from Rust.
+model packages ([docs/spec/model-package.md](../../docs/spec/model-package.md)), which
+`transcribe-model-darwin` runs from Rust. The package's contract is in
+[docs/SPEC.md](docs/SPEC.md).
 
 ```
 src/transcribe_model_mlx/

@@ -5,19 +5,34 @@ run natively from Rust behind a platform-independent trait.
 
 ## Layout
 
-| Package | Name | Purpose |
-| --- | --- | --- |
-| [`packages/core`](packages/core) | `transcribe-core` (Rust) | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript` |
-| [`packages/mlx`](packages/mlx) | `transcribe-mlx` (Rust) | Safe Rust bindings to MLX (via the vendored C API, mlx-c) and the MLX thread runtime |
-| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper) on `transcribe-mlx`; loads model packages |
-| [`packages/model-mlx`](packages/model-mlx) | `transcribe-model-mlx` (Python) | MLX model implementations and exporters (`transcribe-export`) that write model packages |
+| Package                                          | Name                             | Purpose                                                                                             | Spec                                       |
+| ------------------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript`                           | [SPEC](packages/core/docs/SPEC.md)         |
+| [`packages/mlx`](packages/mlx)                   | `transcribe-mlx` (Rust)          | Safe Rust bindings to MLX (via the vendored C API, mlx-c) and the MLX thread runtime                | [SPEC](packages/mlx/docs/SPEC.md)          |
+| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper) on `transcribe-mlx`; loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
+| [`packages/model-mlx`](packages/model-mlx)       | `transcribe-model-mlx` (Python)  | MLX model implementations, exporters (`transcribe-export`) and evaluation (`transcribe-eval`)       | [SPEC](packages/model-mlx/docs/SPEC.md)    |
 
 The repository is a Cargo workspace and a uv workspace (`pyproject.toml`, one `.venv` at the
 root). Exported packages go to `models/` and test audio to `testdata/` at the root; both are
 gitignored and shared by the exporters and the Rust tests.
 
-Why MLX exports: see [docs/benchmarks](docs/benchmarks/2026-10-01-whisper-export-routes.md).
-How models are packaged and distributed: [docs/model-format.md](docs/model-format.md).
+## Documentation
+
+Documentation follows the skills in [`.agents/skills`](.agents/skills):
+
+- **Specs:** what each package promises its users, in `packages/<name>/docs/SPEC.md`, with
+  implementation details in `packages/<name>/docs/spec/`. Contracts two packages implement
+  together are in [`docs/spec/`](docs/spec): the
+  [model package format](docs/spec/model-package.md) and
+  [Whisper packages](docs/spec/whisper-package.md).
+- **Decisions:** choices with their options, consequences and the numbers behind them, in
+  [`docs/decisions/`](docs/decisions) (`REC-`) and `packages/<name>/docs/decisions/`. Start
+  with [REC-0001](docs/decisions/REC-0001-mlx-route.md) (why MLX) and
+  [REC-0002](docs/decisions/REC-0002-model-package.md) (how models are distributed).
+- **Lessons:** surprises that cost time, and the test or spec line that now guards against
+  them, in [`docs/lessons/`](docs/lessons) (`REC-L-`) and `packages/<name>/docs/lessons/`.
+- **Work in progress:** GitHub issues for work items; `WORKLOG.md` (not committed) for the
+  state of the current task branch.
 
 ## Development
 
@@ -47,20 +62,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check licenses
 ```
 
-An export (`models/whisper-<name>/`) is a model package
-([docs/model-format.md](docs/model-format.md)). It has:
-
-- `manifest.json`: files, sizes and SHA-256;
-- `config.json`;
-- `vocab.tiktoken`;
-- `weights.safetensors`;
-- per MLX version and device, the graphs `graphs/mlx-0.32/{gpu,cpu}/{encoder,decoder}.mlxfn`.
-  `encoder` takes raw 16 kHz audio and returns the cross-attention K/V (log-mel included);
-  `decoder` decodes one token with a preallocated KV cache. Graphs take the weights as
-  keyword arguments and hold no tensors.
-
-The export also writes `reference.json`, the transcript the Rust tests must reproduce. It is
-not part of the package.
+An export (`models/whisper-<name>/`) is a [model package](docs/spec/model-package.md):
+`manifest.json`, `config.json`, `vocab.tiktoken`, `weights.safetensors`, and per MLX version
+and device the `encoder`, `decoder` and `sampler` graphs. The exporter also writes
+`reference.json`, the transcripts the Rust tests must reproduce; it is not part of the
+package.
 
 ## Using it
 
@@ -73,53 +79,10 @@ let transcript = whisper.transcribe(Audio::new(&samples_16k_mono, 16_000), &Tran
 println!("{}", transcript.text);
 ```
 
-Segments carry the model's timestamps (`TranscribeOptions::timestamps`, on by default): Whisper
-decodes long audio like `whisper.transcribe` (greedy), starting each window where the last
-complete segment ended. `Whisper::stats` reports where the time of the last transcription
-went.
-
-Memory and speed on the GPU (`WhisperOptions`):
-- **`short_windows` (default):** audio shorter than 30 s is encoded at 10 or 20 s instead
-  of being padded to 30 s.
-- **`cache_limit` (128 MiB by default, process-wide):** bounds the freed buffers MLX keeps
-  for reuse. `Whisper::release_memory()` returns them.
-- **Command buffers:** call `transcribe_mlx::runtime::limit_command_buffers(...)` at the
-  start of `main`. MLX releases buffers only when their command buffer completes, and
-  smaller command buffers lower the encoder's transient memory by ~300 MB at the same speed.
-
-`Whisper` is `Send + Sync`; transcription takes `&mut self`. Apps depend on
-`transcribe-core` for the API and pick the platform implementation at build time.
-
-### Threading
-
-MLX 0.32 binds streams to the thread that created them, and an exported graph refers to the
-streams it was traced on (GPU `0`, CPU `1`). `transcribe-mlx` therefore runs all MLX work on
-one process-wide thread that claims those streams at start (`transcribe_mlx::runtime`);
-models are handles to state living there. Do not use MLX from other threads before it
-starts.
-
-### Distributing an app
-
-The binary links `@rpath/libmlx.dylib`. Ship MLX inside the bundle and use a relative rpath:
-
-```
-App.app/Contents/
-  MacOS/app                       linked with -Wl,-rpath,@executable_path/../Frameworks
-  Frameworks/libmlx.dylib  libjaccl.dylib  mlx.metallib   (from $MLX_DIR/lib; metallib next to libmlx)
-  Resources/models/whisper-<name>/   (optional: bundle a default model, download the rest)
-```
-
-Then remove Nix store references (`otool -L` must show only `/usr/lib`, `/System` and
-`@rpath`), re-sign inside-out with your Developer ID and the hardened runtime, and notarize.
-No compiler or Xcode is needed at run time: graphs are compiled (fused kernels) on the GPU
-only, because MLX's CPU compilation invokes a C++ compiler.
-
-Models are data, not code, so they don't have to ship in the bundle. Download packages into
-e.g. `~/Library/Application Support/<app>/models/`, check them with
-`Package::verify(device)`, and load them with `Whisper::load`. Graphs only work with the MLX
-minor version that exported them. When the app upgrades MLX, download the new graph set (a
-few hundred KiB); the weights stay. See
-[docs/model-format.md](docs/model-format.md#distribution).
+Segments carry the model's timestamps (`TranscribeOptions::timestamps`, on by default). For
+the options, memory settings, threading and how to ship an app with MLX and downloaded
+models, see the [`transcribe-model-darwin` spec](packages/model-darwin/docs/SPEC.md) and the
+[`transcribe-mlx` spec](packages/mlx/docs/SPEC.md).
 
 ## License
 

@@ -1,5 +1,5 @@
 """Writes and reads model packages (format 2), the distribution format of
-`transcribe-model-darwin`. The specification is `docs/model-format.md`.
+`transcribe-model-darwin`. The specification is `docs/spec/model-package.md`.
 
 A package keeps four kinds of files apart, so each can be versioned, cached and downloaded
 on its own:

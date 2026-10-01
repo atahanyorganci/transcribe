@@ -1,5 +1,5 @@
 //! Model packages: the distribution format of this crate (format 2, specified in
-//! `docs/model-format.md`).
+//! `docs/spec/model-package.md` at the repository root).
 //!
 //! A package is a directory whose `manifest.json` lists four kinds of files, each of which
 //! can be versioned, cached and downloaded separately:

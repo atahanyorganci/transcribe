@@ -1,8 +1,64 @@
-# Plan: the FluidVoice model set
+---
+id: REC-0010
+status: proposed
+provenance:
+  - PLAN-fluid-voice-models.md (deleted in this branch; at commit 4c2e49b)
+  - FluidVoice main, read on 2026-10-01 (sources listed in the evidence)
+supersedes: []
+superseded-by: []
+---
 
-[FluidVoice](https://github.com/altic-dev/FluidVoice) is an open-source macOS dictation app
-(Swift, GPL-3.0). This document records which speech models it supports, how each one is
-implemented, and what this repository needs to support the same models.
+# REC-0010: Target FluidVoice's model set
+
+## Question
+
+The repository started with Whisper. Which speech models should it support? FluidVoice, an
+open-source macOS dictation app, is a working reference for which models a dictation
+product on Apple silicon needs, how fast they are and how they run.
+
+## Options
+
+- **Whisper only,** every size.
+- **FluidVoice's set:** six Whisper sizes, Parakeet TDT v2/v3, Parakeet Flash (streaming),
+  Nemotron 3.5 (offline and streaming), Cohere Transcribe, and Apple's speech APIs.
+- **A larger set:** also Qwen3-ASR (disabled in FluidVoice), Whisper large-v1/v2, CTC models
+  for vocabulary boosting, Intel support.
+
+## Decision
+
+FluidVoice's enabled set, in this order of model families:
+
+1. **Encoder-decoder:** Whisper `tiny`, `base`, `small`, `medium`, `large-v3-turbo`,
+   `large-v3` (done: [REC-0006](REC-0006-quantization.md) and the Whisper specs); then Cohere
+   Transcribe.
+2. **Transducers:** Parakeet TDT v2/v3, then Parakeet Flash and Nemotron streaming (needs
+   [REC-0012](REC-0012-streaming-api.md)), Nemotron offline.
+3. **OS speech:** Apple Speech (`SFSpeechRecognizer`, then `SpeechAnalyzer`) as the
+   no-download fallback.
+
+Optional, not targeted: Qwen3-ASR, CTC vocabulary boosting, Whisper large-v1/v2, Intel
+(MLX has no Intel backend).
+
+## Consequences
+
+- New decode loops (transducer greedy loop, streaming encoder cache), tokenizers
+  (SentencePiece, byte-level BPE) and a streaming API in `transcribe-core`.
+- The runtime for transducers is open: MLX or Core ML on the Neural Engine
+  ([REC-0011](REC-0011-coreml-route.md)).
+- An object-safe loader that picks the implementation from a package's `architecture`.
+- Licenses per model: Whisper MIT; Parakeet CC-BY-4.0 (attribution required); Nemotron,
+  Cohere Transcribe and Qwen3-ASR unverified. FluidVoice is GPL-3.0 since 2026-02-23 and
+  this repository is Apache-2.0: FluidVoice is a reference for model choice and API design
+  only, and its code is not copied.
+- Work items are GitHub issues: loader [#1](https://github.com/atahanyorganci/transcribe/issues/1), model management [#2](https://github.com/atahanyorganci/transcribe/issues/2),
+  manifest capabilities [#3](https://github.com/atahanyorganci/transcribe/issues/3), Parakeet [#4](https://github.com/atahanyorganci/transcribe/issues/4), streaming models
+  [#5](https://github.com/atahanyorganci/transcribe/issues/5), Cohere and Nemotron [#6](https://github.com/atahanyorganci/transcribe/issues/6), Apple Speech [#7](https://github.com/atahanyorganci/transcribe/issues/7). Each
+  family's runtime choice is a decision when it is made.
+
+## Evidence
+
+FluidVoice's models and how it runs them, as read from its source on 2026-10-01. Ratings
+and sizes are FluidVoice's, not our measurements.
 
 Sources, read on 2026-10-01:
 
@@ -16,7 +72,7 @@ Sources, read on 2026-10-01:
 > repository is Apache-2.0. Use it as a reference for model choice and API design only; do
 > not copy code. FluidAudio's and transcribe.cpp's licenses have not been checked.
 
-## 1. FluidVoice's models
+### 1. FluidVoice's models
 
 There are 16 entries in `SettingsStore.SpeechModel`. `qwen3-asr` is disabled
 (`qwenPreviewEnabled = false`; requests are routed to Parakeet v3), and
@@ -46,9 +102,9 @@ FluidVoice's own ratings, shown in the app (not measurements): accuracy 0.98 for
 0.96 for Parakeet TDT v2; speed 1.0 for the Parakeet models and Nemotron streaming. Whisper
 Tiny rates 0.9 for speed and 0.4 for accuracy.
 
-## 2. How FluidVoice implements them
+### 2. How FluidVoice implements them
 
-### Abstraction
+#### Abstraction
 
 `protocol TranscriptionProvider` (`Services/TranscriptionProvider.swift`). Each model family
 has one provider, and `ASRService` picks it from the selected `SpeechModel`. The protocol has:
@@ -60,7 +116,7 @@ has one provider, and `ASRService` picks it from the selected `SpeechModel`. The
 - `transcribeDictionaryTraining`, `supportsWordTimings` and `transcribeWithWordTimings`;
 - `prefersNativeFileTranscription` and whole-file transcription.
 
-### Runtimes
+#### Runtimes
 
 | Models | Provider | Runtime | Artifacts |
 |---|---|---|---|
@@ -73,7 +129,7 @@ has one provider, and `ASRService` picks it from the selected `SpeechModel`. The
 | Apple Speech | `AppleSpeechAnalyzerProvider` | `SpeechAnalyzer` + `SpeechTranscriber` (Swift-only API, macOS 26) | Downloaded by the OS |
 | Whisper (all sizes) | `WhisperProvider` | transcribe.cpp (`altic-dev/transcribe-cpp-swift` 0.1.2, a ggml runtime); Metal on Apple silicon, CPU on Intel | `handy-computer/<model>-gguf` on Hugging Face, `whisper-<size>-Q8_0.gguf` (8-bit). Older installs used whisper.cpp `ggml-*.bin` |
 
-### Per-model details
+#### Per-model details
 
 **Parakeet TDT v2/v3** (NVIDIA FastConformer encoder, token-and-duration transducer):
 - Four Core ML models: `Preprocessor` (mel spectrogram, CPU only), `Encoder`, `Decoder`
@@ -115,132 +171,20 @@ stateful decoder.
 - The language comes from settings or is detected.
 - Large and large-turbo are hidden on Intel.
 
-### Why it is fast
+#### Why it is fast
 
 Parakeet and Nemotron are transducers: one encoder pass, then a tiny joint network per
 emitted token. There is no large autoregressive decoder, which is where Whisper spends most
-of its time (see `docs/benchmarks/2026-10-01-whisper-export-routes.md`). Everything except
+of its time ([REC-0001](REC-0001-mlx-route.md)). Everything except
 Whisper and Apple Speech runs as quantized Core ML on the Neural Engine.
 
-## 3. What we have
+### Model families
 
-- `transcribe-core`: `Transcriber` trait for offline, whole-buffer transcription only.
-- `transcribe-mlx`: safe MLX bindings, `.mlxfn` import, MLX thread runtime.
-- `transcribe-model-darwin`: Whisper on MLX (fp32 exports; greedy decoding; no timestamps;
-  30 s windows). Tested with `tiny.en` and `tiny`.
-- Model packages (format 2, [`docs/model-format.md`](docs/model-format.md)):
-  - a manifest with sizes and SHA-256, and separate config, vocabulary, weights
-    (safetensors, sharded) and per-MLX-version, per-device graphs;
-  - graphs take the weights as keyword arguments, so they hold no tensors;
-  - Rust side: `package::Package` (open, verify, load); Python side:
-    `transcribe_model_mlx.package` (`packages/model-mlx`).
+Decoding strategy decides most of the work; models in the same family share a decode loop.
 
-## 4. What supporting this set requires
-
-### 4.1 Model families
-
-Decoding strategy decides most of the work. Models in the same family share a decode loop.
-
-| Family | Models | Status | New work |
-|---|---|---|---|
-| Encoder-decoder (autoregressive) | Whisper, Cohere Transcribe, Qwen3-ASR | Whisper done | Generalise the Whisper loop: prompt builder, stop rules, cache layout per model |
-| Transducer (TDT / RNN-T) | Parakeet TDT v2/v3, Parakeet Flash, Nemotron | Missing | Encoder + prediction-net + joint graphs; TDT/RNN-T greedy loop; streaming encoder cache |
-| CTC | Parakeet CTC (vocabulary boosting) | Missing | One graph, argmax and collapse; keyword rescoring later |
-| OS speech | Apple Speech | Missing | `SFSpeechRecognizer` through objc2, or a Swift shim for `SpeechAnalyzer` |
-
-### 4.2 Per family
-
-1. **Exporter** (`packages/model-mlx`: `models/<arch>.py` + `export/<arch>.py`) that builds
-   the model in MLX Python and writes a model package, verified token for token (or by word
-   error rate) against the reference implementation:
-   - Parakeet: start from `senstella/parakeet-mlx`; reference NVIDIA NeMo.
-   - Nemotron: NeMo; no MLX port is known, so port it or use Core ML (4.4).
-   - Cohere, Qwen3-ASR: Hugging Face transformers; port to MLX or use Core ML.
-2. **Front end in the graph**, as Whisper does now: mel bins (80/128), NeMo normalisation,
-   windowing.
-3. **Tokenizer, decode side:** tiktoken (done), SentencePiece (Parakeet, Nemotron),
-   byte-level BPE (Qwen). Decoding is a table lookup plus byte merging.
-4. **Variable-length input:** shape buckets (e.g. 10/30/60 s) or shapeless export; Whisper
-   stays fixed at 30 s.
-5. **Reference fixtures and tests**, like `reference.json`.
-
-### 4.3 Shared infrastructure
-
-- **Model format:** done (format 2, `docs/model-format.md`). The manifest has `architecture`,
-  `vocabulary.kind`, graph sets, and `weights.quantization`. Still to add, as optional
-  manifest fields, are capabilities for a model picker (streaming, timestamps, translate,
-  languages).
-- **Loader:** `load(dir) -> Box<dyn DynTranscriber>` that dispatches on `architecture`.
-  `Transcriber` has an associated `Error`, so `transcribe-core` needs an object-safe wrapper
-  with a common error type.
-- **Streaming API** in `transcribe-core`: a session that accepts audio chunks and returns
-  partial and final text, with end-of-utterance events. Needed for dictation, Parakeet
-  Flash and Nemotron streaming. This is the largest gap in the current trait.
-- **Quantization:**
-  - MLX supports 4/8-bit weights at export time. The manifest already describes them
-    (`weights.quantization`); the exporter does not write them yet.
-  - Weights are stored once per package. fp32 weights are 145 MB for tiny, and would be
-    about 6 GB for large-v3 (3 shards) and 3.2 GB for large-v3-turbo. Graphs are a few
-    hundred KiB per device.
-- **Model management:** a catalog of manifest URLs, downloads with progress, unloading.
-  Sizes, SHA-256 and MLX-version selection are in the package format.
-- **Evaluation:** word error rate and real-time factor on LibriSpeech test-clean plus local
-  recordings, run for every model and quantization.
-- **Licenses per model:** Whisper MIT; Parakeet CC-BY-4.0 (requires attribution). Nemotron,
-  Cohere Transcribe and Qwen3-ASR are unverified.
-
-### 4.4 MLX or Core ML
-
-FluidVoice runs everything except Whisper on Core ML and the Neural Engine. In our Whisper
-study:
-
-| Route | Encoder | Decoder step |
+| Family | Models | New work |
 |---|---|---|
-| Core ML | 6.8 ms (best) | 2.54 ms |
-| MLX | 8.0 ms | 1.38 ms (best) |
-
-Transducers spend almost all their time in the encoder, so Core ML could be the better route
-for Parakeet and Nemotron, and the Neural Engine also uses less power. Plan: implement
-Parakeet on MLX first (an MLX port exists, and it reuses our tooling). Then benchmark one
-Core ML export against it before committing to a `transcribe-coreml` crate. Core ML
-bindings are cheap to add: `objc2-core-ml` worked in the export-route study.
-
-### 4.5 All Whisper sizes
-
-Detailed plan, including quantization and timestamps: [`PLAN-whisper-parity.md`](PLAN-whisper-parity.md).
-
-- **What already works:** the exporter reads every size-dependent value from the
-  checkpoint (`dims`, `n_mels` 80/128, `num_languages`, special tokens). The Rust side reads
-  them from `config.json`. Large-v3's extra language (`yue`) and token shift come from the
-  tokenizer, and turbo's 4 decoder layers from `dims`. The shared code should therefore
-  handle `base`…`large-v3-turbo`, but this is **unverified**. Exporting `base.en` and
-  `large-v3-turbo` was attempted and blocked: `openaipublic.azureedge.net` did not resolve.
-- **Remaining work:**
-  1. Export and test every size: `tiny`/`base`/`small`/`medium` (+ `.en`), `large-v1/v2/v3`,
-     `large-v3-turbo`. Fall back to `openaipublic.blob.core.windows.net` or Hugging Face
-     checkpoints if the CDN stays unavailable.
-  2. fp16 and 8-bit weights. Verify the transcript (an exact token match may not hold) and
-     measure word error rate.
-  3. Check memory and export time for large-v3 (1.55B parameters) on 36 GB; export one
-     device at a time.
-  4. Better long-audio handling:
-     - timestamp tokens, so windows are cut at segment ends instead of fixed 30 s
-       boundaries;
-     - prompt conditioning on the previous window;
-     - a no-speech probability check;
-     - optional temperature fallback and beam search.
-
-## 5. Phases
-
-1. **Foundation:** model format 2 (done), loader with `DynTranscriber`, word-error-rate
-   harness.
-2. **Whisper complete:** every size; fp16/int8; timestamps and conditioned long-form decoding.
-3. **Parakeet TDT v2/v3 on MLX:** transducer loop, SentencePiece, shape buckets. Compare
-   with `parakeet-mlx` and NeMo.
-4. **Streaming API**, then Parakeet Flash (end of utterance) and Nemotron streaming.
-5. **Core ML route evaluation:** Parakeet encoder on the Neural Engine vs MLX; decide on a
-   `transcribe-coreml` crate.
-6. **Cohere Transcribe and Nemotron offline** (MLX port or Core ML, depending on phase 5).
-7. **Apple Speech** as the no-download fallback (`SFSpeechRecognizer`, then `SpeechAnalyzer`).
-8. **Optional:** CTC vocabulary boosting, Qwen3-ASR, Intel support (CPU-only route;
-   MLX does not support Intel).
+| Encoder-decoder (autoregressive) | Whisper, Cohere Transcribe, Qwen3-ASR | Generalize the Whisper loop: prompt builder, stop rules, cache layout per model |
+| Transducer (TDT / RNN-T) | Parakeet TDT v2/v3, Parakeet Flash, Nemotron | Encoder, prediction-net and joint graphs; TDT/RNN-T greedy loop; streaming encoder cache |
+| CTC | Parakeet CTC (vocabulary boosting) | One graph, argmax and collapse; keyword rescoring |
+| OS speech | Apple Speech | `SFSpeechRecognizer` through objc2, or a Swift shim for `SpeechAnalyzer` |
