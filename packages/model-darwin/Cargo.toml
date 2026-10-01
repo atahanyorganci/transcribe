@@ -1,0 +1,20 @@
+[package]
+name = "transcribe-model-darwin"
+description = "Speech-to-text models for Apple silicon, running MLX exports through transcribe-mlx."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+transcribe-core = { workspace = true }
+transcribe-mlx = { workspace = true }
+
+[dev-dependencies]
+hound = { workspace = true }

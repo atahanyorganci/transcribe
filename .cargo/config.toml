@@ -1,4 +1,0 @@
-[env]
-# C++ ExecuTorch 1.4.1 static libraries for `model`'s `engine-executorch` feature
-# (built by packages/model/scripts/build-executorch.sh).
-EXECUTORCH_RS_EXECUTORCH_LIB_DIR = { value = "target/executorch/build", relative = true }
