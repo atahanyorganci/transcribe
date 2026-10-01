@@ -21,4 +21,4 @@ pub mod whisper;
 
 pub use package::{Package, PackageError};
 pub use transcribe_mlx::Device;
-pub use whisper::{Whisper, WhisperError, WhisperOptions};
+pub use whisper::{Stats, Whisper, WhisperError, WhisperOptions};

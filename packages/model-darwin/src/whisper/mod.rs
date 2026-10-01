@@ -19,13 +19,16 @@
 mod config;
 mod vocab;
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use transcribe_core::{
     Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
 };
 use transcribe_mlx::{
-    Array, Device, Dtype, Function, Stream, async_eval, ops,
+    Array, Device, Dtype, Function, Stream, async_eval, eval, ops,
     runtime::{self, Confined},
 };
 
@@ -85,6 +88,28 @@ pub struct Whisper {
     info: ModelInfo,
     vocab: Vocab,
     model: Confined<Model>,
+    stats: Stats,
+}
+
+/// Where the time of the last [`Transcriber::transcribe`] call went.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// 30 s windows encoded.
+    pub windows: usize,
+    /// Encoder time (log-mel front end included), all windows.
+    pub encode: Duration,
+    /// Language detection and token decoding time, all windows.
+    pub decode: Duration,
+    /// Generated tokens (without prompts and end-of-text).
+    pub tokens: usize,
+}
+
+/// One decoded window and its timings.
+struct WindowOutput {
+    language: String,
+    tokens: Vec<u32>,
+    encode: Duration,
+    decode: Duration,
 }
 
 impl std::fmt::Debug for Whisper {
@@ -130,6 +155,7 @@ impl Whisper {
             info,
             vocab,
             model,
+            stats: Stats::default(),
         })
     }
 
@@ -139,6 +165,11 @@ impl Whisper {
 
     pub fn vocab(&self) -> &Vocab {
         &self.vocab
+    }
+
+    /// Timings of the last transcription.
+    pub fn stats(&self) -> Stats {
+        self.stats
     }
 }
 
@@ -171,13 +202,23 @@ impl Transcriber for Whisper {
         let chunk = self.config.chunk_samples;
         let task = options.task;
 
+        self.stats = Stats::default();
         let mut segments = Vec::new();
         for (index, window) in audio.samples().chunks(chunk).enumerate() {
             let samples = window.to_vec();
             let requested = language.clone();
-            let (code, tokens) = self
+            let WindowOutput {
+                language: code,
+                tokens,
+                encode,
+                decode,
+            } = self
                 .model
                 .with(move |model| model.window(&samples, requested, task, max_tokens))?;
+            self.stats.windows += 1;
+            self.stats.encode += encode;
+            self.stats.decode += decode;
+            self.stats.tokens += tokens.len();
             language = Some(code);
             let start = (index * chunk) as f64 / rate;
             segments.push(Segment {
@@ -250,14 +291,23 @@ impl Model {
         language: Option<String>,
         task: Task,
         max_tokens: usize,
-    ) -> Result<(String, Vec<u32>), WhisperError> {
+    ) -> Result<WindowOutput, WhisperError> {
+        let start = Instant::now();
         let cross = self.encode(samples)?;
+        eval(&[&cross.0, &cross.1])?;
+        let encode = start.elapsed();
+        let start = Instant::now();
         let language = match language {
             Some(code) => code,
             None => self.detect_language(&cross)?,
         };
         let tokens = self.decode(&cross, &self.prompt(&language, task), max_tokens)?;
-        Ok((language, tokens))
+        Ok(WindowOutput {
+            language,
+            tokens,
+            encode,
+            decode: start.elapsed(),
+        })
     }
 
     fn token(&self, id: u32) -> Result<Array, WhisperError> {

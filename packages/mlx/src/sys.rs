@@ -80,6 +80,13 @@ unsafe extern "C" {
     pub fn mlx_version(res: *mut mlx_string) -> c_int;
     pub fn mlx_metal_is_available(res: *mut bool) -> c_int;
 
+    // memory.h
+    pub fn mlx_get_active_memory(res: *mut usize) -> c_int;
+    pub fn mlx_get_peak_memory(res: *mut usize) -> c_int;
+    pub fn mlx_get_cache_memory(res: *mut usize) -> c_int;
+    pub fn mlx_reset_peak_memory() -> c_int;
+    pub fn mlx_clear_cache() -> c_int;
+
     // array.h
     pub fn mlx_array_new() -> mlx_array;
     pub fn mlx_array_new_data(

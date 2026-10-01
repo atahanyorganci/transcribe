@@ -323,6 +323,22 @@ fn keyword_arguments_and_bound_weights() {
 }
 
 #[test]
+fn memory_statistics() {
+    on_mlx(|| {
+        transcribe_mlx::memory::reset_peak()?;
+        let before = transcribe_mlx::memory::active()?;
+        // Real data: `zeros` would be a broadcast scalar.
+        let a = Array::from_slice(&vec![1.0f32; 1 << 20], &[1024, 1024])?;
+        a.eval()?;
+        assert!(transcribe_mlx::memory::peak()? >= before + 4 * (1 << 20));
+        drop(a);
+        transcribe_mlx::memory::cache()?;
+        transcribe_mlx::memory::clear_cache()?;
+        Ok(())
+    });
+}
+
+#[test]
 fn runtime_owns_export_streams() {
     runtime::check_export_streams().unwrap();
     let (gpu, cpu) = runtime::run(|| {

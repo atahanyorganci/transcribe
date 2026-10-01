@@ -1,0 +1,207 @@
+//! Benchmarks Whisper packages and prints a Markdown table.
+//!
+//! ```sh
+//! cargo run --release -p transcribe-model-darwin --example bench -- \
+//!     [--device gpu|cpu|both] [--runs N] [--audio a.wav,b.wav] models/whisper-tiny ...
+//! ```
+//!
+//! Per package and device:
+//! - size: the files the device needs;
+//! - load time (first load in the process; the OS file cache may already hold the files);
+//! - MLX memory after loading and the peak while transcribing;
+//! - encoder ms per 30 s window, decoder ms per generated token;
+//! - real-time factor (processing time ÷ audio duration, lower is faster) per clip.
+//!
+//! Each clip is transcribed once to warm up, then `--runs` times (default 2); the fastest
+//! run counts. Defaults to `testdata/jfk.wav` and `testdata/librispeech-long.wav`
+//! (written by `transcribe-eval --set librispeech-long`).
+
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use transcribe_core::{Audio, TranscribeOptions, Transcriber};
+use transcribe_mlx::{memory, runtime};
+use transcribe_model_darwin::{Device, Package, Stats, Whisper, WhisperOptions};
+
+fn read_wav(path: &Path) -> Result<Vec<f32>, Box<dyn Error>> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    if spec.sample_rate != 16_000 || spec.channels != 1 || spec.bits_per_sample != 16 {
+        return Err(format!("{}: expected 16 kHz mono 16-bit PCM", path.display()).into());
+    }
+    Ok(reader
+        .samples::<i16>()
+        .map(|s| s.map(|s| f32::from(s) / 32768.0))
+        .collect::<Result<_, _>>()?)
+}
+
+fn mib(bytes: usize) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1e3
+}
+
+struct Clip {
+    name: String,
+    samples: Vec<f32>,
+}
+
+fn bench(
+    dir: &Path,
+    device: Device,
+    clips: &[Clip],
+    runs: usize,
+) -> Result<String, Box<dyn Error>> {
+    let package = Package::open(dir)?;
+    let size: u64 = package.files(device)?.iter().map(|f| f.bytes).sum();
+    runtime::run(|| {
+        memory::clear_cache()?;
+        memory::reset_peak()
+    })?;
+    let start = Instant::now();
+    let mut whisper = Whisper::load(
+        dir,
+        WhisperOptions {
+            device,
+            ..WhisperOptions::default()
+        },
+    )?;
+    let load = start.elapsed();
+    let loaded = runtime::run(memory::active)?;
+    let options = TranscribeOptions {
+        language: Some("en".to_owned()),
+        ..TranscribeOptions::default()
+    };
+
+    let mut rtfs = Vec::new();
+    let mut totals = Stats::default();
+    for clip in clips {
+        let audio = Audio::new(&clip.samples, 16_000);
+        whisper.transcribe(audio, &options)?;
+        let mut best: Option<(Duration, Stats)> = None;
+        for _ in 0..runs {
+            let start = Instant::now();
+            whisper.transcribe(audio, &options)?;
+            let elapsed = start.elapsed();
+            if best.is_none_or(|(b, _)| elapsed < b) {
+                best = Some((elapsed, whisper.stats()));
+            }
+        }
+        let (elapsed, stats) = best.expect("at least one run");
+        rtfs.push(format!(
+            "{:.4}",
+            elapsed.as_secs_f64() / audio.duration().as_secs_f64()
+        ));
+        totals.windows += stats.windows;
+        totals.encode += stats.encode;
+        totals.decode += stats.decode;
+        totals.tokens += stats.tokens;
+        eprintln!(
+            "  {} {device:?} {}: {:.0} ms ({} windows, {} tokens)",
+            package.manifest().name,
+            clip.name,
+            ms(elapsed),
+            stats.windows,
+            stats.tokens
+        );
+    }
+    let peak = runtime::run(memory::peak)?;
+    drop(whisper);
+    Ok(format!(
+        "| {} | {} | {:.0} | {:.2} | {:.0} | {:.0} | {:.1} | {:.2} | {} |",
+        package.manifest().name,
+        format!("{device:?}").to_lowercase(),
+        size as f64 / f64::from(1 << 20),
+        load.as_secs_f64(),
+        mib(loaded),
+        mib(peak),
+        ms(totals.encode) / totals.windows.max(1) as f64,
+        ms(totals.decode) / totals.tokens.max(1) as f64,
+        rtfs.join(" | "),
+    ))
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let usage =
+        "usage: bench [--device gpu|cpu|both] [--runs N] [--audio a.wav,b.wav] <package>...";
+    let mut devices = vec![Device::Gpu];
+    let mut runs = 2;
+    let mut audio = vec![
+        PathBuf::from("testdata/jfk.wav"),
+        PathBuf::from("testdata/librispeech-long.wav"),
+    ];
+    let mut packages = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--device" => {
+                devices = match args.next().as_deref() {
+                    Some("gpu") => vec![Device::Gpu],
+                    Some("cpu") => vec![Device::Cpu],
+                    Some("both") => vec![Device::Gpu, Device::Cpu],
+                    _ => return Err(usage.into()),
+                }
+            }
+            "--runs" => runs = args.next().ok_or(usage)?.parse()?,
+            "--audio" => {
+                audio = args
+                    .next()
+                    .ok_or(usage)?
+                    .split(',')
+                    .map(PathBuf::from)
+                    .collect()
+            }
+            _ if arg.starts_with("--") => return Err(usage.into()),
+            _ => packages.push(PathBuf::from(arg)),
+        }
+    }
+    if packages.is_empty() || runs == 0 {
+        return Err(usage.into());
+    }
+    let clips = audio
+        .iter()
+        .map(|path| {
+            Ok(Clip {
+                name: path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                samples: read_wav(path)?,
+            })
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+
+    let clip_columns: Vec<String> = clips
+        .iter()
+        .map(|c| {
+            format!(
+                "RTF {} ({:.0} s)",
+                c.name,
+                c.samples.len() as f64 / 16_000.0
+            )
+        })
+        .collect();
+    let mut rows = vec![
+        format!(
+            "| package | device | size MiB | load s | loaded MiB | peak MiB | encoder ms/window | decoder ms/token | {} |",
+            clip_columns.join(" | ")
+        ),
+        format!(
+            "|---|---|---|---|---|---|---|---|{}",
+            "---|".repeat(clips.len())
+        ),
+    ];
+    for dir in &packages {
+        for &device in &devices {
+            rows.push(bench(dir, device, &clips, runs)?);
+        }
+    }
+    println!("{}", rows.join("\n"));
+    Ok(())
+}

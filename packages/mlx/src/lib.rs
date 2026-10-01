@@ -13,7 +13,8 @@
 //!   with positional and keyword arguments (e.g. weights, [`ImportedFunction::bind`]), and
 //!   [`Function`]: closures that can be compiled or exported;
 //! - [`load_safetensors`] / [`save_safetensors`]: named arrays (weights) on disk;
-//! - [`runtime`]: the dedicated MLX thread ([`runtime::run`], [`runtime::Confined`]).
+//! - [`runtime`]: the dedicated MLX thread ([`runtime::run`], [`runtime::Confined`]);
+//! - [`memory`]: allocator statistics (active, peak, cache).
 //!
 //! Every fallible call returns [`Result`]; MLX's default behavior of printing the error and
 //! calling `exit(-1)` is replaced by a handler that records it.
@@ -32,6 +33,7 @@ mod error;
 mod function;
 mod io;
 mod map;
+pub mod memory;
 pub mod ops;
 pub mod runtime;
 mod sys;
