@@ -80,7 +80,7 @@ not part of the package.
 | `license` | SPDX license expression of the weights. |
 | `source` | Where the weights come from (a checkpoint URL or name). |
 | `config` | The configuration file. |
-| `vocabulary` | The vocabulary file and its `kind` (e.g. `tiktoken`; `sentencepiece` for Parakeet and Nemotron, later). |
+| `vocabulary` | The vocabulary file and its `kind` (`tiktoken` for Whisper, `sentencepiece` for Parakeet). |
 | `weights.dtype` | Floating-point dtype of the tensors: `float32`, `float16` or `bfloat16`. |
 | `weights.quantization` | `null`, or `{ "bits": 4 \| 8, "group_size": 32 \| 64 \| 128, "mode": "affine" }` for `mx.quantize`d weights (scales and biases are stored as extra tensors). |
 | `weights.files` | One or more safetensors files. Tensor names must be unique across files. |
@@ -165,3 +165,5 @@ be re-exported and re-downloaded. The weights, vocabulary and config stay as the
 Each architecture defines its config, vocabulary kind, weight names and graph signatures:
 
 - [`whisper`](whisper-package.md): OpenAI Whisper (encoder, decoder and sampler graphs).
+- [`parakeet-tdt`](parakeet-package.md): NVIDIA Parakeet TDT (bucketed encoder, on-device
+  greedy decoder; GPU graphs only).

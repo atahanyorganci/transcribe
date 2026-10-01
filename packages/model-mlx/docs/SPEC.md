@@ -20,10 +20,14 @@ It is a member of the repository's uv workspace and pins the MLX that the Rust s
 - **`transcribe_model_mlx.models.<arch>`:** MLX implementations with mlx and numpy only;
   no PyTorch. `models.whisper`: `Model`, `Dims`, `Quantization`, the `encoder`, `decoder`
   and `sample` functions, `fuse_weights`, `AUDIO_BUCKETS`, `PROMPT_TOKENS`.
+  `models.parakeet`: `Model`, `Dims`, the `log_mel`, `subsample`, `conformer`, `encoder`,
+  `predict` and `decode_steps` functions, `AUDIO_BUCKETS`, `DECODE_STEPS`.
 - **`transcribe_model_mlx.decode.<arch>`:** Python twins of the Rust decoders, used for
   verification and evaluation. `decode.whisper.Whisper(dir, device, compile=None,
   short_windows=True)` follows
-  [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md) step for step.
+  [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md) and
+  `decode.parakeet.Parakeet(dir, compile=True)` (GPU)
+  [parakeet-decoding.md](../../model-darwin/docs/spec/parakeet-decoding.md), step for step.
 - **`transcribe_model_mlx.eval`:** datasets, WER and runners
   ([evaluation.md](spec/evaluation.md)).
 - **`transcribe_model_mlx.paths`:** `repo_root()` (the directory whose `pyproject.toml`
@@ -46,18 +50,24 @@ repository. Every run is sized to finish within 10 minutes on the development ma
   export against PyTorch and writes `reference.json`
   ([whisper-export.md](spec/whisper-export.md)). Devices default to GPU and CPU, and to GPU
   only for quantized exports ([REC-0006](../../../docs/decisions/REC-0006-quantization.md)).
+- `transcribe-export parakeet <checkpoint>... [--out DIR] [--dtype …] [--bits 4|8]
+  [--group-size …]`: converts NVIDIA Parakeet TDT checkpoints (`tdt-0.6b-v2`,
+  `tdt-0.6b-v3`), writes `models/parakeet-<checkpoint><suffix>` with GPU graphs, verifies it
+  against NeMo and writes `reference.json` ([parakeet-export.md](spec/parakeet-export.md),
+  [REC-0014](../../../docs/decisions/REC-0014-parakeet-precisions.md)).
 - `transcribe-export references <package>...`: rewrites `reference.json` from a package's
-  graphs, without the checkpoint.
-- Dependencies: the `whisper` extra (openai-whisper, which brings PyTorch) for checkpoints,
-  tokenizer assets and the reference.
+  graphs, without the checkpoint (either architecture).
+- Dependencies: the `whisper` extra (openai-whisper, which brings PyTorch) and the
+  `parakeet` extra (NVIDIA NeMo, [MODEL-MLX-0002](decisions/MODEL-MLX-0002-nemo-reference.md))
+  for checkpoints, tokenizer assets and the references.
 
 ### `transcribe-eval`
 
 `transcribe-eval <package>... [--set librispeech-20|librispeech-long] [--device gpu|cpu]
 [--language CODE|auto] [--timestamps] [--short-windows] [--reference] [--reference-device D]
 [--baseline NAME] [--limit N] [--reports DIR]`: WER, error counts, real-time factor and
-tokens per second for each package, and differences against a baseline run with a 95 %
-interval ([evaluation.md](spec/evaluation.md),
+tokens per second for each package of either architecture, and differences against a
+baseline run with a 95 % interval; `--reference` runs openai-whisper or NeMo ([evaluation.md](spec/evaluation.md),
 [MODEL-MLX-0001](decisions/MODEL-MLX-0001-eval-method.md)). Dependencies: the `eval` extra
 (jiwer, soundfile, openai-whisper); datasets download to `testdata/` on first use.
 
@@ -71,6 +81,7 @@ bandwidth and compute ceilings. No package needed.
 ### Tests
 
 `uv run pytest` (from the repository root): the package writer and reader on synthetic
-packages, the sampler against openai-whisper's logit filters, the splitting rules, WER and
+packages, the Whisper sampler against openai-whisper's logit filters, the Parakeet decoder
+steps against NeMo's label looping, the splitting, chunking and timestamp rules, WER and
 normalization, and an evaluation smoke test when `whisper-tiny.en` and LibriSpeech are
 present.

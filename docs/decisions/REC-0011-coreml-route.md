@@ -64,3 +64,10 @@ shapes, float16:
 The M4's Neural Engine is rated at about 38 TOPS by Apple; that is a specification, not a
 measurement here. FluidVoice loads its Parakeet, Nemotron and Cohere models with
 `.cpuAndNeuralEngine` (evidence of [REC-0010](REC-0010-model-set.md)).
+
+Parakeet TDT 0.6B encoder on MLX (appended 2026-10-01, [REC-0013](REC-0013-parakeet-graphs.md)),
+Apple M4 (10-core GPU), 16 GB: 6.3–7.5 ms per second of audio for the 8-bit v3 package
+(188 ms for a 30 s bucket, 847 ms for 120 s), 7.3–8.8 ms per second in float32; 8-bit is not
+faster than float16 (the encoder is compute-bound). The encoder is about 80 % of a
+transcription (62 s clip, v3 q8: 0.74 s in total).
+

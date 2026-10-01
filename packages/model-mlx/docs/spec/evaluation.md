@@ -18,12 +18,16 @@ including the openai-whisper reference on the CPU for the largest model, finishe
 
 ## Runs
 
-- **Packages** are decoded with the Python twin of the Rust decoder
-  (`decode.whisper.Whisper`), compiled on the GPU, after one warm-up window. Without
-  `--timestamps` in fixed 30 s windows, with it by long-form decoding.
-  `--short-windows` adds a second run of each package with short encoder windows.
-- **`--reference`** runs openai-whisper for each package's checkpoint (from the manifest's
-  `source`) in float32 and greedy:
+- **Packages** are decoded with the Python twin of the Rust decoder for their architecture
+  (`decode.whisper.Whisper`, `decode.parakeet.Parakeet`), compiled on the GPU, after one
+  warm-up. Whisper: without `--timestamps` in fixed 30 s windows, with it by long-form
+  decoding; `--short-windows` adds a second run of each Whisper package with short encoder
+  windows. Parakeet: always whole utterances (chunks above 120 s); `--timestamps` gives
+  sentence segments.
+- **`--reference`** runs NVIDIA NeMo for Parakeet checkpoints (`nemo/<checkpoint>`: float32,
+  CPU, `transcribe` with its default greedy decoding, sentence timestamps with
+  `--timestamps`), and openai-whisper for Whisper checkpoints (from the manifest's `source`)
+  in float32 and greedy:
   - without timestamps, `whisper.decode` in the same fixed 30 s windows;
   - with `--timestamps`, `whisper.transcribe` with temperature 0, no conditioning on
     previous text and the default no-speech skip; segments with empty text or zero

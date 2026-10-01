@@ -188,3 +188,12 @@ Decoding strategy decides most of the work; models in the same family share a de
 | Transducer (TDT / RNN-T) | Parakeet TDT v2/v3, Parakeet Flash, Nemotron | Encoder, prediction-net and joint graphs; TDT/RNN-T greedy loop; streaming encoder cache |
 | CTC | Parakeet CTC (vocabulary boosting) | One graph, argmax and collapse; keyword rescoring |
 | OS speech | Apple Speech | `SFSpeechRecognizer` through objc2, or a Swift shim for `SpeechAnalyzer` |
+
+### Implemented
+
+- 2026-10-01: Parakeet TDT 0.6B v2 and v3 on MLX, GPU only
+  ([REC-0013](REC-0013-parakeet-graphs.md), [REC-0014](REC-0014-parakeet-precisions.md)).
+  On an Apple M4 the 8-bit v3 package (656 MiB) transcribes 11 s in 0.12 s and 62 s in
+  0.74 s, against 0.57 s and 2.41 s for Whisper large-v3-turbo-q8; FluidVoice's Core ML v3
+  is 461 MiB.
+

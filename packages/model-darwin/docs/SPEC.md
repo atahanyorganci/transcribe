@@ -3,7 +3,8 @@
 `Transcriber` implementations that run model packages exported from Python
 (`transcribe-model-mlx`) as MLX graphs through `transcribe-mlx`. Today: OpenAI Whisper, every
 size from `tiny` to `large-v3`, in float32, float16, bfloat16 and 8/4-bit quantized weights,
-with timestamps. The crate is empty on targets other than macOS.
+with timestamps; and NVIDIA Parakeet TDT 0.6B v2 and v3 on the GPU. The crate is empty on
+targets other than macOS.
 
 ## Layers
 
@@ -37,6 +38,35 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
 - `Whisper` is a `Send + Sync` handle to state on the MLX thread; `transcribe` takes
   `&mut self`.
 
+### `Parakeet`
+
+Implements `transcribe_core::Transcriber` for packages of architecture `parakeet-tdt`
+([parakeet-package.md](../../../docs/spec/parakeet-package.md)), on the GPU only
+([REC-0014](../../../docs/decisions/REC-0014-parakeet-precisions.md)).
+
+- **Construction:** `Parakeet::load(dir, ParakeetOptions)` or `Parakeet::from_package`.
+  Loading checks the architecture and graph version (1), reads the weights, compiles the
+  graphs and warms up the audio lengths up to 30 s.
+- **`ParakeetOptions`:** `compile` (default `true`), `warmup` (`true`), `track_memory`
+  (`false`), `cache_limit` (`Some(128 MiB)`), `chunk_samples` (`None`: chunks of the largest
+  traced length, 120 s, for longer audio).
+- **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` must be one of
+  the model's languages and only sets `Transcript::language` (the model detects it);
+  `Translate` is an error. Decoding equals NeMo's greedy TDT decoding on audio up to 120 s:
+  [parakeet-decoding.md](spec/parakeet-decoding.md).
+- **Errors (`ParakeetError`):** `Mlx`, `Audio`, `Package`, `Vocab`, `Unsupported`,
+  `UnsupportedLanguage(code)`, `TranslateUnsupported`.
+- **Also:** `stats()`, `release_memory()`, `tokens(samples)` (tokens with frames and
+  durations), `words`, `token_times`, `config()`, `vocab()`.
+
+### `AnyModel`
+
+`AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
+manifest's architecture (`Whisper` or `Parakeet`) and implements `Transcriber` with
+`AnyError`, plus `stats()` and `release_memory()`. `LoadOptions` (`device`, `compile`,
+`warmup`, `track_memory`, `cache_limit`) maps to each model's options; Parakeet on the CPU is
+an error.
+
 ### `Package`
 
 Reads the [model package format](../../../docs/spec/model-package.md).
@@ -54,8 +84,9 @@ Reads the [model package format](../../../docs/spec/model-package.md).
 
 ### Examples
 
-- `examples/transcribe.rs`: transcribes a 16 kHz WAV file and prints timestamped segments
-  (`--language`, `--translate`, `--no-timestamps`, `--cpu`, `--no-compile`).
+- `examples/transcribe.rs`: transcribes a 16 kHz WAV file with any package (`AnyModel`) and
+  prints timestamped segments (`--language`, `--translate`, `--no-timestamps`, `--cpu`,
+  `--no-compile`).
 - `examples/bench.rs`: per package and device, size, load time, memory by phase, encoder ms
   per window, decoder ms per token and real-time factor per clip, as a Markdown table. It
   prints the machine class first ([REC-L-0003](../../../docs/lessons/REC-L-0003-measurement-noise.md)).
@@ -86,6 +117,6 @@ keep the weights ([model-package.md](../../../docs/spec/model-package.md#distrib
 
 ### Tests
 
-`cargo test` runs the Whisper tests on the exported packages in `models/` selected by
-`TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default `whisper-tiny*`; `*` for
-all) and skips them when none are exported ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)).
+`cargo test` runs the Whisper and Parakeet tests on the exported packages in `models/`
+selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
+`whisper-tiny*,parakeet-tdt-0.6b-v2-q8`; `*` for all) and skips them when none are exported ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)).
