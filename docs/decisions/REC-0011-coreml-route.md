@@ -5,6 +5,7 @@ provenance:
   - PLAN-fluid-voice-models.md §4.4 (deleted in this branch; at commit 4c2e49b)
   - PLAN-whisper-large-gpu.md §7 (deleted in this branch; at commit 4c2e49b)
   - REC-0001 evidence (export-route benchmark)
+  - spikes/coreml-parakeet (issue #8): Parakeet TDT v3, Core ML Neural Engine vs MLX GPU
 supersedes: []
 superseded-by: []
 ---
@@ -30,9 +31,15 @@ should a `transcribe-coreml` crate exist?
 
 ## Decision
 
-Open. Next step: export one encoder (Whisper large-v3-turbo, or Parakeet's) to Core ML,
-check it against the MLX encoder, and benchmark both on the M4 for latency, power and memory,
-within the 10-minute run budget ([REC-0005](REC-0005-test-budget.md)): [#8](https://github.com/atahanyorganci/transcribe/issues/8).
+Open, for review. The spike (#8,
+[spikes/coreml-parakeet](../../spikes/coreml-parakeet/README.md)) measured FluidVoice's
+Parakeet TDT v3 on the Neural Engine against our MLX packages (evidence below): the Neural
+Engine encoder is 3.4× faster, transcription 2.4× faster, and energy per transcription 6–8×
+lower, at equal word error rate within the noise of 20 utterances. For encoder-heavy models
+this favors option C (Core ML for whole transducer models) or B (Core ML encoders with the
+decode loop on MLX; MLX's decoding step was 1.6× faster, but decoding is a small share of the
+time). Whisper's decoder-heavy loop was not re-measured; on the GPU, MLX was ahead there
+(REC-0001).
 
 ## Consequences
 
@@ -70,4 +77,24 @@ Apple M4 (10-core GPU), 16 GB: 6.3–7.5 ms per second of audio for the 8-bit v3
 (188 ms for a 30 s bucket, 847 ms for 120 s), 7.3–8.8 ms per second in float32; 8-bit is not
 faster than float16 (the encoder is compute-bound). The encoder is about 80 % of a
 transcription (62 s clip, v3 q8: 0.74 s in total).
+
+Spike, 2026-10-01 ([spikes/coreml-parakeet](../../spikes/coreml-parakeet/README.md)):
+FluidAudio's Core ML conversion of Parakeet TDT v3 (float16, 6-bit palettized encoder, 437 MB;
+FluidAudio `09c23cc`, its default compute units) against `parakeet-tdt-0.6b-v3-*` on MLX,
+Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1, AC power:
+
+| | Core ML, Neural Engine | MLX q8 (GPU) | MLX f16 (GPU) |
+|---|---|---|---|
+| WER, LibriSpeech-20 (NeMo float32: 1.80 %) | 1.20 % (5/20 identical to NeMo) | 1.80 % | 1.80 % |
+| JFK (11 s), fastest of 5 | 47 ms | 114 ms | 113 ms |
+| 62 s clip, fastest of 5 | 307 ms | 742 ms | 705 ms |
+| Features + encoder, 15 s | 27.2 ms | 94.7 ms | 93.2 ms |
+| One decoding step | 0.54 ms (Python) | 0.33 ms | 0.33 ms |
+| Load, cached / first in a process | 0.07–0.09 s / 12.3–12.6 s | 1.13 s | 1.38 s |
+| Energy per transcription, JFK / 62 s | 0.32 J / 2.21 J | 2.03 J / 18.03 J | — |
+| Mean power, 62 s loop (idle 0.90 W) | 7.15 W (ANE 2.41, CPU 4.68) | 24.24 W (GPU 20.00) | — |
+
+The same Core ML encoder on the GPU took 83.6 ms and on the CPU 99.0 ms for 15 s (11 % and
+−6 % against MLX f16). The first Neural Engine load per executable compiles for 12–13 s
+([REC-L-0004](../lessons/REC-L-0004-ane-compile-cache.md)).
 
