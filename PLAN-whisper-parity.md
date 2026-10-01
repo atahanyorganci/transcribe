@@ -66,10 +66,10 @@ on the first 20 utterances only):
 - **D5:** item 1 (no-speech skip) is done. Items 2–4 are open.
 
 **Open:**
-- **Speed:** one medium decoder step takes ~45–90 ms. It reads ~2 GB (weights and
-  cross-attention K/V), which is ~5 ms at 400 GB/s. Suspect: the whole 448-slot
-  self-attention cache is copied every step (`where` + `stack`). Profile on an idle GPU
-  with `examples/bench.rs`, then write the speed table (A4/C5).
+- **Speed and memory:** see [`PLAN-whisper-large-gpu.md`](PLAN-whisper-large-gpu.md). The
+  earlier "5× below the hardware" estimate assumed an M3 Max. The dev machine is an M4
+  (120 GB/s), where decoding reaches ~65 % of the bandwidth MLX achieves and the encoder is
+  at its compute limit. That plan has the measured problems and the work.
 - **Reference flake at 4 bits:** `whisper-base-q4` on the GPU omits one comma, in segment 2
   of the long clip, that the Python reference has. Rust compiles GPU graphs (fused
   kernels), while the Python decoder that writes `reference.json` runs them uncompiled, so
