@@ -237,6 +237,8 @@ type Kv = (Array, Array);
 /// The MLX side of [`Whisper`]; lives on the MLX thread.
 struct Model {
     config: Config,
+    /// dtype of the self-attention cache ([`Config::dtype`]).
+    dtype: Dtype,
     stream: Stream,
     encoder: Function,
     decoder: Function,
@@ -254,6 +256,9 @@ impl Model {
     ) -> Result<Self, WhisperError> {
         runtime::check_export_streams()?;
         let compile = options.compile && options.device == Device::Gpu;
+        let dtype = Dtype::from_name(&config.dtype).ok_or_else(|| {
+            WhisperError::Unsupported(format!("compute dtype `{}`", config.dtype))
+        })?;
         let mut graphs = package.load(options.device, compile)?;
         let n_vocab = config.dims.n_vocab;
         let bias = |tokens: &[&[u32]]| -> Result<Array, WhisperError> {
@@ -264,6 +269,7 @@ impl Model {
             Ok(Array::from_slice(&values, &[n_vocab as i32])?)
         };
         let model = Self {
+            dtype,
             stream: Stream::new(options.device)?,
             encoder: graphs.take("encoder")?,
             decoder: graphs.take("decoder")?,
@@ -323,8 +329,8 @@ impl Model {
             d.n_text_state as i32,
         ];
         Ok((
-            Array::zeros(&shape, Dtype::F32, &self.stream)?,
-            Array::zeros(&shape, Dtype::F32, &self.stream)?,
+            Array::zeros(&shape, self.dtype, &self.stream)?,
+            Array::zeros(&shape, self.dtype, &self.stream)?,
         ))
     }
 

@@ -43,6 +43,31 @@ impl Dtype {
         Self::C64,
     ];
 
+    /// NumPy/MLX spelling: `float32`, `float16`, `bfloat16`, `int32`, …
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::U8 => "uint8",
+            Self::U16 => "uint16",
+            Self::U32 => "uint32",
+            Self::U64 => "uint64",
+            Self::I8 => "int8",
+            Self::I16 => "int16",
+            Self::I32 => "int32",
+            Self::I64 => "int64",
+            Self::F16 => "float16",
+            Self::F32 => "float32",
+            Self::F64 => "float64",
+            Self::BF16 => "bfloat16",
+            Self::C64 => "complex64",
+        }
+    }
+
+    /// Parses [`Dtype::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|dtype| dtype.name() == name)
+    }
+
     pub(crate) fn raw(self) -> sys::mlx_dtype {
         self as sys::mlx_dtype
     }

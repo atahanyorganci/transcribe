@@ -12,6 +12,12 @@ state dict plus `frontend.mel_filters`), so exported graphs hold no tensors.
   cache is updated with a positional `where` and attention is masked additively, so no shape
   depends on the decoding step. Returns logits `[1, 1, n_vocab]` and the updated cache.
 
+Precision: the log-mel front end always runs in float32 (power values overflow float16); the
+rest runs in `Model.dtype`. Linear layers and the token embedding may be quantized
+(`mx.quantize`, affine): a quantized `<name>.weight` comes with `<name>.scales` and
+`<name>.biases`, as in `mlx.nn.QuantizedLinear`. Logits are always float32; the self- and
+cross-attention caches are in `Model.dtype`.
+
 Only needs mlx and numpy; `transcribe_model_mlx.export.whisper` converts the OpenAI
 checkpoints.
 """
@@ -52,12 +58,21 @@ def hann_window() -> mx.array:
     return mx.array(0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT), dtype=mx.float32)
 
 
+@dataclass(frozen=True)
+class Quantization:
+    bits: int
+    group_size: int
+    mode: str = "affine"
+
+
 @dataclass
 class Model:
     dims: Dims
     # Every tensor: checkpoint parameters (conv kernels in MLX layout `[out, kernel, in]`)
     # and `frontend.mel_filters` [n_mels, N_FFT // 2 + 1].
     weights: dict[str, mx.array]
+    dtype: mx.Dtype = mx.float32
+    quantization: Quantization | None = None
     window: mx.array = field(default_factory=hann_window)  # a small graph constant
 
     def encoder_fn(self):
@@ -91,8 +106,27 @@ def log_mel(m: Model, p: dict, audio: mx.array) -> mx.array:
     return ((log + 4.0) / 4.0)[None]
 
 
-def _linear(p: dict, prefix: str, x: mx.array) -> mx.array:
-    y = x @ p[f"{prefix}.weight"].T
+def _matmul_t(m: Model, p: dict, prefix: str, x: mx.array) -> mx.array:
+    """`x @ W.T` for weight `<prefix>.weight`, quantized or not."""
+    w = p[f"{prefix}.weight"]
+    if f"{prefix}.scales" not in p:
+        return x @ w.T
+    q = m.quantization
+    return mx.quantized_matmul(x, w, p[f"{prefix}.scales"], p[f"{prefix}.biases"], True, q.group_size, q.bits, q.mode)
+
+
+def _embed(m: Model, p: dict, prefix: str, tokens: mx.array) -> mx.array:
+    """Rows `tokens` of embedding `<prefix>.weight`, quantized or not."""
+    w = p[f"{prefix}.weight"]
+    if f"{prefix}.scales" not in p:
+        return w[tokens]
+    q = m.quantization
+    s, b = p[f"{prefix}.scales"], p[f"{prefix}.biases"]
+    return mx.dequantize(w[tokens], s[tokens], b[tokens], q.group_size, q.bits, q.mode)
+
+
+def _linear(m: Model, p: dict, prefix: str, x: mx.array) -> mx.array:
+    y = _matmul_t(m, p, prefix, x)
     bias = p.get(f"{prefix}.bias")
     return y if bias is None else y + bias
 
@@ -118,7 +152,7 @@ def _attention(q, k, v, n_head: int, mask=None) -> mx.array:
 
 def encoder(m: Model, p: dict, audio: mx.array) -> tuple[mx.array, mx.array]:
     d = m.dims
-    x = log_mel(m, p, audio)  # [1, 3000, n_mels], channels last
+    x = log_mel(m, p, audio).astype(m.dtype)  # [1, 3000, n_mels], channels last
     x = _gelu(mx.conv1d(x, p["encoder.conv1.weight"], padding=1) + p["encoder.conv1.bias"])
     x = _gelu(mx.conv1d(x, p["encoder.conv2.weight"], stride=2, padding=1) + p["encoder.conv2.bias"])
     x = x + p["encoder.positional_embedding"]
@@ -126,50 +160,51 @@ def encoder(m: Model, p: dict, audio: mx.array) -> tuple[mx.array, mx.array]:
         b = f"encoder.blocks.{i}"
         h = _ln(p, f"{b}.attn_ln", x)
         a = _attention(
-            _linear(p, f"{b}.attn.query", h),
-            _linear(p, f"{b}.attn.key", h),
-            _linear(p, f"{b}.attn.value", h),
+            _linear(m, p, f"{b}.attn.query", h),
+            _linear(m, p, f"{b}.attn.key", h),
+            _linear(m, p, f"{b}.attn.value", h),
             d.n_audio_head,
         )
-        x = x + _linear(p, f"{b}.attn.out", a)
+        x = x + _linear(m, p, f"{b}.attn.out", a)
         h = _ln(p, f"{b}.mlp_ln", x)
-        x = x + _linear(p, f"{b}.mlp.2", _gelu(_linear(p, f"{b}.mlp.0", h)))
+        x = x + _linear(m, p, f"{b}.mlp.2", _gelu(_linear(m, p, f"{b}.mlp.0", h)))
     x = _ln(p, "encoder.ln_post", x)
     layers = range(d.n_text_layer)
-    cross_k = mx.stack([_linear(p, f"decoder.blocks.{i}.cross_attn.key", x) for i in layers])
-    cross_v = mx.stack([_linear(p, f"decoder.blocks.{i}.cross_attn.value", x) for i in layers])
+    cross_k = mx.stack([_linear(m, p, f"decoder.blocks.{i}.cross_attn.key", x) for i in layers])
+    cross_v = mx.stack([_linear(m, p, f"decoder.blocks.{i}.cross_attn.value", x) for i in layers])
     return cross_k, cross_v
 
 
 def decoder(m: Model, p: dict, positions, tokens, offset, self_k, self_v, cross_k, cross_v):
     d = m.dims
-    emb = p["decoder.token_embedding.weight"]
-    x = emb[tokens] + p["decoder.positional_embedding"][offset]
+    x = _embed(m, p, "decoder.token_embedding", tokens) + p["decoder.positional_embedding"][offset]
     write = (positions == offset).reshape(1, d.n_text_ctx, 1)
-    mask = mx.where(positions <= offset, 0.0, -mx.inf).reshape(1, 1, 1, d.n_text_ctx)
+    mask = mx.where(positions <= offset, 0.0, -mx.inf).astype(m.dtype).reshape(1, 1, 1, d.n_text_ctx)
     new_k, new_v = [], []
     for i in range(d.n_text_layer):
         b = f"decoder.blocks.{i}"
         h = _ln(p, f"{b}.attn_ln", x)
-        k = mx.where(write, _linear(p, f"{b}.attn.key", h), self_k[i])
-        v = mx.where(write, _linear(p, f"{b}.attn.value", h), self_v[i])
+        k = mx.where(write, _linear(m, p, f"{b}.attn.key", h), self_k[i])
+        v = mx.where(write, _linear(m, p, f"{b}.attn.value", h), self_v[i])
         new_k.append(k)
         new_v.append(v)
-        x = x + _linear(p, f"{b}.attn.out", _attention(_linear(p, f"{b}.attn.query", h), k, v, d.n_text_head, mask))
+        x = x + _linear(
+            m, p, f"{b}.attn.out", _attention(_linear(m, p, f"{b}.attn.query", h), k, v, d.n_text_head, mask)
+        )
         h = _ln(p, f"{b}.cross_attn_ln", x)
-        a = _attention(_linear(p, f"{b}.cross_attn.query", h), cross_k[i], cross_v[i], d.n_text_head)
-        x = x + _linear(p, f"{b}.cross_attn.out", a)
+        a = _attention(_linear(m, p, f"{b}.cross_attn.query", h), cross_k[i], cross_v[i], d.n_text_head)
+        x = x + _linear(m, p, f"{b}.cross_attn.out", a)
         h = _ln(p, f"{b}.mlp_ln", x)
-        x = x + _linear(p, f"{b}.mlp.2", _gelu(_linear(p, f"{b}.mlp.0", h)))
-    logits = _ln(p, "decoder.ln", x) @ emb.T
+        x = x + _linear(m, p, f"{b}.mlp.2", _gelu(_linear(m, p, f"{b}.mlp.0", h)))
+    logits = _matmul_t(m, p, "decoder.token_embedding", _ln(p, "decoder.ln", x)).astype(mx.float32)
     return logits, mx.stack(new_k), mx.stack(new_v)
 
 
 def example_inputs(m: Model) -> tuple[tuple, tuple]:
     d = m.dims
     audio = mx.zeros((CHUNK_SAMPLES,))
-    cache = mx.zeros((d.n_text_layer, 1, d.n_text_ctx, d.n_text_state))
-    cross = mx.zeros((d.n_text_layer, 1, d.n_audio_ctx, d.n_text_state))
+    cache = mx.zeros((d.n_text_layer, 1, d.n_text_ctx, d.n_text_state), dtype=m.dtype)
+    cross = mx.zeros((d.n_text_layer, 1, d.n_audio_ctx, d.n_text_state), dtype=m.dtype)
     tokens = mx.array([[0]], dtype=mx.int32)
     offset = mx.array([0], dtype=mx.int32)
     return (audio,), (tokens, offset, cache, cache, cross, cross)

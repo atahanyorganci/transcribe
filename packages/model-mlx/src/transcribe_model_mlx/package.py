@@ -70,8 +70,13 @@ def _shards(weights: dict[str, mx.array], max_bytes: int) -> list[dict[str, mx.a
     return shards
 
 
+def dtype_name(dtype: mx.Dtype) -> str:
+    """`mx.float16` -> `float16`, the spelling of `weights.dtype` in manifests."""
+    return str(dtype).removeprefix("mlx.core.")
+
+
 def _float_dtype(weights: dict[str, mx.array]) -> str:
-    dtypes = {str(a.dtype).removeprefix("mlx.core.") for a in weights.values() if mx.issubdtype(a.dtype, mx.floating)}
+    dtypes = {dtype_name(a.dtype) for a in weights.values() if mx.issubdtype(a.dtype, mx.floating)}
     if len(dtypes) != 1:
         raise ValueError(f"weights must share one floating-point dtype, got {sorted(dtypes)}")
     return dtypes.pop()
@@ -89,9 +94,15 @@ def write(
     weights: dict[str, mx.array],
     graphs: list[Graph],
     devices: list[str],
+    dtype: str | None = None,
+    quantization: dict | None = None,
     max_shard_bytes: int = MAX_SHARD_BYTES,
 ) -> dict:
-    """Writes the package to `out` (replaced if present) and returns its manifest."""
+    """Writes the package to `out` (replaced if present) and returns its manifest.
+
+    `dtype` is the compute dtype of the model's parameters (default: the one floating-point
+    dtype all weights share; give it explicitly when some tensors, such as a float32 front
+    end, differ). `quantization` is `{bits, group_size, mode}` for quantized weights."""
     if unknown := set(devices) - set(DEVICES):
         raise ValueError(f"unknown devices {unknown}")
     for key in weights:
@@ -138,7 +149,7 @@ def write(
         "source": source,
         "config": file_entry(out, out / "config.json"),
         "vocabulary": {"kind": kind, **file_entry(out, vocab_path)},
-        "weights": {"dtype": _float_dtype(weights), "quantization": None, "files": weight_files},
+        "weights": {"dtype": dtype or _float_dtype(weights), "quantization": quantization, "files": weight_files},
         "graphs": exports,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

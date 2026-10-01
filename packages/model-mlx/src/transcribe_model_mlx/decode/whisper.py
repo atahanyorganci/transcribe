@@ -100,7 +100,8 @@ class Whisper:
     def empty_cache(self) -> tuple[mx.array, mx.array]:
         d = self.dims
         shape = (d["n_text_layer"], 1, d["n_text_ctx"], d["n_text_state"])
-        return mx.zeros(shape), mx.zeros(shape)
+        dtype = getattr(mx, self.config.get("dtype", "float32"))
+        return mx.zeros(shape, dtype=dtype), mx.zeros(shape, dtype=dtype)
 
     def step(self, token: int, offset: int, cache, cross):
         """One decoder step; returns `[n_vocab]` logits and the updated cache."""

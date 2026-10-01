@@ -1,6 +1,6 @@
 """`transcribe-export`: exports checkpoints as model packages.
 
-    transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models]
+    transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models] [--bits 8] [--dtype float16]
 
 Architecture modules are imported on demand, so their heavy dependencies (PyTorch for the
 references) only load when used.
@@ -17,8 +17,14 @@ from transcribe_model_mlx import package, paths
 def _export_whisper(args: argparse.Namespace) -> None:
     from transcribe_model_mlx.export import whisper
 
+    precision = whisper.Precision(
+        dtype=args.dtype or ("float16" if args.bits else "float32"),
+        bits=args.bits,
+        group_size=args.group_size,
+        keep_embedding=args.keep_embedding,
+    )
     for name in args.models:
-        whisper.export(name, args.device, args.out)
+        whisper.export(name, args.device, args.out, precision)
 
 
 def _devices(value: str) -> list[str]:
@@ -34,6 +40,14 @@ def main(argv: list[str] | None = None) -> None:
 
     whisper = architectures.add_parser("whisper", help="OpenAI Whisper checkpoints")
     whisper.add_argument("models", nargs="+", help="checkpoint names, e.g. tiny.en tiny base.en large-v3-turbo")
+    whisper.add_argument(
+        "--dtype",
+        choices=["float32", "float16", "bfloat16"],
+        help="compute dtype (default float32, float16 with --bits)",
+    )
+    whisper.add_argument("--bits", type=int, choices=[4, 8], help="quantize linear layers and the token embedding")
+    whisper.add_argument("--group-size", type=int, default=64, choices=[32, 64, 128], help="quantization group size")
+    whisper.add_argument("--keep-embedding", action="store_true", help="do not quantize the token embedding")
     whisper.set_defaults(run=_export_whisper)
 
     for subparser in (whisper,):

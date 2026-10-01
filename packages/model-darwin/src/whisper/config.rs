@@ -8,6 +8,10 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
     pub sample_rate: u32,
+    /// Compute dtype of the graphs (`float32`, `float16`, `bfloat16`); the self-attention
+    /// cache is created in it.
+    #[serde(default = "float32")]
+    pub dtype: String,
     /// Samples per encoder window (30 s).
     pub chunk_samples: usize,
     pub dims: Dims,
@@ -48,4 +52,8 @@ pub struct SpecialTokens {
     pub sot_prev: u32,
     pub sot_lm: u32,
     pub timestamp_begin: u32,
+}
+
+fn float32() -> String {
+    "float32".to_owned()
 }

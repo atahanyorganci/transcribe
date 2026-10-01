@@ -53,6 +53,15 @@ fn array_roundtrip() {
 }
 
 #[test]
+fn dtype_names() {
+    for name in ["float32", "float16", "bfloat16", "int32", "uint32", "bool"] {
+        assert_eq!(Dtype::from_name(name).unwrap().name(), name);
+    }
+    assert_eq!(Dtype::from_name("float16"), Some(Dtype::F16));
+    assert_eq!(Dtype::from_name("half"), None);
+}
+
+#[test]
 fn shape_and_dtype_errors() {
     on_mlx(|| {
         assert!(matches!(
