@@ -79,8 +79,13 @@ def _score(results: list[Result], language: str) -> None:
         r.errors = wer.errors(normalize(r.reference), normalize(r.hypothesis))
 
 
+def architecture_of(directory: Path) -> str:
+    return json.loads((Path(directory) / "manifest.json").read_text())["architecture"]
+
+
 def checkpoint_of(directory: Path) -> str:
-    """The OpenAI checkpoint a Whisper package was exported from (`tiny.en`, `large-v3`, …)."""
+    """The checkpoint a package was exported from: OpenAI Whisper (`tiny.en`, `large-v3`, …)
+    or Parakeet (`parakeet-tdt-0.6b-v2`, …)."""
     manifest = json.loads((Path(directory) / "manifest.json").read_text())
     return Path(urlparse(manifest["source"]).path).stem
 
@@ -93,10 +98,20 @@ def run_package(
     timestamps: bool = False,
     short_windows: bool = False,
 ) -> Run:
-    """Transcribes every utterance with the package's graphs (`decode.whisper.Whisper`):
-    fixed 30 s windows, or long-form decoding with `timestamps`."""
-    model = Whisper(directory, device, short_windows=short_windows)
-    model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
+    """Transcribes every utterance with the package's graphs: Whisper (`decode.whisper`) in
+    fixed 30 s windows or by long-form decoding with `timestamps`; Parakeet
+    (`decode.parakeet`, GPU only; `short_windows` doesn't apply)."""
+    if architecture_of(directory) == "parakeet-tdt":
+        from transcribe_model_mlx.decode.parakeet import Parakeet
+
+        if device != "gpu":
+            raise ValueError(f"{Path(directory).name}: Parakeet packages run on the GPU only")
+        model = Parakeet(directory)
+        model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
+        short_windows = False
+    else:
+        model = Whisper(directory, device, short_windows=short_windows)
+        model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
     results = []
     for u in utterances:
         audio = u.samples()
@@ -112,7 +127,38 @@ def run_package(
     return Run(name, device, results, timestamps)
 
 
+def run_nemo(checkpoint: str, utterances: list[Utterance], timestamps: bool = False) -> Run:
+    """Transcribes every utterance with NVIDIA NeMo (float32, CPU, its default greedy
+    decoding, whole utterances); segments from its sentence timestamps."""
+    from transcribe_model_mlx.export import parakeet
+
+    name = checkpoint.removeprefix("parakeet-")
+    nemo = parakeet.load_reference(name)
+    results = []
+    for u in utterances:
+        audio = u.samples()
+        start = time.perf_counter()
+        hyp = nemo.transcribe([audio], batch_size=1, return_hypotheses=True, timestamps=timestamps, verbose=False)[0]
+        seconds = time.perf_counter() - start
+        result = Result(u.id, u.text, hyp.text, len(audio) / SAMPLE_RATE, seconds, len(hyp.y_sequence))
+        if timestamps:
+            result.segments = [(s["start"], s["end"]) for s in hyp.timestamp["segment"]]
+        results.append(result)
+    _score(results, "en")
+    return Run(f"nemo/{checkpoint}", "cpu", results, timestamps)
+
+
 def run_reference(
+    checkpoint: str, utterances: list[Utterance], device: str = "cpu", language: str = "en", timestamps: bool = False
+) -> Run:
+    """The reference implementation for a package's checkpoint: NeMo for Parakeet,
+    openai-whisper for Whisper (below)."""
+    if checkpoint.startswith("parakeet-"):
+        return run_nemo(checkpoint, utterances, timestamps)
+    return run_whisper(checkpoint, utterances, device, language, timestamps)
+
+
+def run_whisper(
     checkpoint: str, utterances: list[Utterance], device: str = "cpu", language: str = "en", timestamps: bool = False
 ) -> Run:
     """Transcribes every utterance with openai-whisper in float32 and greedy: in the same

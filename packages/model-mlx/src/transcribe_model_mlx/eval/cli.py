@@ -3,8 +3,9 @@
     transcribe-eval models/whisper-small models/whisper-small-q8 --set librispeech-20 \\
         --reference --baseline whisper-small
 
-Packages are decoded with the Python twin of the Rust decoder. `--reference` also runs
-openai-whisper (float32, greedy) for each package's checkpoint. Per-utterance reports go to
+Packages are decoded with the Python twins of the Rust decoders. `--reference` also runs the
+reference implementation for each package's checkpoint, float32 and greedy: openai-whisper
+(`openai/<checkpoint>`) or NVIDIA NeMo (`nemo/<checkpoint>`). Per-utterance reports go to
 `testdata/eval/<set>/<name>.json`.
 """
 
@@ -62,7 +63,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--reference", action="store_true", help="also run openai-whisper for each checkpoint")
     parser.add_argument("--reference-device", default="cpu", help="PyTorch device for --reference")
-    parser.add_argument("--baseline", help="run name to compare against (package name or openai/<checkpoint>)")
+    parser.add_argument(
+        "--baseline", help="run name to compare against (package name, openai/<checkpoint> or nemo/<checkpoint>)"
+    )
     parser.add_argument("--limit", type=int, help="only the first N utterances")
     parser.add_argument("--reports", type=Path, default=datasets.testdata() / "eval", help="report directory")
     args = parser.parse_args(argv)
@@ -78,12 +81,13 @@ def main(argv: list[str] | None = None) -> None:
     for directory in args.packages:
         print(f"  {directory.name} on {args.device} …", flush=True)
         runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps))
-        if args.short_windows:
+        if args.short_windows and runner.architecture_of(directory) == "whisper":
             print(f"  {directory.name} (short windows) on {args.device} …", flush=True)
             runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps, True))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
-            print(f"  openai/{checkpoint} on {args.reference_device} …", flush=True)
+            source = "nemo" if checkpoint.startswith("parakeet-") else "openai"
+            print(f"  {source}/{checkpoint} …", flush=True)
             runs.append(
                 runner.run_reference(checkpoint, utterances, args.reference_device, language or "en", args.timestamps)
             )
