@@ -1,0 +1,21 @@
+[project]
+name = "model-bench"
+version = "0.0.1"
+description = "Reference exports, fixtures and benchmarks for the `model` crate."
+requires-python = ">=3.13,<3.14"
+dependencies = [
+  "coremltools==9.0",
+  "executorch==1.4.1",
+  "mlx>=0.32",
+  "mlx-whisper>=0.4.3",
+  "numpy>=2",
+  "onnx>=1.23",
+  "onnxruntime>=1.30",
+  "onnxscript>=0.7",
+  "openai-whisper==20250625",
+  "safetensors>=0.6",
+  "torch==2.14.*",
+]
+
+[tool.uv]
+package = false
