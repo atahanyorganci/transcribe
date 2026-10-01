@@ -86,6 +86,7 @@ unsafe extern "C" {
     pub fn mlx_get_cache_memory(res: *mut usize) -> c_int;
     pub fn mlx_reset_peak_memory() -> c_int;
     pub fn mlx_clear_cache() -> c_int;
+    pub fn mlx_set_cache_limit(res: *mut usize, limit: usize) -> c_int;
 
     // array.h
     pub fn mlx_array_new() -> mlx_array;
@@ -153,6 +154,7 @@ unsafe extern "C" {
     // transforms.h
     pub fn mlx_eval(outputs: mlx_vector_array) -> c_int;
     pub fn mlx_async_eval(outputs: mlx_vector_array) -> c_int;
+    pub fn mlx_synchronize(stream: mlx_stream) -> c_int;
 
     // ops.h
     pub fn mlx_add(res: *mut mlx_array, a: mlx_array, b: mlx_array, s: mlx_stream) -> c_int;
@@ -166,6 +168,17 @@ unsafe extern "C" {
         s: mlx_stream,
     ) -> c_int;
     pub fn mlx_astype(res: *mut mlx_array, a: mlx_array, dtype: mlx_dtype, s: mlx_stream) -> c_int;
+    pub fn mlx_slice(
+        res: *mut mlx_array,
+        a: mlx_array,
+        start: *const c_int,
+        start_num: usize,
+        stop: *const c_int,
+        stop_num: usize,
+        strides: *const c_int,
+        strides_num: usize,
+        s: mlx_stream,
+    ) -> c_int;
     pub fn mlx_softmax_axis(
         res: *mut mlx_array,
         a: mlx_array,

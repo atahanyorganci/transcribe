@@ -23,8 +23,11 @@ def _export_whisper(args: argparse.Namespace) -> None:
         group_size=args.group_size,
         keep_embedding=args.keep_embedding,
     )
+    # Quantized graphs are GPU-only by default: MLX's CPU kernels for quantized matrix
+    # products are ~40x slower than float ones on the encoder's 1500-row inputs.
+    devices = args.device or (["gpu"] if args.bits else ["gpu", "cpu"])
     for name in args.models:
-        whisper.export(name, args.device, args.out, precision)
+        whisper.export(name, devices, args.out, precision)
 
 
 def _write_references(args: argparse.Namespace) -> None:
@@ -66,7 +69,9 @@ def main(argv: list[str] | None = None) -> None:
     whisper.set_defaults(run=_export_whisper)
 
     for subparser in (whisper,):
-        subparser.add_argument("--device", type=_devices, default="gpu,cpu", help="devices to export graphs for")
+        subparser.add_argument(
+            "--device", type=_devices, help="devices to export graphs for (default gpu,cpu; gpu when quantized)"
+        )
         subparser.add_argument(
             "--out", type=Path, default=paths.models_dir(), help="output directory (default: <repo>/models)"
         )

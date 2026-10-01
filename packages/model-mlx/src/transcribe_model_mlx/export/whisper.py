@@ -46,7 +46,10 @@ JFK_URL = "https://github.com/openai/whisper/raw/main/tests/jfk.flac"
 # Linear layers that may be quantized (2-D `[out, in]` weights); the token embedding is also
 # quantized unless `keep_embedding`. Conv kernels, norms, positional embeddings and the mel
 # filter bank never are.
-QUANTIZABLE = re.compile(r"\.(attn|cross_attn)\.(query|key|value|out)\.weight$|\.mlp\.[02]\.weight$")
+QUANTIZABLE = re.compile(r"\.(attn|cross_attn)\.(qkv|kv|query|out)\.weight$|\.mlp\.[02]\.weight$")
+# Version of the graphs' signatures (config `graph_version`): 2 has per-layer self-attention
+# caches, a 1- and 4-token decoder, and fused attention projections.
+GRAPH_VERSION = 2
 EMBEDDING = "decoder.token_embedding.weight"
 DTYPE_SUFFIX = {"float32": "f32", "float16": "f16", "bfloat16": "bf16"}
 
@@ -111,7 +114,8 @@ def load_checkpoint(name: str) -> tuple[whisper.Whisper, wm.Model]:
     weights["encoder.positional_embedding"] = mx.array(reference.encoder.positional_embedding.numpy())
     assets = Path(whisper.__file__).parent / "assets"
     weights["frontend.mel_filters"] = mx.array(np.load(assets / "mel_filters.npz")[f"mel_{reference.dims.n_mels}"])
-    model = wm.Model(wm.Dims(**dataclasses.asdict(reference.dims)), weights)
+    dims = wm.Dims(**dataclasses.asdict(reference.dims))
+    model = wm.Model(dims, wm.fuse_weights(weights, dims))
     mx.eval(model.weights)
     return reference, model
 
@@ -303,6 +307,8 @@ def export(name: str, devices: list[str], root: Path, precision: Precision | Non
         "sample_rate": wm.SAMPLE_RATE,
         "chunk_samples": wm.CHUNK_SAMPLES,
         "dtype": precision.dtype,
+        "graph_version": GRAPH_VERSION,
+        "prompt_tokens": wm.PROMPT_TOKENS,
         "dims": dataclasses.asdict(model.dims),
         **decoding,
     }

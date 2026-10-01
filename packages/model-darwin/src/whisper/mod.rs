@@ -44,7 +44,7 @@ use transcribe_mlx::{
 };
 
 pub use self::{
-    config::{Config, Dims, SpecialTokens},
+    config::{Config, Dims, GRAPH_VERSION, SpecialTokens},
     vocab::{Vocab, VocabError},
 };
 use crate::package::{Package, PackageError};
@@ -84,7 +84,14 @@ pub struct WhisperOptions {
     /// Record MLX's peak memory while encoding and while decoding ([`Stats`]). Resets MLX's
     /// process-wide peak counter around each phase; for benchmarks.
     pub track_memory: bool,
+    /// Caps MLX's buffer cache (process-wide, set when loading). MLX keeps freed buffers for
+    /// reuse, by default up to its memory limit: 0.6–1.2 GiB after a large-v3 window. 128 MiB
+    /// keeps decoding as fast and returns the rest; `None` leaves MLX's setting alone.
+    pub cache_limit: Option<usize>,
 }
+
+/// [`WhisperOptions::cache_limit`] default.
+pub const DEFAULT_CACHE_LIMIT: usize = 128 << 20;
 
 impl Default for WhisperOptions {
     fn default() -> Self {
@@ -93,6 +100,7 @@ impl Default for WhisperOptions {
             compile: true,
             warmup: true,
             track_memory: false,
+            cache_limit: Some(DEFAULT_CACHE_LIMIT),
         }
     }
 }
@@ -219,6 +227,12 @@ impl Whisper {
     pub fn stats(&self) -> Stats {
         self.stats
     }
+
+    /// Returns the buffers MLX keeps for reuse (process-wide) to the system, e.g. when the
+    /// app goes idle. The model's weights stay loaded.
+    pub fn release_memory(&self) -> Result<(), WhisperError> {
+        Ok(runtime::run(memory::clear_cache)?)
+    }
 }
 
 impl Transcriber for Whisper {
@@ -329,7 +343,12 @@ impl Whisper {
     }
 }
 
-type Kv = (Array, Array);
+/// Cross-attention keys and values of every decoder layer, `[n_text_layer, 1, n_audio_ctx,
+/// n_text_state]` each.
+type Cross = (Array, Array);
+
+/// Self-attention caches, `(k_0, v_0, k_1, v_1, …)`, `[1, n_text_ctx, n_text_state]` each.
+type Cache = Vec<Array>;
 
 /// The MLX side of [`Whisper`]; lives on the MLX thread.
 struct Model {
@@ -354,6 +373,15 @@ impl Model {
         options: WhisperOptions,
     ) -> Result<Self, WhisperError> {
         runtime::check_export_streams()?;
+        if let Some(limit) = options.cache_limit {
+            memory::set_cache_limit(limit)?;
+        }
+        if config.graph_version != GRAPH_VERSION {
+            return Err(WhisperError::Unsupported(format!(
+                "graph version {} (this crate runs {GRAPH_VERSION}); re-export the model",
+                config.graph_version
+            )));
+        }
         let compile = options.compile && options.device == Device::Gpu;
         let dtype = Dtype::from_name(&config.dtype).ok_or_else(|| {
             WhisperError::Unsupported(format!("compute dtype `{}`", config.dtype))
@@ -379,14 +407,12 @@ impl Model {
             config,
         };
         if options.warmup {
+            // Both decoder traces (one token, a prompt), so neither compiles mid-transcription.
             let cross = model.encode(&[])?;
-            let (logits, _) = model.step(
-                &model.token(model.config.tokens.sot)?,
-                0,
-                model.empty_cache()?,
-                &cross,
-            )?;
-            logits.eval()?;
+            let sot = model.config.tokens.sot;
+            let (logits, cache) = model.run(&[sot], 0, model.empty_cache()?, &cross)?;
+            let (prompt, _) = model.run(&[sot, sot], 1, cache, &cross)?;
+            eval(&[&logits, &prompt])?;
         }
         Ok(model)
     }
@@ -394,6 +420,9 @@ impl Model {
     /// Encodes and decodes one window; detects the language first if none is given.
     fn window(&self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
         if self.track_memory {
+            // Work from the previous window (the step decoded ahead of end-of-text) may still
+            // hold buffers; let it finish so they don't count towards this window.
+            self.stream.synchronize()?;
             memory::reset_peak()?;
         }
         let start = Instant::now();
@@ -408,13 +437,13 @@ impl Model {
             0
         };
         let start = Instant::now();
-        let language = match request.language {
-            Some(code) => code,
-            None => self.detect_language(&cross)?,
-        };
-        let prompt = self.prompt(&language, request.task, request.timestamps);
-        let mut output = self.decode(&cross, &prompt, request.max_tokens, request.timestamps)?;
-        output.language = language;
+        let mut output = self.decode(
+            &cross,
+            request.language,
+            request.task,
+            request.max_tokens,
+            request.timestamps,
+        )?;
         output.encode = encode;
         output.decode = start.elapsed();
         output.encoder_peak_memory = encoder_peak_memory;
@@ -424,26 +453,16 @@ impl Model {
         Ok(output)
     }
 
-    fn token(&self, id: u32) -> Result<Array, WhisperError> {
-        Ok(Array::from_slice(&[id as i32], &[1, 1])?)
-    }
-
-    fn empty_cache(&self) -> Result<Kv, WhisperError> {
+    fn empty_cache(&self) -> Result<Cache, WhisperError> {
         let d = &self.config.dims;
-        let shape = [
-            d.n_text_layer as i32,
-            1,
-            d.n_text_ctx as i32,
-            d.n_text_state as i32,
-        ];
-        Ok((
-            Array::zeros(&shape, self.dtype, &self.stream)?,
-            Array::zeros(&shape, self.dtype, &self.stream)?,
-        ))
+        let shape = [1, d.n_text_ctx as i32, d.n_text_state as i32];
+        (0..2 * d.n_text_layer)
+            .map(|_| Ok(Array::zeros(&shape, self.dtype, &self.stream)?))
+            .collect()
     }
 
     /// Encodes one window (zero-padded to 30 s).
-    fn encode(&self, window: &[f32]) -> Result<Kv, WhisperError> {
+    fn encode(&self, window: &[f32]) -> Result<Cross, WhisperError> {
         let n = self.config.chunk_samples;
         let audio = if window.len() == n {
             Array::from_slice(window, &[n as i32])?
@@ -461,31 +480,69 @@ impl Model {
         }
     }
 
-    /// One decoder step for `token` (`[1, 1]` int32) at `offset`; returns `[1, 1, n_vocab]` logits.
-    fn step(
+    /// Runs the decoder on `tokens` (`[1, T]` int32) at `offset`; returns logits
+    /// `[1, T, n_vocab]` and the updated caches. `cache` is consumed, so MLX can update it
+    /// in place once nothing else refers to it.
+    fn call_decoder(
         &self,
-        token: &Array,
+        tokens: &Array,
         offset: usize,
-        cache: Kv,
-        cross: &Kv,
-    ) -> Result<(Array, Kv), WhisperError> {
+        cache: Cache,
+        cross: &Cross,
+    ) -> Result<(Array, Cache), WhisperError> {
         let offset = Array::from_slice(&[offset as i32], &[1])?;
-        let mut out = self
-            .decoder
-            .call(&[token, &offset, &cache.0, &cache.1, &cross.0, &cross.1])?
-            .into_iter();
-        match (out.next(), out.next(), out.next()) {
-            (Some(logits), Some(k), Some(v)) => Ok((logits, (k, v))),
-            _ => Err(WhisperError::Unsupported(
-                "decoder must return logits, self_k, self_v".into(),
-            )),
+        let mut args = vec![tokens, &offset, &cross.0, &cross.1];
+        args.extend(cache.iter());
+        let outputs = self.decoder.call(&args)?;
+        drop(cache);
+        let mut outputs = outputs.into_iter();
+        let logits = outputs.next().ok_or_else(|| {
+            WhisperError::Unsupported("decoder must return logits and caches".into())
+        })?;
+        let cache: Cache = outputs.collect();
+        if cache.len() != 2 * self.config.dims.n_text_layer {
+            return Err(WhisperError::Unsupported(format!(
+                "decoder returned {} caches, expected {}",
+                cache.len(),
+                2 * self.config.dims.n_text_layer
+            )));
         }
+        Ok((logits, cache))
     }
 
-    /// Most likely language token after `<|startoftranscript|>`.
-    fn detect_language(&self, cross: &Kv) -> Result<String, WhisperError> {
-        let sot = self.token(self.config.tokens.sot)?;
-        let (logits, _) = self.step(&sot, 0, self.empty_cache()?, cross)?;
+    /// Decodes `tokens` (one, or a prompt padded to [`Config::prompt_tokens`]) at `offset`.
+    fn run(
+        &self,
+        tokens: &[u32],
+        offset: usize,
+        cache: Cache,
+        cross: &Cross,
+    ) -> Result<(Array, Cache), WhisperError> {
+        let n = if tokens.len() == 1 {
+            1
+        } else {
+            self.config.prompt_tokens
+        };
+        let mut padded: Vec<i32> = tokens.iter().map(|&t| t as i32).collect();
+        padded.resize(n, *padded.last().expect("non-empty tokens"));
+        let tokens = Array::from_slice(&padded, &[1, n as i32])?;
+        self.call_decoder(&tokens, offset, cache, cross)
+    }
+
+    /// Row `index` of logits `[1, T, n_vocab]`, as `[1, 1, n_vocab]`.
+    fn row(&self, logits: &Array, index: usize) -> Result<Array, WhisperError> {
+        let n_vocab = self.config.dims.n_vocab as i32;
+        let index = index as i32;
+        Ok(ops::slice(
+            logits,
+            &[0, index, 0],
+            &[1, index + 1, n_vocab],
+            &self.stream,
+        )?)
+    }
+
+    /// Most likely language after `<|startoftranscript|>` (`logits` of that position).
+    fn best_language(&self, logits: &Array) -> Result<String, WhisperError> {
         let logits = logits.to_vec::<f32>()?;
         Ok(self
             .config
@@ -514,30 +571,43 @@ impl Model {
         prompt
     }
 
-    /// Greedy decoding of one window through the `sampler` graph (Whisper's suppression
-    /// rules, and its timestamp rules if `timestamps`). Each step's graph is scheduled before
-    /// the previous token is read back, so the host and the device overlap; the rules' state
-    /// stays on the device.
+    /// Prompts and decodes one window greedily through the `sampler` graph (Whisper's
+    /// suppression rules, and its timestamp rules if `timestamps`). The prompt is decoded in
+    /// one call; without a `language`, the `<|startoftranscript|>` logits pick it first (two
+    /// calls). Each step's graph is scheduled before the previous token is read back, so the
+    /// host and the device overlap; the rules' state stays on the device.
     fn decode(
         &self,
-        cross: &Kv,
-        prompt: &[u32],
+        cross: &Cross,
+        language: Option<String>,
+        task: Task,
         max_tokens: usize,
         timestamps: bool,
     ) -> Result<WindowOutput, WhisperError> {
         let tokens_config = &self.config.tokens;
-        let mut cache = self.empty_cache()?;
-        let mut logits = None;
-        let mut no_speech_prob = 0.0;
-        for (offset, &id) in prompt.iter().enumerate() {
-            let (l, c) = self.step(&self.token(id)?, offset, cache, cross)?;
-            if id == tokens_config.sot {
-                let probs = ops::softmax(&l, -1, &self.stream)?.to_vec::<f32>()?;
-                no_speech_prob = probs[tokens_config.no_speech as usize];
+        let sot = tokens_config.sot;
+        let cache = self.empty_cache()?;
+        let (language, prompt, first, mut logits, mut cache) = match language {
+            None if self.config.multilingual => {
+                let (logits, cache) = self.run(&[sot], 0, cache, cross)?;
+                let first = self.row(&logits, 0)?;
+                let language = self.best_language(&first)?;
+                let prompt = self.prompt(&language, task, timestamps);
+                let (logits, cache) = self.run(&prompt[1..], 1, cache, cross)?;
+                let last = self.row(&logits, prompt.len() - 2)?;
+                (language, prompt, first, last, cache)
             }
-            (logits, cache) = (Some(l), c);
-        }
-        let mut logits = logits.expect("non-empty prompt");
+            language => {
+                let language = language.unwrap_or_else(|| "en".to_owned());
+                let prompt = self.prompt(&language, task, timestamps);
+                let (logits, cache) = self.run(&prompt, 0, cache, cross)?;
+                let first = self.row(&logits, 0)?;
+                let last = self.row(&logits, prompt.len() - 1)?;
+                (language, prompt, first, last, cache)
+            }
+        };
+        let probs = ops::softmax(&first, -1, &self.stream)?.to_vec::<f32>()?;
+        let no_speech_prob = probs[tokens_config.no_speech as usize];
         let mut offset = prompt.len();
         let max_tokens = max_tokens.min(self.config.dims.n_text_ctx.saturating_sub(offset));
         let flag = Array::from_slice(&[timestamps], &[1])?;
@@ -547,7 +617,7 @@ impl Model {
         let mut output = WindowOutput {
             encoder_peak_memory: 0,
             decoder_peak_memory: 0,
-            language: String::new(),
+            language,
             tokens: Vec::new(),
             sum_logprob: 0.0,
             no_speech_prob,
@@ -567,7 +637,7 @@ impl Model {
                     WhisperError::Unsupported("sampler must return 6 arrays".into())
                 })?;
             let ahead = if output.tokens.len() + 1 < max_tokens {
-                let step = self.step(&next, offset, cache, cross)?;
+                let step = self.call_decoder(&next, offset, cache, cross)?;
                 async_eval(&[&step.0, &logprob, &n, &last, &penultimate, &last_timestamp])?;
                 Some(step)
             } else {

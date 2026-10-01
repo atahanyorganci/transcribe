@@ -151,24 +151,32 @@ class Whisper:
         padded[: len(window)] = window[:n]
         return tuple(self.encoder(mx.array(padded)))
 
-    def empty_cache(self) -> tuple[mx.array, mx.array]:
+    def empty_cache(self) -> list[mx.array]:
+        """Zeroed self-attention caches, one key and one value array per layer."""
         d = self.dims
-        shape = (d["n_text_layer"], 1, d["n_text_ctx"], d["n_text_state"])
         dtype = getattr(mx, self.config.get("dtype", "float32"))
-        return mx.zeros(shape, dtype=dtype), mx.zeros(shape, dtype=dtype)
+        return [mx.zeros((1, d["n_text_ctx"], d["n_text_state"]), dtype=dtype) for _ in range(2 * d["n_text_layer"])]
 
-    def step(self, token: int, offset: int, cache, cross):
-        """One decoder step; returns `[n_vocab]` logits and the updated cache."""
+    def run(self, tokens: list[int], offset: int, cache: list, cross) -> tuple[mx.array, list]:
+        """Decodes `tokens` (one, or up to `prompt_tokens` padded to that many) at `offset`;
+        returns logits `[T, n_vocab]` for the padded tokens and the updated caches. The
+        caller should drop its references to `cache` so MLX can update it in place."""
+        n = 1 if len(tokens) == 1 else self.config["prompt_tokens"]
+        padded = tokens + [tokens[-1]] * (n - len(tokens))
         logits, *cache = self.decoder(
-            mx.array([[token]], dtype=mx.int32), mx.array([offset], dtype=mx.int32), *cache, *cross
+            mx.array([padded], dtype=mx.int32), mx.array([offset], dtype=mx.int32), *cross, *cache
         )
-        return logits[0, -1], cache
+        return logits[0], cache
+
+    def step(self, token: int, offset: int, cache: list, cross) -> tuple[mx.array, list]:
+        """One decoder step; returns `[n_vocab]` logits and the updated caches."""
+        logits, cache = self.run([token], offset, cache, cross)
+        return logits[0], cache
 
     # Decoding --------------------------------------------------------------------------
 
-    def detect_language(self, cross) -> str:
-        """Most likely language token after `<|startoftranscript|>`."""
-        logits, _ = self.step(self.tokens["sot"], 0, self.empty_cache(), cross)
+    def best_language(self, logits: mx.array) -> str:
+        """Most likely language token in `logits` after `<|startoftranscript|>`."""
         logits = np.array(logits)
         languages = self.config["languages"]
         # Like Rust's `Iterator::max_by` over the sorted codes: the last maximum wins ties.
@@ -178,6 +186,10 @@ class Whisper:
                 best = code
         return best
 
+    def detect_language(self, cross) -> str:
+        logits, _ = self.run([self.tokens["sot"]], 0, self.empty_cache(), cross)
+        return self.best_language(logits[0])
+
     def prompt(self, language: str, task: str = "transcribe", timestamps: bool = False) -> list[int]:
         t = self.tokens
         prompt = [t["sot"]]
@@ -186,16 +198,34 @@ class Whisper:
         return prompt if timestamps else prompt + [t["no_timestamps"]]
 
     def decode(
-        self, cross, prompt: list[int], max_tokens: int, timestamps: bool = False, margins: bool = False
+        self,
+        cross,
+        language: str | None,
+        task: str,
+        max_tokens: int,
+        timestamps: bool = False,
+        margins: bool = False,
     ) -> Window:
-        """Greedy decoding with Whisper's rules (`SuppressTokens`, `SuppressBlank`, and
-        `ApplyTimestampRules` if `timestamps`), through the `sampler` graph."""
+        """Prompts and decodes one window greedily with Whisper's rules (`SuppressTokens`,
+        `SuppressBlank`, and `ApplyTimestampRules` if `timestamps`), through the `sampler`
+        graph. The prompt is decoded in one call; if `language` is None, the
+        `<|startoftranscript|>` logits pick it first (two calls)."""
+        sot = self.tokens["sot"]
         cache = self.empty_cache()
-        window = Window(language="", tokens=[])
-        for offset, token in enumerate(prompt):
-            logits, cache = self.step(token, offset, cache, cross)
-            if token == self.tokens["sot"]:
-                window.no_speech_prob = float(mx.softmax(logits)[self.tokens["no_speech"]].item())
+        if language is None and self.multilingual:
+            logits, cache = self.run([sot], 0, cache, cross)
+            first = logits[0]
+            language = self.best_language(first)
+            prompt = self.prompt(language, task, timestamps)
+            logits, cache = self.run(prompt[1:], 1, cache, cross)
+            logits = logits[len(prompt) - 2]
+        else:
+            language = language or "en"
+            prompt = self.prompt(language, task, timestamps)
+            all_logits, cache = self.run(prompt, 0, cache, cross)
+            first, logits = all_logits[0], all_logits[len(prompt) - 1]
+        window = Window(language=language, tokens=[])
+        window.no_speech_prob = float(mx.softmax(first)[self.tokens["no_speech"]].item())
         offset = len(prompt)
         max_tokens = min(max_tokens, self.dims["n_text_ctx"] - offset)
         state = [mx.array([v], dtype=mx.int32) for v in (0, -1, -1, -1)]
@@ -227,12 +257,7 @@ class Whisper:
     ) -> Window:
         """Encodes and decodes one window; detects the language first if `language` is None."""
         cross = self.encode(samples)
-        if language is None:
-            language = self.detect_language(cross) if self.multilingual else "en"
-        prompt = self.prompt(language, task, timestamps)
-        window = self.decode(cross, prompt, max_tokens or self.config["max_tokens"], timestamps, margins)
-        window.language = language
-        return window
+        return self.decode(cross, language, task, max_tokens or self.config["max_tokens"], timestamps, margins)
 
     def transcribe(
         self,

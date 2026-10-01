@@ -20,6 +20,36 @@ use std::{
 
 use crate::{Device, Error, Result, Stream};
 
+/// Environment variable MLX reads when it first uses the GPU: how much memory (MB) the
+/// operations of one Metal command buffer may touch before MLX commits it. Buffers that
+/// operations used are released only when their command buffer completes, so large command
+/// buffers keep several layers' temporaries alive: a Whisper large-v3 encoder window peaks
+/// ~300 MB higher with MLX's default than with [`RECOMMENDED_MAX_MB_PER_BUFFER`], at the
+/// same speed.
+pub const MAX_MB_PER_BUFFER: &str = "MLX_MAX_MB_PER_BUFFER";
+
+/// Command-buffer size that keeps transient memory low without slowing transcription.
+pub const RECOMMENDED_MAX_MB_PER_BUFFER: usize = 10;
+
+/// Sets [`MAX_MB_PER_BUFFER`] to `megabytes` unless the environment already sets it. Must
+/// run before MLX starts (before the first MLX call); fails afterwards.
+///
+/// # Safety
+/// Writes the process environment, like [`std::env::set_var`]: no other thread may read or
+/// write the environment at the same time. Call it at the start of `main`.
+pub unsafe fn limit_command_buffers(megabytes: usize) -> Result<()> {
+    if THREAD.get().is_some() {
+        return Err(Error::Mlx(format!(
+            "{MAX_MB_PER_BUFFER} must be set before MLX starts"
+        )));
+    }
+    if std::env::var_os(MAX_MB_PER_BUFFER).is_none() {
+        // SAFETY: guaranteed by the caller.
+        unsafe { std::env::set_var(MAX_MB_PER_BUFFER, megabytes.to_string()) };
+    }
+    Ok(())
+}
+
 /// Stream indices of graphs exported from a fresh Python process.
 pub const EXPORT_GPU_STREAM: i32 = 0;
 pub const EXPORT_CPU_STREAM: i32 = 1;
@@ -33,8 +63,9 @@ struct MlxThread {
     streams: std::result::Result<(i32, i32), String>,
 }
 
+static THREAD: OnceLock<MlxThread> = OnceLock::new();
+
 fn mlx_thread() -> &'static MlxThread {
-    static THREAD: OnceLock<MlxThread> = OnceLock::new();
     THREAD.get_or_init(|| {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::channel();

@@ -69,6 +69,21 @@ fn models() -> Vec<PathBuf> {
     models
 }
 
+/// The tested package with the smallest weights, for tests that need any model: tests run
+/// concurrently, and several large models at once would not fit in memory.
+fn smallest_model() -> Option<PathBuf> {
+    models().into_iter().min_by_key(|model| {
+        let package = Package::open(model).unwrap();
+        package
+            .manifest()
+            .weights
+            .files
+            .iter()
+            .map(|f| f.bytes)
+            .sum::<u64>()
+    })
+}
+
 #[test]
 fn glob_patterns() {
     assert!(glob("whisper-tiny*", "whisper-tiny.en"));
@@ -188,7 +203,7 @@ fn exported_packages_verify() {
 /// Fixed 30 s windows without timestamps.
 #[test]
 fn long_audio_is_split_into_windows() {
-    let Some(model) = models().into_iter().next() else {
+    let Some(model) = smallest_model() else {
         return;
     };
     let clip = read_wav(&root().join("testdata/jfk.wav"));
@@ -227,7 +242,7 @@ fn long_audio_is_split_into_windows() {
 /// covering every repetition of the clip.
 #[test]
 fn timestamped_segments_are_ordered() {
-    let Some(model) = models().into_iter().next() else {
+    let Some(model) = smallest_model() else {
         return;
     };
     let clip = read_wav(&root().join("testdata/jfk.wav"));
@@ -261,7 +276,7 @@ fn timestamped_segments_are_ordered() {
 
 #[test]
 fn rejects_invalid_requests() {
-    let Some(model) = models().into_iter().next() else {
+    let Some(model) = smallest_model() else {
         return;
     };
     let mut whisper = Whisper::load(&model, options(Device::Gpu)).unwrap();

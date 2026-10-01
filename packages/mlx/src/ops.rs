@@ -58,3 +58,23 @@ pub fn softmax(a: &Array, axis: i32, stream: &Stream) -> Result<Array> {
         sys::mlx_softmax_axis(res, a.raw, axis as c_int, false, stream.raw)
     })
 }
+
+/// `a[start[0]..stop[0], start[1]..stop[1], …]` (one bound per dimension, step 1); a view
+/// where possible.
+pub fn slice(a: &Array, start: &[i32], stop: &[i32], stream: &Stream) -> Result<Array> {
+    let strides = vec![1; start.len()];
+    // SAFETY: valid handles, stream and bound arrays.
+    Array::try_from_op(|res| unsafe {
+        sys::mlx_slice(
+            res,
+            a.raw,
+            start.as_ptr(),
+            start.len(),
+            stop.as_ptr(),
+            stop.len(),
+            strides.as_ptr(),
+            strides.len(),
+            stream.raw,
+        )
+    })
+}

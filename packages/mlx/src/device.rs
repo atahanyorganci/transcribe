@@ -83,6 +83,14 @@ impl Stream {
         self.device
     }
 
+    /// Waits until all work scheduled on the stream has finished (and buffers it held are
+    /// released).
+    pub fn synchronize(&self) -> Result<()> {
+        error::init();
+        // SAFETY: valid handle.
+        check(unsafe { sys::mlx_synchronize(self.raw) })
+    }
+
     /// MLX's index of the stream. Graphs exported to `.mlxfn` record the indices of the
     /// streams they were traced on (see [`crate::runtime`]).
     pub fn index(&self) -> Result<i32> {

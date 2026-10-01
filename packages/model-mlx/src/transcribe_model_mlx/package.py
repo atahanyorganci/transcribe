@@ -37,11 +37,13 @@ MAX_GRAPH_BYTES = 1 << 20
 
 @dataclass
 class Graph:
-    """A function `fn(*args, **weights)` and example positional `args` to trace it with."""
+    """A function `fn(*args, **weights)` and example positional `args` to trace it with, or
+    a list of them to export several traces (e.g. token counts) into one file; an imported
+    graph picks the trace matching its arguments' shapes."""
 
     name: str
     fn: Callable
-    args: tuple
+    args: tuple | list[tuple]
 
 
 def mlx_series(version: str = mx.__version__) -> str:
@@ -132,7 +134,11 @@ def write(
         files = {}
         for graph in graphs:
             path = directory / f"{graph.name}.mlxfn"
-            mx.export_function(str(path), graph.fn, graph.args, weights)
+            traces = graph.args if isinstance(graph.args, list) else [graph.args]
+            with mx.exporter(str(path), graph.fn) as exporter:
+                for args in traces:
+                    # `(args, kwargs)`: Python calls take at most 1024 keyword arguments.
+                    exporter(args, weights)
             if path.stat().st_size > MAX_GRAPH_BYTES:
                 raise ValueError(
                     f"{path} is {path.stat().st_size} bytes: the graph captured arrays that should be weights"

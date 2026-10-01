@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+/// Graph signatures this crate runs: per-layer self-attention caches, a decoder traced for
+/// one token and for prompts, fused attention projections.
+pub const GRAPH_VERSION: u32 = 2;
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
     pub sample_rate: u32,
@@ -12,6 +16,12 @@ pub struct Config {
     /// cache is created in it.
     #[serde(default = "float32")]
     pub dtype: String,
+    /// Version of the graphs' signatures; this crate runs [`GRAPH_VERSION`].
+    #[serde(default)]
+    pub graph_version: u32,
+    /// Token count of the decoder's prompt trace (prompts are padded to it).
+    #[serde(default)]
+    pub prompt_tokens: usize,
     /// Samples per encoder window (30 s).
     pub chunk_samples: usize,
     pub dims: Dims,

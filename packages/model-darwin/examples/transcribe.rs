@@ -36,6 +36,12 @@ fn read_wav(path: &PathBuf) -> Result<(Vec<f32>, u32), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // SAFETY: first thing in `main`, before any other thread exists.
+    unsafe {
+        transcribe_mlx::runtime::limit_command_buffers(
+            transcribe_mlx::runtime::RECOMMENDED_MAX_MB_PER_BUFFER,
+        )?
+    };
     let mut args = std::env::args().skip(1);
     let usage = "usage: transcribe <model-dir> <audio.wav> [--language <code>] [--translate] [--no-timestamps] [--cpu] [--no-compile]";
     let model = PathBuf::from(args.next().ok_or(usage)?);

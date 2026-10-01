@@ -115,6 +115,7 @@ fn bench(
         );
     }
     let cached = runtime::run(memory::cache)?;
+    whisper.release_memory()?;
     drop(whisper);
     let above = |peak: usize| mib(peak.saturating_sub(loaded));
     Ok(format!(
@@ -134,6 +135,8 @@ fn bench(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // SAFETY: first thing in `main`, before any other thread exists.
+    unsafe { runtime::limit_command_buffers(runtime::RECOMMENDED_MAX_MB_PER_BUFFER)? };
     let usage =
         "usage: bench [--device gpu|cpu|both] [--runs N] [--audio a.wav,b.wav] <package>...";
     let mut devices = vec![Device::Gpu];

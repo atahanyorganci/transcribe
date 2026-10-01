@@ -122,6 +122,10 @@ fn ops_on_every_device() {
                 [1, 0]
             );
 
+            assert_eq!(
+                ops::slice(&a, &[1, 1], &[2, 3], &stream)?.to_vec::<f32>()?,
+                [2.0, 4.0]
+            );
             let probs = ops::softmax(&b, -1, &stream)?.to_vec::<f32>()?;
             assert!((probs.iter().sum::<f32>() - 1.0).abs() < 1e-6);
             assert!(probs[2] > probs[1] && probs[1] > probs[0]);
@@ -339,14 +343,19 @@ fn keyword_arguments_and_bound_weights() {
 fn memory_statistics() {
     on_mlx(|| {
         transcribe_mlx::memory::reset_peak()?;
-        let before = transcribe_mlx::memory::active()?;
         // Real data: `zeros` would be a broadcast scalar.
         let a = Array::from_slice(&vec![1.0f32; 1 << 20], &[1024, 1024])?;
         a.eval()?;
-        assert!(transcribe_mlx::memory::peak()? >= before + 4 * (1 << 20));
+        // Other buffers are released asynchronously as GPU work completes, so compare with
+        // what is live now rather than with a baseline taken before.
+        let active = transcribe_mlx::memory::active()?;
+        assert!(active >= 4 * (1 << 20));
+        assert!(transcribe_mlx::memory::peak()? >= active);
         drop(a);
         transcribe_mlx::memory::cache()?;
         transcribe_mlx::memory::clear_cache()?;
+        let previous = transcribe_mlx::memory::set_cache_limit(1 << 20)?;
+        assert_eq!(transcribe_mlx::memory::set_cache_limit(previous)?, 1 << 20);
         Ok(())
     });
 }

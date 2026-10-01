@@ -41,3 +41,14 @@ pub fn clear_cache() -> Result<()> {
     // SAFETY: no arguments.
     check(unsafe { sys::mlx_clear_cache() })
 }
+
+/// Caps the buffer cache at `bytes` (process-wide) and returns the previous cap. MLX keeps
+/// freed buffers for reuse, by default up to its memory limit; 0 disables reuse (every
+/// allocation goes to Metal, which slows down graphs with many small temporaries).
+pub fn set_cache_limit(bytes: usize) -> Result<usize> {
+    error::init();
+    let mut previous = 0;
+    // SAFETY: valid out pointer.
+    check(unsafe { sys::mlx_set_cache_limit(&mut previous, bytes) })?;
+    Ok(previous)
+}
