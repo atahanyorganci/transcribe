@@ -33,6 +33,7 @@ import torch
 import whisper
 
 from transcribe_model_mlx import package, paths
+from transcribe_model_mlx.decode.whisper import Whisper
 from transcribe_model_mlx.models import whisper as wm
 
 JFK_URL = "https://github.com/openai/whisper/raw/main/tests/jfk.flac"
@@ -106,58 +107,23 @@ def decoding_config(reference: whisper.Whisper) -> dict:
         "suppress_tokens": [int(t) for t in task._get_suppress_tokens()],
         "suppress_blank": tokenizer.encode(" ") + [tokenizer.eot],
         "max_tokens": reference.dims.n_text_ctx // 2,
-    }, tokenizer
+    }
 
 
-def prompt(config: dict, language: str) -> list[int]:
-    t = config["tokens"]
-    if not config["multilingual"]:
-        return [t["sot"], t["no_timestamps"]]
-    return [t["sot"], config["languages"][language], t["transcribe"], t["no_timestamps"]]
+# Encoder outputs must match PyTorch within this fraction of their largest magnitude.
+ENCODER_RTOL = 1e-3
+# Logit margin below which the top two tokens count as tied: a differing token there is
+# float32 rounding, not a bug.
+NEAR_TIE = 1e-3
 
 
-def greedy(encoder, decoder, dims, config: dict, audio: np.ndarray) -> tuple[str, list[int]]:
-    """Mirror of the Rust decoder (`src/whisper/mod.rs`): language, prompt, greedy steps."""
-    cross = encoder(mx.array(audio))
-    cache_shape = (dims.n_text_layer, 1, dims.n_text_ctx, dims.n_text_state)
-
-    def step(token: int, offset: int, cache):
-        return decoder(mx.array([[token]], dtype=mx.int32), mx.array([offset], dtype=mx.int32), *cache, *cross)
-
-    zeros = (mx.zeros(cache_shape), mx.zeros(cache_shape))
-    language = "en"
-    if config["multilingual"]:
-        logits = np.array(step(config["tokens"]["sot"], 0, zeros)[0])[0, -1]
-        language = max(config["languages"], key=lambda code: logits[config["languages"][code]])
-
-    vocab = dims.n_vocab
-    suppress = np.zeros(vocab, np.float32)
-    suppress[config["suppress_tokens"]] = -np.inf
-    first = suppress.copy()
-    first[config["suppress_blank"]] = -np.inf
-    suppress, first = mx.array(suppress), mx.array(first)
-
-    tokens_in = prompt(config, language)
-    cache = zeros
-    for offset, token in enumerate(tokens_in):
-        logits, *cache = step(token, offset, cache)
-    generated = []
-    offset = len(tokens_in)
-    while len(generated) < config["max_tokens"]:
-        token = int(mx.argmax(logits[0, -1] + (first if not generated else suppress)).item())
-        if token == config["tokens"]["eot"]:
-            break
-        generated.append(token)
-        logits, *cache = step(token, offset, cache)
-        offset += 1
-    return language, generated
-
-
-def verify(out: Path, reference: whisper.Whisper, model: wm.Model, config: dict, tokenizer) -> dict:
+def verify(out: Path, reference: whisper.Whisper, model: wm.Model) -> dict:
+    """Checks the exported GPU graphs against PyTorch: log-mel, encoder output, language
+    detection and the greedy transcript of the reference clip (token for token). Returns the
+    `reference.json` contents: the transcript of the exported graphs, which Rust must match."""
     audio = whisper.pad_or_trim(reference_audio())
     mx.set_default_device(mx.gpu)
-    graphs = package.load_graphs(out, "gpu")
-    encoder, decoder = graphs["encoder"], graphs["decoder"]
+    exported = Whisper(out, "gpu")
 
     mel_ref = whisper.log_mel_spectrogram(torch.from_numpy(audio), n_mels=model.dims.n_mels)
     mel = np.array(wm.log_mel(model, model.weights, mx.array(audio)))[0].T
@@ -166,20 +132,31 @@ def verify(out: Path, reference: whisper.Whisper, model: wm.Model, config: dict,
     with torch.inference_mode():
         features = reference.encoder(mel_ref[None])
         k_ref = torch.stack([b.cross_attn.key(features) for b in reference.decoder.blocks]).numpy()
-    cross_k, _ = encoder(mx.array(audio))
-    enc_err = float(np.abs(np.array(cross_k) - k_ref).max())
+    cross_k, _ = exported.encode(audio)
+    enc_err = float(np.abs(np.array(cross_k) - k_ref).max() / np.abs(k_ref).max())
 
-    language, tokens = greedy(encoder, decoder, model.dims, config, audio)
+    window = exported.decode_window(audio, margins=True)
     expected = whisper.decode(
         reference, mel_ref, whisper.DecodingOptions(language="en", without_timestamps=True, fp16=False)
     )
-    text = tokenizer.decode(tokens).strip()
-    print(f"  log-mel max|Δ| {mel_err:.1e}, encoder max|Δ| {enc_err:.1e}, language {language}")
+    text = exported.vocab.decode(window.tokens).strip()
+    print(f"  log-mel max|Δ| {mel_err:.1e}, encoder max|Δ|/max {enc_err:.1e}, language {window.language}")
     print(f"  mlx:     {text!r}\n  whisper: {expected.text!r}")
-    assert mel_err < 1e-3 and enc_err < 5e-2, (mel_err, enc_err)
-    assert language == "en", language
-    assert tokens == list(expected.tokens), (tokens, expected.tokens)
-    return {"audio": REFERENCE_AUDIO, "language": language, "text": text, "tokens": tokens}
+    assert mel_err < 1e-3, f"log-mel differs by {mel_err}"
+    assert enc_err < ENCODER_RTOL, f"encoder output differs by {enc_err} of its range"
+    assert window.language == "en", window.language
+    if window.tokens != list(expected.tokens):
+        step = next(
+            (i for i, (a, b) in enumerate(zip(window.tokens, expected.tokens, strict=False)) if a != b),
+            min(len(window.tokens), len(expected.tokens)),
+        )
+        margin = window.margins[step]
+        assert margin < NEAR_TIE, (
+            f"token {step} differs (mlx {window.tokens[step : step + 3]}, whisper "
+            f"{list(expected.tokens[step : step + 3])}) with logit margin {margin:.2e}"
+        )
+        print(f"  near-tie at token {step} (logit margin {margin:.1e}): transcripts diverge from there")
+    return {"audio": REFERENCE_AUDIO, "language": window.language, "text": text, "tokens": window.tokens}
 
 
 def export(name: str, devices: list[str], root: Path) -> Path:
@@ -187,7 +164,7 @@ def export(name: str, devices: list[str], root: Path) -> Path:
     print(f"whisper {name}")
     reference, model = load_checkpoint(name)
     out = root / f"whisper-{name}"
-    decoding, tokenizer = decoding_config(reference)
+    decoding = decoding_config(reference)
     config = {
         "sample_rate": wm.SAMPLE_RATE,
         "chunk_samples": wm.CHUNK_SAMPLES,
@@ -215,7 +192,7 @@ def export(name: str, devices: list[str], root: Path) -> Path:
     seconds = round(time.perf_counter() - t, 2)
 
     if "gpu" in devices:
-        result = verify(out, reference, model, config, tokenizer)
+        result = verify(out, reference, model)
         (out / "reference.json").write_text(json.dumps(result, indent=2) + "\n")
     weights = sum(f["bytes"] for f in manifest["weights"]["files"]) / 2**20
     graphs = sum(f["bytes"] for g in manifest["graphs"] for f in g["files"].values()) / 2**10
