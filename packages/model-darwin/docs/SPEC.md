@@ -4,8 +4,8 @@
 (`transcribe-models`) as compiled Core ML models through `transcribe-coreml`, mostly on the
 Neural Engine ([REC-0017](../../../docs/decisions/REC-0017-coreml-only.md)). Today: OpenAI
 Whisper `tiny.en` to `large-v3-turbo` and `large-v3`, with timestamps; NVIDIA Parakeet TDT
-0.6B v2 and v3; NVIDIA Nemotron 3.5 ASR offline. The crate is empty on targets other than
-macOS.
+0.6B v2 and v3; NVIDIA Nemotron 3.5 ASR offline; Cohere Transcribe. The crate is empty on
+targets other than macOS.
 
 ## Layers
 
@@ -79,10 +79,29 @@ Implements `transcribe_core::Transcriber` for packages of architecture `nemotron
   included), `detected`, `token_times`, `config()` (with the window plan,
   `Config::windows`), `vocab()`.
 
+### `Cohere`
+
+Implements `transcribe_core::Transcriber` for packages of architecture `cohere-asr`
+([cohere-package.md](../../../docs/spec/cohere-package.md),
+[REC-0020](../../../docs/decisions/REC-0020-cohere-transcribe.md)).
+
+- **Construction:** `Cohere::load(dir, CohereOptions)` or `Cohere::from_package`. Loading
+  checks the architecture and Core ML version (1), loads the front end, the encoder segments
+  and the decoder, creates the decoder's state and, with `warmup`, runs every audio length
+  once.
+- **`CohereOptions`:** `warmup` (default `true`), `compute_units` (`None`).
+- **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is one of the
+  14 languages, and `None` means English (the model can't detect it). Audio over 30 s is
+  chunked as the reference does; one segment per chunk (no timestamps); `Translate` is an
+  error: [cohere-decoding.md](spec/cohere-decoding.md).
+- **Errors (`CohereError`):** `CoreMl`, `Audio`, `Package`, `Vocab`, `Unsupported`,
+  `UnsupportedLanguage(code)`, `TranslateUnsupported`.
+- **Also:** `stats()`, `config()` (with the chunk plan, `Config::chunks`), `vocab()`.
+
 ### `AnyModel`
 
 `AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
-manifest's architecture (`Whisper`, `Parakeet` or `Nemotron`) and implements `Transcriber` with
+manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and implements `Transcriber` with
 `AnyError`, plus `stats()`. `LoadOptions` (`warmup`, `compute_units`) maps to each model's
 options.
 
@@ -129,8 +148,9 @@ and load them with `AnyModel::load` ([model-package.md](../../../docs/spec/model
 
 ### Tests
 
-`cargo test` runs the Whisper, Parakeet and Nemotron tests on the exported packages in
-`models/` selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
-`whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b`; `*` for all) and skips them when
+`cargo test` runs the Whisper, Parakeet, Nemotron and Cohere tests on the exported packages
+in `models/` selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
+`whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b`; `cohere-*` for Cohere; `*` for
+all) and skips them when
 none are exported ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)). Each
 package's `reference.json` must be reproduced token for token.

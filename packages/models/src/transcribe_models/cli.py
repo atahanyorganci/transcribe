@@ -3,6 +3,7 @@
     transcribe-export whisper base.en large-v3 [--compression pal6|int8|fp16] [--out models]
     transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--compression pal6|int8|fp16]
     transcribe-export nemotron 3.5-asr-0.6b [--compression pal6|int8|fp16]
+    transcribe-export cohere transcribe-03-2026 [--compression pal6|int8|fp16]
     transcribe-export references models/<package>...
 
 Architecture modules are imported on demand, so their heavy dependencies (PyTorch,
@@ -38,13 +39,20 @@ def _export_nemotron(args: argparse.Namespace) -> None:
         nemotron.export(name, args.out, args.compression)
 
 
+def _export_cohere(args: argparse.Namespace) -> None:
+    from transcribe_models import cohere
+
+    for name in args.models:
+        cohere.export(name, args.out, args.compression)
+
+
 def _write_references(args: argparse.Namespace) -> None:
     import importlib
     import time
 
     from transcribe_models import manifest as manifests
 
-    modules = {"whisper": "whisper", "parakeet-tdt": "parakeet", "nemotron-rnnt": "nemotron"}
+    modules = {"whisper": "whisper", "parakeet-tdt": "parakeet", "nemotron-rnnt": "nemotron", "cohere-asr": "cohere"}
     for directory in args.packages:
         architecture = manifests.read(directory)["architecture"]
         if architecture not in modules:
@@ -71,7 +79,11 @@ def main(argv: list[str] | None = None) -> None:
     nemotron.add_argument("models", nargs="+", choices=["3.5-asr-0.6b"], help="checkpoint names")
     nemotron.set_defaults(run=_export_nemotron)
 
-    for subparser in (whisper, parakeet, nemotron):
+    cohere = architectures.add_parser("cohere", help="Cohere Transcribe (Hugging Face login and accepted terms)")
+    cohere.add_argument("models", nargs="+", choices=["transcribe-03-2026"], help="checkpoint names")
+    cohere.set_defaults(run=_export_cohere)
+
+    for subparser in (whisper, parakeet, nemotron, cohere):
         subparser.add_argument(
             "--out", type=Path, default=paths.models_dir(), help="output directory (default: <repo>/models)"
         )
@@ -79,9 +91,9 @@ def main(argv: list[str] | None = None) -> None:
             "--compression",
             choices=["pal6", "int8", "fp16"],
             default="pal6",
-            help="weights of Whisper's encoder and decoder or Parakeet's and Nemotron's encoder: 6-bit k-means "
-            "palettes (default), int8 per channel, or float16; the last two add a -int8/-fp16 suffix and are "
-            "not covered by the tests",
+            help="weights of Whisper's and Cohere's encoder and decoder, or Parakeet's and Nemotron's encoder: "
+            "6-bit k-means palettes (default), int8 per channel, or float16; the last two add a -int8/-fp16 "
+            "suffix and are not covered by the tests",
         )
 
     references = architectures.add_parser(

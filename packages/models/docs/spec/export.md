@@ -1,10 +1,11 @@
 # Export
 
-How `transcribe-export whisper|parakeet|nemotron` turns a checkpoint into a
+How `transcribe-export whisper|parakeet|nemotron|cohere` turns a checkpoint into a
 [model package](../../../../docs/spec/model-package.md) and checks it. The package
 contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
 [parakeet-package.md](../../../../docs/spec/parakeet-package.md),
-[nemotron-package.md](../../../../docs/spec/nemotron-package.md).
+[nemotron-package.md](../../../../docs/spec/nemotron-package.md),
+[cohere-package.md](../../../../docs/spec/cohere-package.md).
 
 ## Checkpoints and references
 
@@ -28,6 +29,13 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   from its `tokenizer.model`, the prompt dictionary from its config (plus bare codes for
   locales without one), the language tags from the vocabulary; the package ships the
   OpenMDW-1.1 text (`transcribe_models/licenses/`) as a notice.
+- **Cohere Transcribe:** `transcribe-03-2026`, the bfloat16 safetensors of
+  `CohereLabs/cohere-transcribe-03-2026` (Apache-2.0, gated with automatic approval),
+  loaded by transformers: in bfloat16 for conversion (only the converted model's tensors are
+  cast to float32), in float32 with dither off as the reference, in a child process
+  (`reference.cohere`, [REC-0020](../../../../docs/decisions/REC-0020-cohere-transcribe.md)).
+  The vocabulary is the tokenizer's pieces in id order; prompts, special tokens and
+  end-of-text come from the processor.
 
 ## Conversion
 
@@ -35,7 +43,8 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   openai-whisper's own modules for Whisper's encoder and decoder blocks (attention in the
   decoder written out), ports for Parakeet (`parakeet.Frontend`, `Encoder`, `Decoder`) and
   Nemotron (`nemotron.Frontend`, `Encoder` for one window with its caches in and out,
-  `Decoder` over a block of frames).
+  `Decoder` over a block of frames) and Cohere (`cohere.Frontend`, `Encoder` for a segment
+  of layers, the stateful `Decoder`).
   NeMo's modules don't convert: coremltools fails on their shape arithmetic.
 - **Tracing:** `torch.export` (static shapes) for stateless models, `torch.jit.trace` for
   the stateful Whisper decoder (coremltools converts states from TorchScript buffers).
@@ -45,7 +54,8 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   weights once. Whisper has 10, 20 and 30 s functions for large-v3 and large-v3-turbo and
   30 s for the other checkpoints ([REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md));
   Parakeet 15 and 30 s; Nemotron windows of 98, 196 and 392 encoder frames
-  (`window_<N>`). Functions of a multifunction model have no states
+  (`window_<N>`); Cohere 10, 20 and 35 s, with the encoder in four segment models of 12
+  layers. Functions of a multifunction model have no states
   ([MODELS-L-0006](../lessons/MODELS-L-0006-stateful-multifunction.md)): Nemotron's encoder
   takes its caches as inputs and returns them.
 - **Precision and compute units:**
@@ -56,10 +66,11 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   | Encoders | float16 | `--compression` (default 6-bit palettes) | `ane` |
   | Parakeet decoder step | float16 | float16 | `ane` (0.44 ms from Python; the CPU in float32 takes 0.81 ms) |
   | Nemotron decoder (joint over 8 frames) | float16 | float16 | `ane` |
+  | Cohere decoder (stateful) | float16 | `--compression` | `ane` |
   | Whisper decoder | float16 | `--compression` (default 6-bit palettes) | `ane` |
 
 - **Compression** (`--compression`, `package.compress`) of Whisper's encoder and decoder
-  and of Parakeet's and Nemotron's encoders; weights below 2,048 values (norms, biases) stay float16. The
+  and of Parakeet's and Nemotron's encoders, and of Cohere's encoder segments and decoder; weights below 2,048 values (norms, biases) stay float16. The
   default is `pal6`, which has no package name suffix; `int8` and `fp16` packages can be
   exported but no test covers them:
 
@@ -78,6 +89,9 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   (more accurate palettes) are not used: they made the Parakeet encoder 14× slower on the
   Neural Engine ([MODELS-L-0004](../lessons/MODELS-L-0004-palette-channel-scale.md)).
 
+- **Lengths** after k stride-2 stages are computed in one expression from the input length
+  (`ceil(n / 2^k)`): the Neural Engine can drop chained stages
+  ([MODELS-L-0007](../lessons/MODELS-L-0007-ane-chained-floor.md)).
 - **Attention** is written out (matmul, softmax): the Neural Engine fails to compile
   `scaled_dot_product_attention` with a mask that reads a model state
   ([MODELS-L-0003](../lessons/MODELS-L-0003-ane-sdpa-state.md)). Masks add −10000.
@@ -94,16 +108,19 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
    float16, so token-for-token equality isn't expected): JFK, and for Parakeet and Nemotron
    the long-form clip. Nemotron's ports are checked window by window against NeMo's offline
    encoding: encoder output within 1e-3 of its largest value and equal tokens and frames,
-   on JFK and the long-form clip.
+   on JFK and the long-form clip. Cohere's ports against transformers (features, encoder
+   output, JFK tokens), then the Core ML encoder's cross keys against the port's (mean
+   relative difference below 0.15, the last frame below 0.25).
 3. `reference.json`: the twin's transcripts, which the Rust decoder reproduces token for
    token. Whisper: JFK without and with timestamps in 30 s windows and, where the package
    has the short lengths, short windows; the long-form clip with timestamps in the last of
    those modes. Parakeet: JFK without and with timestamps; the long-form clip with and
    without timestamps (chunked). Nemotron: JFK in English without and with timestamps and
    detected with timestamps; the long-form clip in English with timestamps and detected
-   without. `transcribe-export references` rewrites the file from the package's models.
+   without. Cohere: JFK in English and with the default language; the long-form clip. `transcribe-export references` rewrites the file from the package's models.
 
 Every export finishes within 10 minutes on an M4 (Parakeet v3: 173 s; Nemotron: 262 s;
+Cohere: 485 s;
 Whisper large-v3: 385 s; medium and large-v3-turbo about 220 s; verification included). The first load of a
 package's Neural Engine models compiles them (10–67 s),
 [REC-L-0004](../../../../docs/lessons/REC-L-0004-ane-compile-cache.md).

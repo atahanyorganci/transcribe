@@ -8,7 +8,7 @@ which `transcribe-model-darwin` runs from Rust. The package's contract is in
 ```
 src/transcribe_models/
 ├── whisper.py, parakeet.py,  PyTorch ports, Core ML conversion, export, Python twins
-│   nemotron.py
+│   nemotron.py, cohere.py
 ├── decode/                   decoding on the host (windows, sampler, chunks, TDT and RNN-T loops)
 ├── licenses/                 license texts packages must ship (OpenMDW-1.1)
 ├── reference/                openai-whisper and NeMo, checkpoints, test audio

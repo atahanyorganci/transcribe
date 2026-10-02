@@ -118,3 +118,5 @@ Each architecture defines its config, vocabulary kind, model names and signature
   one-step decoder).
 - [`nemotron-rnnt`](nemotron-package.md): NVIDIA Nemotron ASR offline (front end,
   cache-aware windowed encoder and block RNN-T decoder).
+- [`cohere-asr`](cohere-package.md): Cohere Transcribe (front end, encoder segments and
+  stateful decoder).

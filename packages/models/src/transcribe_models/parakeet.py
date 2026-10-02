@@ -73,11 +73,13 @@ def function_name(samples: int) -> str:
 class Weights(torch.nn.Module):
     """NeMo state-dict tensors (float32) as buffers, with names `.` -> `__`."""
 
-    def __init__(self, sd: dict[str, torch.Tensor], prefixes: tuple[str, ...]):
+    def __init__(self, sd: dict[str, torch.Tensor], prefixes: tuple[str, ...], clone: bool = True):
         super().__init__()
         for k, v in sd.items():
             if k.startswith(prefixes) and v.dtype.is_floating_point:
-                self.register_buffer(k.replace(".", "__"), v.detach().float().clone())
+                v = v.detach().float()
+                # Large checkpoints share the source's float32 tensors instead of copying them.
+                self.register_buffer(k.replace(".", "__"), v.clone() if clone else v)
 
     def p(self, name: str) -> torch.Tensor:
         return getattr(self, name.replace(".", "__"))

@@ -5,9 +5,9 @@ use std::path::Path;
 use transcribe_core::{Audio, ModelInfo, TranscribeOptions, Transcriber, Transcript};
 
 use crate::{
-    ComputeUnits, Nemotron, NemotronError, NemotronOptions, Package, PackageError, Parakeet,
-    ParakeetError, ParakeetOptions, Stats, Whisper, WhisperError, WhisperOptions, nemotron,
-    parakeet, whisper,
+    Cohere, CohereError, CohereOptions, ComputeUnits, Nemotron, NemotronError, NemotronOptions,
+    Package, PackageError, Parakeet, ParakeetError, ParakeetOptions, Stats, Whisper, WhisperError,
+    WhisperOptions, cohere, nemotron, parakeet, whisper,
 };
 
 /// Options shared by every architecture; each model maps them to its own.
@@ -38,6 +38,8 @@ pub enum AnyError {
     Parakeet(#[from] ParakeetError),
     #[error(transparent)]
     Nemotron(#[from] NemotronError),
+    #[error(transparent)]
+    Cohere(#[from] CohereError),
     #[error("architecture `{0}` is not supported by this crate")]
     Architecture(String),
 }
@@ -48,6 +50,7 @@ pub enum AnyModel {
     Whisper(Whisper),
     Parakeet(Parakeet),
     Nemotron(Nemotron),
+    Cohere(Cohere),
 }
 
 impl AnyModel {
@@ -78,6 +81,13 @@ impl AnyModel {
                     compute_units: options.compute_units,
                 },
             )?)),
+            cohere::ARCHITECTURE => Ok(Self::Cohere(Cohere::from_package(
+                package,
+                CohereOptions {
+                    warmup: options.warmup,
+                    compute_units: options.compute_units,
+                },
+            )?)),
             other => Err(AnyError::Architecture(other.to_owned())),
         }
     }
@@ -87,6 +97,7 @@ impl AnyModel {
             Self::Whisper(_) => whisper::ARCHITECTURE,
             Self::Parakeet(_) => parakeet::ARCHITECTURE,
             Self::Nemotron(_) => nemotron::ARCHITECTURE,
+            Self::Cohere(_) => cohere::ARCHITECTURE,
         }
     }
 
@@ -96,6 +107,7 @@ impl AnyModel {
             Self::Whisper(m) => m.stats(),
             Self::Parakeet(m) => m.stats(),
             Self::Nemotron(m) => m.stats(),
+            Self::Cohere(m) => m.stats(),
         }
     }
 }
@@ -108,6 +120,7 @@ impl Transcriber for AnyModel {
             Self::Whisper(m) => m.info(),
             Self::Parakeet(m) => m.info(),
             Self::Nemotron(m) => m.info(),
+            Self::Cohere(m) => m.info(),
         }
     }
 
@@ -120,6 +133,7 @@ impl Transcriber for AnyModel {
             Self::Whisper(m) => Ok(m.transcribe(audio, options)?),
             Self::Parakeet(m) => Ok(m.transcribe(audio, options)?),
             Self::Nemotron(m) => Ok(m.transcribe(audio, options)?),
+            Self::Cohere(m) => Ok(m.transcribe(audio, options)?),
         }
     }
 }

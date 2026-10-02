@@ -208,3 +208,7 @@ Decoding strategy decides most of the work; models in the same family share a de
   cache-carrying windowed encoder on the Neural Engine and block greedy RNN-T decoding,
   502 MiB, 28 languages ready for transcription with detection. On an Apple M4 it
   transcribes 11 s in 64 ms and 62 s in 0.49 s, within 0–2 pp of NeMo's float32 WER.
+- 2026-10-02: Cohere Transcribe ([REC-0020](REC-0020-cohere-transcribe.md)): the 2B encoder
+  in four segment models and a stateful decoder, all on the Neural Engine, 1,490 MiB,
+  14 languages (English when none is given). On an Apple M4 it transcribes at RTF 0.024–0.027
+  with transformers' WER (LibriSpeech-20 0.80 %).

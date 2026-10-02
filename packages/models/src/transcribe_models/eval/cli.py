@@ -88,7 +88,12 @@ def main(argv: list[str] | None = None) -> None:
             runs.append(runner.run_package(directory, utterances, language, args.timestamps, True, scoring))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
-            source = "nemo" if checkpoint.startswith(("parakeet-", "nemotron-")) else "openai"
+            if checkpoint.startswith(("parakeet-", "nemotron-")):
+                source = "nemo"
+            elif checkpoint.startswith("cohere-"):
+                source = "transformers"
+            else:
+                source = "openai"
             print(f"  {source}/{checkpoint} …", flush=True)
             runs.append(
                 runner.run_reference(checkpoint, utterances, args.reference_device, language, args.timestamps, scoring)

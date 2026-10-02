@@ -30,11 +30,14 @@ including the openai-whisper reference on the CPU for the largest model, finishe
   with it by long-form decoding; `--short-windows` adds a second run of each Whisper package
   with short encoder windows (only large-v3 and large-v3-turbo have them). Parakeet: always
   whole utterances (chunks above 30 s); `--timestamps` gives sentence segments. Nemotron:
-  encoder windows, prompted with `--language` (`auto`: detected).
+  encoder windows, prompted with `--language` (`auto`: detected). Cohere: chunks over 30 s,
+  in `--language` (`auto`: English).
 - **`--reference`** runs NVIDIA NeMo for Parakeet and Nemotron checkpoints
   (`nemo/<checkpoint>`: float32, CPU, `transcribe` with its default greedy decoding,
   sentence timestamps with `--timestamps`; Nemotron offline with the 1.12 s lookahead,
-  prompted with the language, its language tags dropped), and openai-whisper for Whisper checkpoints (from the manifest's `source`)
+  prompted with the language, its language tags dropped), transformers for Cohere
+  (`transformers/<checkpoint>`: float32, CPU, greedy, its chunking, in a child process), and
+  openai-whisper for Whisper checkpoints (from the manifest's `source`)
   in float32 and greedy:
   - without timestamps, `whisper.decode` in the same fixed 30 s windows;
   - with `--timestamps`, `whisper.transcribe` with temperature 0, no conditioning on

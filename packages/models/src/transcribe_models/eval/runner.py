@@ -116,6 +116,12 @@ def run_package(
         model = Nemotron(directory)
         model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
         short_windows = False
+    elif architecture == "cohere-asr":
+        from transcribe_models.cohere import Cohere
+
+        model = Cohere(directory)
+        model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
+        short_windows = False
     else:
         from transcribe_models.whisper import Whisper
 
@@ -193,10 +199,49 @@ def run_reference(
     Nemotron, openai-whisper for Whisper (below)."""
     if checkpoint.startswith(("parakeet-", "nemotron-")):
         return run_nemo(checkpoint, utterances, timestamps, language, scoring)
+    if checkpoint.startswith("cohere-"):
+        return run_transformers(checkpoint, utterances, language, scoring)
     run = run_whisper(checkpoint, utterances, device, language or "en", timestamps)
     if scoring and scoring != (language or "en"):
         _score(run.results, scoring)
     return run
+
+
+def _transformers_child(queue, audio: list[np.ndarray], language: str) -> None:
+    from transcribe_models.reference import cohere
+
+    processor, model = cohere.load()
+    out = []
+    for samples in audio:
+        start = time.perf_counter()
+        text, tokens = cohere.generate(processor, model, samples, language)
+        out.append((text.strip(), time.perf_counter() - start, sum(len(t) for t in tokens)))
+    queue.put(out)
+
+
+def run_transformers(
+    checkpoint: str, utterances: list[Utterance], language: str | None = "en", scoring: str | None = None
+) -> Run:
+    """Transcribes every utterance with transformers' Cohere Transcribe (float32, CPU, greedy,
+    its chunking above 30 s), in a child process (it doesn't share one with Core ML well)."""
+    import multiprocessing
+
+    from transcribe_models.reference import cohere
+
+    code = language or cohere.DEFAULT_LANGUAGE
+    context = multiprocessing.get_context("spawn")
+    queue = context.Queue()
+    audio = [u.samples() for u in utterances]
+    child = context.Process(target=_transformers_child, args=(queue, audio, code))
+    child.start()
+    out = queue.get()
+    child.join()
+    results = [
+        Result(u.id, u.text, text, len(samples) / SAMPLE_RATE, seconds, tokens)
+        for u, samples, (text, seconds, tokens) in zip(utterances, audio, out, strict=True)
+    ]
+    _score(results, scoring or code)
+    return Run(f"transformers/{checkpoint}", "cpu", results, False)
 
 
 def run_whisper(

@@ -24,28 +24,34 @@ uv workspace.
   - `load(dir, name, function, compute_units)`: a `Runner` whose `predict` keeps every
     input alive and copies the outputs ([MODELS-L-0002](lessons/MODELS-L-0002-coremltools-inputs.md));
     `size(manifest)`, the bytes of a package's models.
-- **`transcribe_models.whisper`, `transcribe_models.parakeet`, `transcribe_models.nemotron`:**
-  per architecture, the PyTorch modules converted, `export(name, root, compression)`,
-  `write_references(out)`, and `Whisper(dir, short_windows=True)` / `Parakeet(dir)` /
-  `Nemotron(dir)`: the Python twins of the Rust decoders on the package's Core ML models
-  ([export.md](spec/export.md)). `nemotron.TorchNemotron` runs the same decoding with the
-  float32 ports, to check them against NeMo.
+- **`transcribe_models.whisper`, `transcribe_models.parakeet`, `transcribe_models.nemotron`,
+  `transcribe_models.cohere`:** per architecture, the PyTorch modules converted,
+  `export(name, root, compression)`, `write_references(out)`, and `Whisper(dir,
+  short_windows=True)` / `Parakeet(dir)` / `Nemotron(dir)` / `Cohere(dir)`: the Python twins
+  of the Rust decoders on the package's Core ML models ([export.md](spec/export.md)).
+  `nemotron.TorchNemotron` and `cohere.TorchCohere` run the same decoding with the float32
+  ports, to check them against the references.
 - **`transcribe_models.decode.whisper`, `transcribe_models.decode.parakeet`,
-  `transcribe_models.decode.nemotron`:** decoding on the host, shared by the twins and
-  specified by [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md),
-  [parakeet-decoding.md](../../model-darwin/docs/spec/parakeet-decoding.md) and
-  [nemotron-decoding.md](../../model-darwin/docs/spec/nemotron-decoding.md): windows,
+  `transcribe_models.decode.nemotron`, `transcribe_models.decode.cohere`:** decoding on the
+  host, shared by the twins and specified by
+  [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md),
+  [parakeet-decoding.md](../../model-darwin/docs/spec/parakeet-decoding.md),
+  [nemotron-decoding.md](../../model-darwin/docs/spec/nemotron-decoding.md) and
+  [cohere-decoding.md](../../model-darwin/docs/spec/cohere-decoding.md): windows,
   prompts, the sampler (`sample`, `SamplerState`) and segments; chunks at quiet points
   (`chunks`, `quietest`), the greedy TDT loop, words and token times; the encoder windows
-  (`windows`, `subsampled`), the block RNN-T loop and language tags. A subclass supplies
-  the model calls (`encode` and `step`, or `encode_window` and `block`).
+  (`windows`, `subsampled`), the block RNN-T loop and language tags; Cohere's chunks
+  (`chunks`), prompt and greedy loop, and its vocabulary (byte fallback, special tokens). A
+  subclass supplies the model calls (`encode` and `step`, or `encode_window` and `block`).
 - **`transcribe_models.reference`:** the test audio (`reference_audio`, `read_wav`,
   `REFERENCE_AUDIO`, `LONG_AUDIO`), the export gate (`SANITY_WER`), and per architecture
   the reference implementation and checkpoint: `reference.whisper` (`load`,
   `decoding_config`), `reference.parakeet` (`load`, `CHECKPOINTS`, `LANGUAGES`, `Dims`,
   `dims_of`, `vocabulary_file`, `punctuation`, `nemo_hypothesis`), `reference.nemotron`
   (the same, plus `ATT_CONTEXT`, `prompts`, `nemo_language`, `language_tags`, `LICENSE`,
-  `license_text`). After NeMo's `transcribe`, the model is put back in eval mode
+  `license_text`), `reference.cohere` (transformers: `load`, `generate`, `REPO`, `Dims`,
+  `dims_of`, `prompts`, `pieces`, `vocabulary_file`, `mel_filters`). After NeMo's
+  `transcribe`, the model is put back in eval mode
   ([MODELS-L-0005](lessons/MODELS-L-0005-nemo-transcribe-train.md)).
 - **`transcribe_models.eval`:** datasets, WER and runners
   ([evaluation.md](spec/evaluation.md)).
@@ -70,6 +76,9 @@ repository. Every run is sized to finish within 10 minutes on the development ma
   Parakeet TDT (`tdt-0.6b-v2`, `tdt-0.6b-v3`) → `models/parakeet-<checkpoint><suffix>`.
 - `transcribe-export nemotron 3.5-asr-0.6b [--compression …] [--out DIR]`: NVIDIA
   Nemotron 3.5 ASR, offline → `models/nemotron-3.5-asr-0.6b<suffix>`.
+- `transcribe-export cohere transcribe-03-2026 [--compression …] [--out DIR]`: Cohere
+  Transcribe → `models/cohere-transcribe-03-2026<suffix>` (gated checkpoint: `hf auth
+  login` and the accepted terms; transformers ≥ 5.4).
 - Each export converts the checkpoint, checks it against the reference and writes
   `reference.json` ([export.md](spec/export.md)). `--compression`: 6-bit palettes by
   default; `int8` and `fp16` packages (suffixes `-int8`, `-fp16`) are not covered by the
@@ -86,7 +95,7 @@ repository. Every run is sized to finish within 10 minutes on the development ma
 [--language CODE|auto] [--timestamps] [--short-windows] [--reference] [--reference-device D]
 [--baseline NAME] [--limit N] [--reports DIR]`: WER (CER for ja, zh and ko), error counts,
 real-time factor and tokens per second for each package, and differences against a
-baseline run with a 95 % interval; `--reference` runs openai-whisper or NeMo
+baseline run with a 95 % interval; `--reference` runs openai-whisper, NeMo or transformers
 ([evaluation.md](spec/evaluation.md), [MODELS-0001](decisions/MODELS-0001-eval-method.md)). Dependencies: the `eval` extra
 (jiwer, soundfile, openai-whisper); datasets download to `testdata/` on first use.
 
@@ -103,7 +112,7 @@ transcription, mean power per unit, joules per transcription, in total and above
 `uv run pytest` (from the repository root): the package writer, loader and compression on
 tiny Core ML models, the host sampler against openai-whisper's logit filters, the host
 greedy TDT and block RNN-T loops against NeMo's label looping, Nemotron's window plan
-against NeMo's encoded length, prompts and language tags, the splitting, chunking and
-timestamp rules,
+against NeMo's encoded length, prompts and language tags, Cohere's chunks, vocabulary and
+greedy loop, the splitting, chunking and timestamp rules,
 WER and normalization, and an evaluation smoke test when `whisper-tiny.en` and
 LibriSpeech are present.

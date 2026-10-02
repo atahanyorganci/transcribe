@@ -13,6 +13,7 @@
 //!   `transcribe-export parakeet`.
 //! - [`Nemotron`]: NVIDIA Nemotron 3.5 ASR (offline), exported with
 //!   `transcribe-export nemotron`.
+//! - [`Cohere`]: Cohere Transcribe, exported with `transcribe-export cohere`.
 //!
 //! [`AnyModel`] loads a package with the implementation for its architecture. Models are
 //! `Send + Sync` handles; Core ML has no thread affinity.
@@ -22,6 +23,7 @@
 #![cfg(target_os = "macos")]
 
 mod any;
+pub mod cohere;
 mod common;
 pub mod nemotron;
 pub mod package;
@@ -30,6 +32,7 @@ mod transducer;
 pub mod whisper;
 
 pub use any::{AnyError, AnyModel, LoadOptions};
+pub use cohere::{Cohere, CohereError, CohereOptions};
 pub use common::Stats;
 pub use nemotron::{Nemotron, NemotronError, NemotronOptions};
 pub use package::{Package, PackageError};
