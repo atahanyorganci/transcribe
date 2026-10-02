@@ -67,8 +67,11 @@ start a stream.
   the audio after the last commit, with timestamps, once per `latency` of new audio (default
   1 s). A segment is committed when the next pass has the same trimmed text at the same
   position and it isn't that pass's last segment (LocalAgreement-2); committed audio is
-  dropped, so passes cover the uncommitted tail only. Errors: `RetranscribeError::Model` or
-  `::Audio`.
+  dropped, so passes cover the uncommitted tail only. A pass is clipped to its audio
+  (segments starting at its end dropped, ends past it clamped): Whisper can time
+  hallucinated text in the padding of a short window. Its errors are the model's (which
+  must convert from `AudioError`), so an offline model's `Stream` can be
+  `Retranscribe<'a, Self>`.
 
 A fast preview with a best-quality final transcript (two passes) is app code: a stream for
 the preview, then `Transcriber::transcribe` on the whole recording.

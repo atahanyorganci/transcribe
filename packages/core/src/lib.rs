@@ -10,7 +10,7 @@ use std::time::Duration;
 pub mod stream;
 
 pub use stream::{
-    Retranscribe, RetranscribeError, StreamOptions, StreamUpdate, StreamingTranscriber,
+    DEFAULT_RETRANSCRIBE_INTERVAL, Retranscribe, StreamOptions, StreamUpdate, StreamingTranscriber,
     TranscriptionStream,
 };
 

@@ -1,13 +1,17 @@
-//! [`AnyModel`]: any package of this crate, loaded by its manifest's architecture.
+//! [`AnyModel`]: any package of this crate, loaded by its manifest's architecture, and its
+//! streams ([`AnyStream`]).
 
 use std::path::Path;
 
-use transcribe_core::{Audio, ModelInfo, TranscribeOptions, Transcriber, Transcript};
+use transcribe_core::{
+    Audio, ModelInfo, Retranscribe, StreamOptions, StreamUpdate, StreamingTranscriber,
+    TranscribeOptions, Transcriber, Transcript, TranscriptionStream,
+};
 
 use crate::{
     Cohere, CohereError, CohereOptions, ComputeUnits, Nemotron, NemotronError, NemotronOptions,
     Package, PackageError, Parakeet, ParakeetError, ParakeetOptions, Stats, Whisper, WhisperError,
-    WhisperOptions, cohere, nemotron, parakeet, whisper,
+    WhisperOptions, cohere, nemotron, nemotron::NemotronStream, parakeet, whisper,
 };
 
 /// Options shared by every architecture; each model maps them to its own.
@@ -101,6 +105,12 @@ impl AnyModel {
         }
     }
 
+    /// Whether the model streams natively (Nemotron's architecture: Nemotron 3.5 ASR,
+    /// Parakeet realtime EOU) rather than by re-transcription ([`Retranscribe`]).
+    pub fn streams_natively(&self) -> bool {
+        matches!(self, Self::Nemotron(_))
+    }
+
     /// Timings of the last transcription.
     pub fn stats(&self) -> Stats {
         match self {
@@ -134,6 +144,52 @@ impl Transcriber for AnyModel {
             Self::Parakeet(m) => Ok(m.transcribe(audio, options)?),
             Self::Nemotron(m) => Ok(m.transcribe(audio, options)?),
             Self::Cohere(m) => Ok(m.transcribe(audio, options)?),
+        }
+    }
+}
+
+impl StreamingTranscriber for AnyModel {
+    type Stream<'a> = AnyStream<'a>;
+
+    /// The model's stream: native for Nemotron's architecture, [`Retranscribe`] for the
+    /// others.
+    fn stream(&mut self, options: &StreamOptions) -> Result<AnyStream<'_>, AnyError> {
+        Ok(match self {
+            Self::Whisper(m) => AnyStream::Whisper(m.stream(options)?),
+            Self::Parakeet(m) => AnyStream::Parakeet(m.stream(options)?),
+            Self::Nemotron(m) => AnyStream::Nemotron(m.stream(options)?),
+            Self::Cohere(m) => AnyStream::Cohere(m.stream(options)?),
+        })
+    }
+}
+
+/// A stream of an [`AnyModel`].
+#[derive(Debug)]
+pub enum AnyStream<'a> {
+    Whisper(Retranscribe<'a, Whisper>),
+    Parakeet(Retranscribe<'a, Parakeet>),
+    Nemotron(NemotronStream<'a>),
+    Cohere(Retranscribe<'a, Cohere>),
+}
+
+impl TranscriptionStream for AnyStream<'_> {
+    type Error = AnyError;
+
+    fn push(&mut self, audio: Audio<'_>) -> Result<StreamUpdate, AnyError> {
+        match self {
+            Self::Whisper(s) => Ok(s.push(audio)?),
+            Self::Parakeet(s) => Ok(s.push(audio)?),
+            Self::Nemotron(s) => Ok(s.push(audio)?),
+            Self::Cohere(s) => Ok(s.push(audio)?),
+        }
+    }
+
+    fn finish(self) -> Result<Transcript, AnyError> {
+        match self {
+            Self::Whisper(s) => Ok(s.finish()?),
+            Self::Parakeet(s) => Ok(s.finish()?),
+            Self::Nemotron(s) => Ok(s.finish()?),
+            Self::Cohere(s) => Ok(s.finish()?),
         }
     }
 }

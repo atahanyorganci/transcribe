@@ -25,7 +25,8 @@ mod vocab;
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use transcribe_core::{
-    Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
+    Audio, AudioError, ModelInfo, Retranscribe, Segment, StreamOptions, StreamingTranscriber, Task,
+    TranscribeOptions, Transcriber, Transcript,
 };
 
 use self::model::Model;
@@ -318,4 +319,16 @@ fn prompt(config: &Config, language: &str, task: Task, timestamps: bool) -> Vec<
         prompt.push(t.no_timestamps);
     }
     prompt
+}
+
+impl StreamingTranscriber for Whisper {
+    type Stream<'a> = Retranscribe<'a, Self>;
+
+    /// An offline model's stream ([`Retranscribe`]): the audio after the last commit is
+    /// transcribed again, with timestamps, once per [`StreamOptions::latency`] of new audio
+    /// (default 1 s), and segments two passes agree on are committed. Whisper passes are long-form decoding with timestamps, so segments are
+    /// Whisper's timestamped segments.
+    fn stream(&mut self, options: &StreamOptions) -> Result<Retranscribe<'_, Self>, WhisperError> {
+        Ok(Retranscribe::new(self, options))
+    }
 }

@@ -129,6 +129,12 @@ Nemotron 0.0079, Parakeet realtime EOU 0.0047.
 negative. A window's encode costs about the same whatever its size up to 14 frames: the
 Neural Engine call dominates.)
 
+Token-for-token equality of streams and offline decoding holds in float32 (the ports). In
+float16 on the Neural Engine, windows of 14 and 98 frames round differently: the package's
+1.12 s stream and its offline decoding (same attention) differ in 5 of JFK's 44 tokens or
+frames, and the 62 s clip's tokens shift after the first difference (404 and 399 tokens).
+The tests reproduce each mode's references; streams are compared with offline by WER.
+
 After an utterance end, Parakeet realtime EOU on the 62 s clip (WER against the clip's
 transcript):
 

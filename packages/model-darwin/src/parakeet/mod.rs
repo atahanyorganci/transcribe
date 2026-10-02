@@ -17,7 +17,8 @@ mod vocab;
 use std::{collections::HashSet, path::Path, sync::Mutex, time::Duration};
 
 use transcribe_core::{
-    Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
+    Audio, AudioError, ModelInfo, Retranscribe, Segment, StreamOptions, StreamingTranscriber, Task,
+    TranscribeOptions, Transcriber, Transcript,
 };
 
 use self::model::Model;
@@ -388,6 +389,17 @@ struct ChunkOutput {
     tokens: Vec<(u32, u32, u32)>,
     encode: Duration,
     decode: Duration,
+}
+
+impl StreamingTranscriber for Parakeet {
+    type Stream<'a> = Retranscribe<'a, Self>;
+
+    /// An offline model's stream ([`Retranscribe`]): the audio after the last commit is
+    /// transcribed again, with timestamps, once per [`StreamOptions::latency`] of new audio
+    /// (default 1 s), and segments two passes agree on are committed. Passes are sentence segments.
+    fn stream(&mut self, options: &StreamOptions) -> Result<Retranscribe<'_, Self>, ParakeetError> {
+        Ok(Retranscribe::new(self, options))
+    }
 }
 
 #[cfg(test)]

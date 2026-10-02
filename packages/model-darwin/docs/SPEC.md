@@ -108,12 +108,26 @@ Implements `transcribe_core::Transcriber` for packages of architecture `cohere-a
   `UnsupportedLanguage(code)`, `TranslateUnsupported`.
 - **Also:** `stats()`, `config()` (with the chunk plan, `Config::chunks`), `vocab()`.
 
+### Streams
+
+Every model implements `transcribe_core::StreamingTranscriber`
+([REC-0012](../../../docs/decisions/REC-0012-streaming-api.md)):
+
+- `Nemotron` natively (`NemotronStream`, [above](#nemotron)): text lags the audio by its
+  chunk, and committed segments are final at sentence or utterance ends.
+- `Whisper`, `Parakeet` and `Cohere` by re-transcription (`Stream<'a> = Retranscribe<'a,
+  Self>`): the audio after the last commit is transcribed again, with timestamps, once per
+  `latency` of new audio (default 1 s), and a segment commits when the next pass agrees on
+  it. A pass costs a transcription of the uncommitted audio. Cohere has no timestamps (one
+  segment per 35 s chunk), so its streams commit nothing before a chunk boundary.
+
 ### `AnyModel`
 
 `AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
-manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and implements `Transcriber` with
-`AnyError`, plus `stats()`. `LoadOptions` (`warmup`, `compute_units`) maps to each model's
-options.
+manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and implements
+`Transcriber` and `StreamingTranscriber` with `AnyError` (streams are `AnyStream`), plus
+`stats()` and `streams_natively()`. `LoadOptions` (`warmup`, `compute_units`) maps to each
+model's options.
 
 ### `Package`
 
@@ -143,6 +157,11 @@ Reads the [model package format](../../../docs/spec/model-package.md).
   machine class first ([REC-L-0003](../../../docs/lessons/REC-L-0003-measurement-noise.md)).
   `--loop SECONDS` transcribes one clip repeatedly for power measurements
   (`transcribe-power`).
+- `examples/stream.rs`: streams a 16 kHz WAV file through any package as if it were live
+  (`--latency <ms>`, `--push <ms>`, `--realtime`, `--language`, `--units`), prints what
+  each push commits and the end of each utterance, and reports push compute time
+  (median, p95, max), RTF, text delay (at each push that adds text, the audio pushed minus
+  the end of the last segment) and commit delay, in audio time.
 
 ### Distributing an app
 

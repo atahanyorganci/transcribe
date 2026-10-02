@@ -19,7 +19,8 @@ mod model;
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use transcribe_core::{
-    Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
+    Audio, AudioError, ModelInfo, Retranscribe, Segment, StreamOptions, StreamingTranscriber, Task,
+    TranscribeOptions, Transcriber, Transcript,
 };
 
 use self::model::Model;
@@ -208,6 +209,18 @@ impl Transcriber for Cohere {
             language: Some(language),
             segments,
         })
+    }
+}
+
+impl StreamingTranscriber for Cohere {
+    type Stream<'a> = Retranscribe<'a, Self>;
+
+    /// An offline model's stream ([`Retranscribe`]): the audio after the last commit is
+    /// transcribed again, with timestamps, once per [`StreamOptions::latency`] of new audio
+    /// (default 1 s), and segments two passes agree on are committed. Cohere has no timestamps: a pass is one segment per
+    /// 35 s chunk, so nothing commits before the audio passes a chunk boundary.
+    fn stream(&mut self, options: &StreamOptions) -> Result<Retranscribe<'_, Self>, CohereError> {
+        Ok(Retranscribe::new(self, options))
     }
 }
 

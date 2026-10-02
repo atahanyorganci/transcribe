@@ -15,6 +15,8 @@
 //!   realtime EOU (offline and streamed), exported with `transcribe-export nemotron`.
 //! - [`Cohere`]: Cohere Transcribe, exported with `transcribe-export cohere`.
 //!
+//! Every model is a [`transcribe_core::StreamingTranscriber`]: Nemotron's architecture
+//! streams natively, the others re-transcribe ([`transcribe_core::Retranscribe`]).
 //! [`AnyModel`] loads a package with the implementation for its architecture. Models are
 //! `Send + Sync` handles; Core ML has no thread affinity.
 //!
@@ -31,7 +33,7 @@ pub mod parakeet;
 mod transducer;
 pub mod whisper;
 
-pub use any::{AnyError, AnyModel, LoadOptions};
+pub use any::{AnyError, AnyModel, AnyStream, LoadOptions};
 pub use cohere::{Cohere, CohereError, CohereOptions};
 pub use common::Stats;
 pub use nemotron::{Nemotron, NemotronError, NemotronOptions, NemotronStream};

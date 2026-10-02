@@ -76,7 +76,12 @@ pub const DEFAULT_RETRANSCRIBE_INTERVAL: Duration = Duration::from_secs(1);
 /// (the same trimmed text at the same position: LocalAgreement-2, as whisper_streaming) and it
 /// is not that pass's last segment, which audio still to come may extend. Committed audio is
 /// dropped, so passes stay short. Models without timestamps (one segment per window) commit
-/// once they produce more than one segment.
+/// once they produce more than one segment. A pass is clipped to its audio: segments that
+/// start at its end are dropped and ends past it are clamped (Whisper can time text in the
+/// padding of a short window).
+///
+/// Its errors are the model's (audio at the wrong sample rate is the model's
+/// [`AudioError`]), so it can be a model's [`StreamingTranscriber::Stream`].
 pub struct Retranscribe<'a, T: Transcriber> {
     model: &'a mut T,
     options: TranscribeOptions,
@@ -127,29 +132,37 @@ impl<'a, T: Transcriber> Retranscribe<'a, T> {
             self.language = transcript.language;
         }
         let offset = Duration::from_secs_f64(self.start as f64 / f64::from(self.rate));
+        let length = Duration::from_secs_f64(self.buffer.len() as f64 / f64::from(self.rate));
         Ok(transcript
             .segments
             .into_iter()
+            .filter(|segment| segment.start < length)
             .map(|segment| Segment {
                 start: segment.start + offset,
-                end: segment.end + offset,
+                end: segment.end.min(length) + offset,
                 ..segment
             })
             .collect())
     }
 }
 
-/// Errors of [`Retranscribe`]: the model's, or audio at the wrong sample rate.
-#[derive(Debug, thiserror::Error)]
-pub enum RetranscribeError<E: std::error::Error + Send + Sync + 'static> {
-    #[error(transparent)]
-    Model(E),
-    #[error(transparent)]
-    Audio(#[from] AudioError),
+impl<T: Transcriber> std::fmt::Debug for Retranscribe<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Retranscribe")
+            .field("model", &self.model.info().name)
+            .field("interval", &self.interval)
+            .field("start", &self.start)
+            .field("buffered", &self.buffer.len())
+            .field("committed", &self.committed.len())
+            .finish_non_exhaustive()
+    }
 }
 
-impl<T: Transcriber> TranscriptionStream for Retranscribe<'_, T> {
-    type Error = RetranscribeError<T::Error>;
+impl<T: Transcriber> TranscriptionStream for Retranscribe<'_, T>
+where
+    T::Error: From<AudioError>,
+{
+    type Error = T::Error;
 
     fn push(&mut self, audio: Audio<'_>) -> Result<StreamUpdate, Self::Error> {
         audio.require_sample_rate(self.rate)?;
@@ -157,7 +170,7 @@ impl<T: Transcriber> TranscriptionStream for Retranscribe<'_, T> {
         self.pending += audio.samples().len();
         let mut update = StreamUpdate::default();
         if self.pending >= self.interval {
-            let segments = self.pass().map_err(RetranscribeError::Model)?;
+            let segments = self.pass()?;
             // Agreement with the previous pass, never including this pass's last segment.
             let agreed = segments
                 .iter()
@@ -184,7 +197,7 @@ impl<T: Transcriber> TranscriptionStream for Retranscribe<'_, T> {
 
     fn finish(mut self) -> Result<Transcript, Self::Error> {
         if self.pending > 0 || !self.tentative.is_empty() {
-            let segments = self.pass().map_err(RetranscribeError::Model)?;
+            let segments = self.pass()?;
             self.committed.extend(segments);
         }
         Ok(Transcript::from_segments(self.committed, self.language))
@@ -205,14 +218,17 @@ mod tests {
     struct Words {
         info: ModelInfo,
         passes: usize,
+        /// Also time a segment in the padding after the audio, and extend the last past it
+        /// (as Whisper can).
+        overshoot: bool,
     }
 
     #[derive(Debug, thiserror::Error)]
-    #[error("never")]
-    struct Never;
+    #[error(transparent)]
+    struct WordsError(#[from] AudioError);
 
     impl Transcriber for Words {
-        type Error = Never;
+        type Error = WordsError;
 
         fn info(&self) -> &ModelInfo {
             &self.info
@@ -222,7 +238,7 @@ mod tests {
             &mut self,
             audio: Audio<'_>,
             options: &TranscribeOptions,
-        ) -> Result<Transcript, Never> {
+        ) -> Result<Transcript, WordsError> {
             assert!(options.timestamps);
             self.passes += 1;
             let samples = audio.samples();
@@ -243,6 +259,18 @@ mod tests {
                     tokens: vec![],
                 });
             }
+            if self.overshoot {
+                let end = Duration::from_millis(samples.len() as u64);
+                if let Some(last) = segments.last_mut() {
+                    last.end += Duration::from_secs(2);
+                }
+                segments.push(Segment {
+                    start: end,
+                    end: end + Duration::from_secs(5),
+                    text: "ghost".into(),
+                    tokens: vec![],
+                });
+            }
             Ok(Transcript::from_segments(
                 segments,
                 options.language.clone(),
@@ -259,6 +287,7 @@ mod tests {
                 translate: false,
             },
             passes: 0,
+            overshoot: false,
         }
     }
 
@@ -314,6 +343,26 @@ mod tests {
     }
 
     #[test]
+    fn clips_passes_to_their_audio() {
+        let mut model = Words {
+            overshoot: true,
+            ..model()
+        };
+        let samples = audio(6);
+        let mut stream = Retranscribe::new(&mut model, &StreamOptions::default());
+        for piece in samples.chunks(250) {
+            let update = stream.push(Audio::new(piece, RATE)).unwrap();
+            for segment in update.committed.iter().chain(&update.tentative) {
+                assert_ne!(segment.text, "ghost");
+                assert!(segment.end <= Duration::from_secs(3));
+            }
+        }
+        let transcript = stream.finish().unwrap();
+        assert_eq!(transcript.text, "w1 w2 w3 w4 w5 w6");
+        assert_eq!(transcript.segments[5].end, Duration::from_secs(3));
+    }
+
+    #[test]
     fn waits_for_the_interval_and_checks_the_sample_rate() {
         let mut model = model();
         let mut stream = Retranscribe::new(&mut model, &StreamOptions::default());
@@ -321,7 +370,10 @@ mod tests {
         let update = stream.push(Audio::new(&samples[..200], RATE)).unwrap();
         assert_eq!(update, StreamUpdate::default()); // less than the 1 s interval: no pass
         let wrong = stream.push(Audio::new(&samples, 16_000));
-        assert!(matches!(wrong, Err(RetranscribeError::Audio(_))));
+        assert!(matches!(
+            wrong,
+            Err(WordsError(AudioError::SampleRate { .. }))
+        ));
         let transcript = stream.finish().unwrap();
         assert_eq!(transcript.text, ""); // 200 samples are less than half a word
         assert_eq!(model.passes, 1);

@@ -10,7 +10,7 @@ behind a platform-independent trait.
 
 | Package                                          | Name                             | Purpose                                                                                       | Spec                                       |
 | ------------------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript`                     | [SPEC](packages/core/docs/SPEC.md)         |
+| [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` and `StreamingTranscriber` traits, `Audio`, `TranscribeOptions`, `Transcript`, the re-transcription stream | [SPEC](packages/core/docs/SPEC.md)         |
 | [`packages/coreml`](packages/coreml)             | `transcribe-coreml` (Rust)       | Safe Rust bindings to Core ML (over `objc2-core-ml`): models, multi-arrays, states             | [SPEC](packages/coreml/docs/SPEC.md)       |
 | [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet, Nemotron, Cohere); loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
 | [`packages/models`](packages/models)             | `transcribe-models` (Python)     | PyTorch ports, Core ML export (`transcribe-export`), evaluation (`transcribe-eval`, `transcribe-power`) | [SPEC](packages/models/docs/SPEC.md)       |
@@ -70,6 +70,8 @@ cargo test --workspace                          # tests whisper-tiny.en, parakee
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
   models/parakeet-tdt-0.6b-v3 testdata/jfk.wav  # any package
 cargo run --release -p transcribe-model-darwin --example bench -- models/parakeet-* models/whisper-*
+cargo run --release -p transcribe-model-darwin --example stream -- \
+  models/nemotron-3.5-asr-0.6b testdata/jfk.wav --latency 320   # as if live; any package
 
 uv run pytest
 nix fmt                                         # alejandra, deadnix, ruff (format + check), …
@@ -95,8 +97,24 @@ let transcript = model.transcribe(Audio::new(&samples_16k_mono, 16_000), &Transc
 println!("{}", transcript.text);
 ```
 
-Segments carry the model's timestamps (`TranscribeOptions::timestamps`, on by default). For
-the options, threading and how to ship an app with downloaded models, see the
+Segments carry the model's timestamps (`TranscribeOptions::timestamps`, on by default).
+
+Audio that arrives as it is spoken streams ([REC-0012](docs/decisions/REC-0012-streaming-api.md)):
+Nemotron and Parakeet realtime EOU natively, the other models by re-transcription.
+
+```rust
+use transcribe_core::{StreamOptions, StreamingTranscriber, TranscriptionStream};
+
+let mut stream = model.stream(&StreamOptions::default())?;
+for chunk in microphone {                   // 16 kHz mono, any length
+    let update = stream.push(Audio::new(&chunk, 16_000))?;
+    show(&update.committed, &update.tentative); // final segments, then the ones that may change
+    if update.end_of_utterance { /* Parakeet realtime EOU: the speaker finished */ }
+}
+let transcript = stream.finish()?;
+```
+
+For the options, threading and how to ship an app with downloaded models, see the
 [`transcribe-model-darwin` spec](packages/model-darwin/docs/SPEC.md).
 
 Model weights have their own licenses: Whisper MIT, Parakeet TDT CC-BY-4.0 (attribution:

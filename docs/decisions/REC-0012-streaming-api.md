@@ -69,7 +69,25 @@ dependencies, and apps can forward updates to callbacks or channels themselves.
 
 ## Evidence
 
-No measurements yet. FluidVoice's `TranscriptionProvider` protocol (evidence of
+Streams of the 62 s clip in 100 ms pushes on an Apple M4 (`examples/stream`; commit delay:
+the audio pushed when a segment commits minus its end, in audio time). Re-transcription at
+the default 1 s interval; a pass transcribes the uncommitted audio, so its cost grows with
+it. Native streams in [REC-0021](REC-0021-cache-aware-streams.md).
+
+| Package | Stream | RTF | Push p95 / max | Commit delay median / max |
+|---|---|---|---|---|
+| `whisper-tiny.en` | re-transcription | 0.045 | 38 / 291 ms | 2.04 / 6.20 s |
+| `parakeet-tdt-0.6b-v3` | re-transcription | 0.047 | 44 / 123 ms | 1.92 / 4.84 s |
+| `whisper-large-v3-turbo` | re-transcription | 0.296 | 243 / 1,124 ms | 3.96 / 6.36 s |
+| `nemotron-3.5-asr-0.6b` | native, 320 ms | 0.032 | 12 / 15 ms | 0.22 s (two sentence ends; text 0.08 s behind) |
+| `parakeet-realtime-eou-120m` | native, 160 ms | 0.016 | 3 / 5 ms | 0.60 / 0.82 s (at `<EOU>`; text 0.04 s behind) |
+
+Re-transcription shows new text once per pass, and commits a segment one pass after the
+next one starts (LocalAgreement-2). Whisper times hallucinated text in the padding of short
+passes (large-v3-turbo on the clip's first 5 s: a repeated sentence at 4.82–20.98 s), so
+the adapter clips passes to their audio.
+
+FluidVoice's `TranscriptionProvider` protocol (evidence of
 [REC-0010](REC-0010-model-set.md)) has `transcribeStreaming` (fast pass for the live preview)
 and `transcribeFinal` (best quality, e.g. vocabulary rescoring when recording stops) on
 16 kHz mono samples, plus word timings and whole-file transcription. Its streaming models
