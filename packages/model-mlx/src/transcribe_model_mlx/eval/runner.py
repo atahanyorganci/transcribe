@@ -143,7 +143,7 @@ def run_package(
     return Run(name, device, results, timestamps)
 
 
-def run_nemo(checkpoint: str, utterances: list[Utterance], timestamps: bool = False) -> Run:
+def run_nemo(checkpoint: str, utterances: list[Utterance], timestamps: bool = False, language: str = "en") -> Run:
     """Transcribes every utterance with NVIDIA NeMo (float32, CPU, its default greedy
     decoding, whole utterances); segments from its sentence timestamps."""
     from transcribe_model_mlx.export import parakeet
@@ -160,7 +160,7 @@ def run_nemo(checkpoint: str, utterances: list[Utterance], timestamps: bool = Fa
         if timestamps:
             result.segments = [(s["start"], s["end"]) for s in hyp.timestamp["segment"]]
         results.append(result)
-    _score(results, "en")
+    _score(results, language)
     return Run(f"nemo/{checkpoint}", "cpu", results, timestamps)
 
 
@@ -170,7 +170,7 @@ def run_reference(
     """The reference implementation for a package's checkpoint: NeMo for Parakeet,
     openai-whisper for Whisper (below)."""
     if checkpoint.startswith("parakeet-"):
-        return run_nemo(checkpoint, utterances, timestamps)
+        return run_nemo(checkpoint, utterances, timestamps, language)
     return run_whisper(checkpoint, utterances, device, language, timestamps)
 
 
