@@ -258,13 +258,20 @@ def convert(module: torch.nn.Module, example: tuple, inputs: list, outputs: list
     return out
 
 
-def convert_models(nemo, tmp: Path, decoder_units: str) -> list[cpkg.Model]:
+# Package name suffix per encoder compression (`coreml.package.COMPRESSION`).
+SUFFIX = {"fp16": "", "int8": "-int8", "pal6": "-pal6"}
+
+
+def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "fp16") -> list[cpkg.Model]:
+    """The three models; `compression` applies to the encoder (the decoder step is 33 MB and
+    limited by per-call latency, so it stays float16)."""
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
     dims = mlx_export.dims_of(nemo)
     durations = tuple(int(d) for d in nemo.cfg.decoding.durations)
     i32 = np.int32
     frontends, encoders = {}, {}
     frontend, encoder = Frontend(sd), Encoder(sd, dims)
+    palettes = cpkg.KMeansPalettes(6)
     for samples in AUDIO_BUCKETS:
         name = function_name(samples)
         frames = pm.mel_frames(samples)
@@ -286,6 +293,9 @@ def convert_models(nemo, tmp: Path, decoder_units: str) -> list[cpkg.Model]:
             [ct.TensorType("enc", dtype=np.float32), ct.TensorType("enc_length", dtype=i32)],
             ct.precision.FLOAT16,
             tmp / f"encoder_{samples}.mlpackage",
+        )
+        encoders[name] = cpkg.compress(
+            encoders[name], tmp / f"encoder_{samples}-{compression}.mlpackage", compression, palettes
         )
     state = (dims.pred_layers, 1, dims.pred_hidden)
     decoder = convert(
@@ -314,7 +324,13 @@ def convert_models(nemo, tmp: Path, decoder_units: str) -> list[cpkg.Model]:
     names = list(frontends)
     return [
         cpkg.Model("frontend", cpkg.save_multifunction(frontends, tmp / "frontend.mlpackage"), "cpu", names),
-        cpkg.Model("encoder", cpkg.save_multifunction(encoders, tmp / "encoder.mlpackage"), "ane", names),
+        cpkg.Model(
+            "encoder",
+            cpkg.save_multifunction(encoders, tmp / "encoder.mlpackage"),
+            "ane",
+            names,
+            cpkg.COMPRESSION[compression],
+        ),
         cpkg.Model("decoder", decoder, decoder_units),
     ]
 
@@ -472,10 +488,11 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
 
 
-def export(name: str, root: Path, decoder_units: str = "ane") -> Path:
-    """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name>-coreml`,
-    verifies it against NeMo and writes `reference.json`."""
-    package_name = f"parakeet-{name}-coreml"
+def export(name: str, root: Path, compression: str = "fp16", decoder_units: str = "ane") -> Path:
+    """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name>-coreml<suffix>`
+    (`SUFFIX` of the encoder's `compression`), verifies it against NeMo and writes
+    `reference.json`."""
+    package_name = f"parakeet-{name}-coreml{SUFFIX[compression]}"
     print(package_name)
     nemo = mlx_export.load_reference(name)
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
@@ -484,7 +501,7 @@ def export(name: str, root: Path, decoder_units: str = "ane") -> Path:
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        models = convert_models(nemo, tmp, decoder_units)
+        models = convert_models(nemo, tmp, decoder_units, compression)
         vocab = mlx_export.vocabulary_file(name, tmp / "vocab.sentencepiece")
         pieces = vocab.read_text(encoding="utf-8").split("\n")[:-1]
         config = {

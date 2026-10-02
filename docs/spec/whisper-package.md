@@ -80,14 +80,15 @@ A [Core ML package](model-package.md#core-ml-packages) with three models, writte
   - `encoder` (float16, `ane`): `mel -> (cross_k, cross_v)`, each
     `[n_text_layer, n / 320, n_text_state]` float16; inputs shorter than 30 s use the first
     `n / 320` positional embeddings.
-  - `decoder` (float16, `ane`; weights int8 per output channel, or float16 in `-fp16`
-    packages), stateful, one token per call: `(token [1, 1] i32, offset [1] i32,
+  - `decoder` (float16, `ane`), stateful, one token per call: `(token [1, 1] i32, offset [1] i32,
     cross_mask [1, 1, 1, n_audio_ctx] f16) -> logits [1, n_vocab] f16`. States (float16):
     `k_cache`, `v_cache` `[n_text_layer, n_text_ctx, n_text_state]`, written at `offset`,
     attention causal over `position <= offset`; `cross_k`, `cross_v` `[n_text_layer,
     n_audio_ctx, n_text_state]`, which the caller fills from the encoder (the first
     `n / 320` frames) before decoding a window. `cross_mask` is added to the
     cross-attention scores: 0 for the window's frames, −10000 for the rest.
+- **Weights** of the encoder and decoder: int8 per output channel, or float16 in `-fp16`
+  packages, or 6-bit palettes per tensor in `-pal6` packages (the manifest's `compression`).
 - No sampler model: Whisper's rules run on the host
   ([whisper-decoding.md](../../packages/model-darwin/docs/spec/whisper-decoding.md#core-ml-packages)).
 - **Exporter tests:** `reference.json` cases have `"device": "coreml"`, for 30 s and short

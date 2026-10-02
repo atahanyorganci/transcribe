@@ -34,7 +34,8 @@ It is a member of the repository's uv workspace and pins the MLX that the Rust s
   ([coreml-export.md](spec/coreml-export.md)).
   - `coreml.package`: `write(out, …, models=[Model(name, package, compute_units,
     functions, compression)])` compiles `.mlpackage`s into a Core ML package;
-    `save_multifunction`; `load(dir, name, function, compute_units)` returns a `Runner`,
+    `save_multifunction`; `compress(package, out, compression, palettes)` with
+    `COMPRESSION` and `KMeansPalettes` (cached k-means for multifunction models); `load(dir, name, function, compute_units)` returns a `Runner`,
     whose `predict` keeps every input alive
     ([MODEL-MLX-L-0002](lessons/MODEL-MLX-L-0002-coremltools-inputs.md)).
   - `coreml.parakeet`, `coreml.whisper`: the PyTorch modules converted, `export(name,
@@ -68,9 +69,11 @@ repository. Every run is sized to finish within 10 minutes on the development ma
   `tdt-0.6b-v3`), writes `models/parakeet-<checkpoint><suffix>` with GPU graphs, verifies it
   against NeMo and writes `reference.json` ([parakeet-export.md](spec/parakeet-export.md),
   [REC-0014](../../../docs/decisions/REC-0014-parakeet-precisions.md)).
-- `transcribe-export whisper|parakeet <checkpoint>... --coreml [--decoder-compression
-  int8|fp16]`: writes a Core ML package `models/<arch>-<checkpoint>-coreml` instead,
-  verified against the reference by word error rate ([coreml-export.md](spec/coreml-export.md)).
+- `transcribe-export whisper|parakeet <checkpoint>... --coreml [--compression
+  fp16|int8|pal6]`: writes a Core ML package `models/<arch>-<checkpoint>-coreml<suffix>`
+  instead, verified against the reference by word error rate; `--compression` sets the
+  weights of Whisper's encoder and decoder (default `int8`) or Parakeet's encoder (default
+  `fp16`) ([coreml-export.md](spec/coreml-export.md)).
 - `transcribe-export references <package>...`: rewrites `reference.json` from a package's
   graphs or Core ML models, without the checkpoint (either architecture).
 - Dependencies: the `whisper` extra (openai-whisper, which brings PyTorch) and the

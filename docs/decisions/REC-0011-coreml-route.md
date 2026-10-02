@@ -76,9 +76,12 @@ Pending the user's review: proposed, not accepted.
   runtimes, and the OS's compiled-model cache adds disk use outside the package.
 - Parakeet's chunking now cuts at quiet points for both runtimes
   ([DARWIN-L-0002](../../packages/model-darwin/docs/lessons/DARWIN-L-0002-parakeet-window-edges.md)).
-- Follow-ups: Core ML exports of the other sizes (turbo, Parakeet v2), a faster Whisper
-  decoder step (4-bit weights the Neural Engine compiles), and FluidAudio-style smaller
-  encoders (6-bit palettes) are not done.
+- Weights can be compressed at export (`--compression fp16|int8|pal6`; evidence below):
+  6-bit k-means palettes, as FluidVoice ships, cut Parakeet to 475 MiB and Whisper large-v3
+  to 1,111 MiB at unchanged word error rate, and make Whisper's decoder step 12 % faster.
+  The default compression per architecture is still to be chosen.
+- Follow-ups: Core ML exports of the other sizes (turbo, Parakeet v2), and a Whisper
+  decoder step below MLX q4's (4-bit weights the Neural Engine compiles), are not done.
 
 ## Evidence
 
@@ -187,3 +190,42 @@ Options measured and not taken (same machine):
 | Whisper decoder, 4-bit uniform palettes per 16 output channels | 17.6 ms per step, but large-v3 transcribes JFK as "andSSSS…" |
 | Whisper decoder, 4-bit k-means palettes | 17.7 ms per step; the palettization alone takes 8 minutes |
 | Whisper decoder, int4 per block of 32 | fails to compile for the Neural Engine (error −14); 21.4 ms on the GPU |
+
+### Weight compression, 2026-10-01
+
+Same machine and methods. `--compression` applies to Whisper's encoder and decoder and to
+Parakeet's encoder (its 33 MB decoder step stays float16): `int8` is linear symmetric per
+output channel, `pal6` 6-bit k-means palettes per tensor (coremltools' kmeans1d, as
+FluidAudio's Parakeet encoder: 64-entry tables, 437 MB). From here on,
+`whisper-large-v3-coreml` has an int8 encoder too (the tables above had a float16 encoder).
+
+Parakeet TDT v3 (encoder compression):
+
+| | float16 | int8 | pal6 |
+|---|---|---|---|
+| Package size | 1,204 MiB | 622 MiB | 475 MiB |
+| WER, LibriSpeech-20 | 1.80 % | 1.60 % | 1.00 % |
+| WER, FLEURS de / fr / es | 4.74 / 10.32 / 5.08 % | 5.21 / 9.92 / 4.69 % | 5.69 / 9.92 / 5.47 % |
+| Encoder, 15 s (Python) | 27.0 ms | 26.9 ms | 25.9 ms |
+| Encoder output vs float32 PyTorch, mean relative error (JFK) | 0.027 | 0.038 | 0.161 |
+| Export time | 78 s | 106 s | 173 s |
+
+Whisper large-v3 (encoder and decoder compression):
+
+| | int8 | pal6 | before: float16 encoder, int8 decoder | MLX q8 |
+|---|---|---|---|---|
+| Package size | 1,480 MiB | 1,111 MiB | 2,188 MiB | 1,576 MiB |
+| WER, LibriSpeech-20, 30 s / short windows | 1.80 / 0.80 % | 1.40 / 0.80 % | 1.80 / 0.80 % | 1.80 / 0.80 % |
+| WER, FLEURS de / fr / es, 30 s windows | 4.74 / 10.71 / 4.30 % | 3.79 / 11.11 / 4.30 % | 4.74 / 10.71 / 4.30 % | 4.74 / 10.71 / 4.30 % |
+| Encoder ms per window (20 and 30 s) | 349 | 338 | 404 | 605 |
+| Decoder ms per token | 23.6 | 20.7 | 23.6 | 18.2 |
+| RTF, JFK / 62 s | 0.085 / 0.101 | 0.078 / 0.090 | 0.089 / 0.104 | 0.090 / 0.095 |
+| Load, cached / first | 1.3 s / 44 s | 1.3 s / 67 s | 1.5–2.3 s / 55 s | 2.7 s |
+| Export time | 222 s | 385 s | — | — |
+
+Compression options measured and not taken (Parakeet encoder, 15 s, Neural Engine):
+
+| Option | Size | Encoder | Mean relative error |
+|---|---|---|---|
+| 4-bit k-means palettes per tensor | 284 MiB | 25.8 ms | 0.625 |
+| 6-bit palettes with per-channel scales | 478 MiB | 382 ms (14× slower, [MODEL-MLX-L-0004](../../packages/model-mlx/docs/lessons/MODEL-MLX-L-0004-palette-channel-scale.md)) | 0.092 |

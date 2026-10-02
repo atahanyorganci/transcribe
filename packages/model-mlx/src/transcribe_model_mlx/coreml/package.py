@@ -14,12 +14,14 @@ Each model records the compute units the exporter chose for it (`cpu`, `gpu`, `a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import coremltools as ct
+import coremltools.optimize.coreml as cto
 import numpy as np
 
 from transcribe_model_mlx.package import FORMAT, file_entry
@@ -46,6 +48,59 @@ class Model:
     functions: list[str] = field(default_factory=list)
     # Weight compression, e.g. `int8 per-channel`; None for float16/float32 weights.
     compression: str | None = None
+
+
+# Weight compression of a converted model: name -> description recorded in the manifest.
+# The encoders are compute-bound on the Neural Engine, so compression shrinks them without
+# changing their speed; a Whisper decoder step reads all its weights, so it gets faster.
+COMPRESSION = {
+    "fp16": None,
+    "int8": "int8 linear symmetric per output channel",
+    "pal6": "6-bit k-means palettes per tensor",
+}
+
+
+class KMeansPalettes:
+    """`lut_function` for coremltools' custom palettization: its own 1-D k-means (kmeans1d,
+    deterministic, what `mode="kmeans"` runs per tensor), cached by tensor contents, so
+    the functions of a multifunction model, which share their weights, are clustered once
+    (coremltools can't palettize a multifunction model, and per-tensor k-means doesn't use
+    `num_kmeans_workers`)."""
+
+    def __init__(self, nbits: int):
+        self.nbits = nbits
+        self.cache: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+    def __call__(self, weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        from coremltools.models.neural_network.quantization_utils import _get_kmeans_lookup_table_and_weight
+
+        key = (weight.dtype.str, weight.shape, hashlib.sha256(weight.tobytes()).digest())
+        if key not in self.cache:
+            lut, indices = _get_kmeans_lookup_table_and_weight(self.nbits, weight)
+            self.cache[key] = (lut.astype(weight.dtype), indices.astype(np.uint8))
+        return self.cache[key]
+
+
+def compress(package: Path, out: Path, compression: str, palettes: KMeansPalettes | None = None) -> Path:
+    """`package` with its weights compressed (`COMPRESSION`), saved to `out` (and `package`
+    deleted); `package` itself for `fp16`. Weights of fewer than 2,048 values (norms, biases)
+    stay float16. Pass one `palettes` to every function of a multifunction model."""
+    if compression not in COMPRESSION:
+        raise ValueError(f"unknown compression {compression!r} (choose from {sorted(COMPRESSION)})")
+    if compression == "fp16":
+        return package
+    model = ct.models.MLModel(str(package), skip_model_load=True)
+    if compression == "int8":
+        config = cto.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8", granularity="per_channel")
+        compressed = cto.linear_quantize_weights(model, cto.OptimizationConfig(global_config=config))
+    else:
+        config = cto.OpPalettizerConfig(
+            mode="custom", lut_function=palettes or KMeansPalettes(6), granularity="per_tensor"
+        )
+        compressed = cto.palettize_weights(model, cto.OptimizationConfig(global_config=config))
+    compressed.save(str(out))
+    shutil.rmtree(package)  # large models: keep only one copy on disk
+    return out
 
 
 def save_multifunction(packages: dict[str, Path], out: Path) -> Path:

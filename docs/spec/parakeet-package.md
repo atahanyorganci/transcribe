@@ -89,7 +89,9 @@ A [Core ML package](model-package.md#core-ml-packages) with three models, writte
     (the STFT as a convolution with the windowed Fourier basis), zero past `mel_length`.
   - `encoder` (float16, `ane`): `(mel, mel_length) -> (enc [1, T, joint_hidden] f32,
     enc_length [1] i32)`: subsampling, conformer layers and the joint's encoder projection,
-    masked to the valid length like the MLX graph.
+    masked to the valid length like the MLX graph. Weights float16, or compressed (the
+    manifest's `compression`): int8 per output channel (`-int8` packages) or 6-bit palettes
+    per tensor (`-pal6`).
   - `decoder` (float16, `ane`): one greedy TDT step, `(enc [1, joint_hidden] f32,
     label [1] i32, h, c [layers, 1, pred_hidden] f32) -> (token [1] i32, duration [1] i32,
     h_out, c_out)`: the prediction network on `label` with state `(h, c)`, the joint on one

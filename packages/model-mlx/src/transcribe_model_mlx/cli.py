@@ -1,9 +1,9 @@
 """`transcribe-export`: exports checkpoints as model packages.
 
     transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models] [--bits 8] [--dtype float16]
-    transcribe-export whisper large-v3 --coreml [--decoder-compression int8|fp16]
+    transcribe-export whisper large-v3 --coreml [--compression int8|pal6|fp16]
     transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--out models] [--bits 8] [--dtype float16]
-    transcribe-export parakeet tdt-0.6b-v3 --coreml
+    transcribe-export parakeet tdt-0.6b-v3 --coreml [--compression fp16|int8|pal6]
     transcribe-export references models/<package>...
 
 `--coreml` writes Core ML packages (`transcribe_model_mlx.coreml`) instead of MLX ones.
@@ -25,7 +25,7 @@ def _export_whisper(args: argparse.Namespace) -> None:
         from transcribe_model_mlx.coreml import whisper as coreml_whisper
 
         for name in args.models:
-            coreml_whisper.export(name, args.out, args.decoder_compression)
+            coreml_whisper.export(name, args.out, args.compression or "int8")
         return
     from transcribe_model_mlx.export import whisper
 
@@ -47,7 +47,7 @@ def _export_parakeet(args: argparse.Namespace) -> None:
         from transcribe_model_mlx.coreml import parakeet as coreml_parakeet
 
         for name in args.models:
-            coreml_parakeet.export(name, args.out)
+            coreml_parakeet.export(name, args.out, args.compression or "fp16")
         return
     from transcribe_model_mlx.export import parakeet
 
@@ -99,12 +99,6 @@ def main(argv: list[str] | None = None) -> None:
     whisper.add_argument("--bits", type=int, choices=[4, 8], help="quantize linear layers and the token embedding")
     whisper.add_argument("--group-size", type=int, default=64, choices=[32, 64, 128], help="quantization group size")
     whisper.add_argument("--keep-embedding", action="store_true", help="do not quantize the token embedding")
-    whisper.add_argument(
-        "--decoder-compression",
-        default="int8",
-        choices=["int8", "fp16"],
-        help="Core ML decoder weights (default int8; fp16 adds a -fp16 suffix)",
-    )
     whisper.set_defaults(run=_export_whisper)
 
     whisper.add_argument(
@@ -130,6 +124,13 @@ def main(argv: list[str] | None = None) -> None:
             "--coreml",
             action="store_true",
             help="write a Core ML package (Neural Engine; needs the coreml extra) instead of an MLX one",
+        )
+        subparser.add_argument(
+            "--compression",
+            choices=["fp16", "int8", "pal6"],
+            help="Core ML weights: float16, int8 per channel, or 6-bit k-means palettes (Whisper: encoder "
+            "and decoder, default int8; Parakeet: encoder, default fp16). Names other than the default "
+            "get a -<compression> suffix",
         )
 
     references = architectures.add_parser(

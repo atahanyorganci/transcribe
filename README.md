@@ -52,7 +52,7 @@ uv run transcribe-export whisper tiny.en tiny   # also: base small medium large-
 uv run transcribe-export whisper large-v3-turbo --bits 8   # -> whisper-large-v3-turbo-q8 (also --dtype float16, --bits 4)
 uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 --bits 8   # -> parakeet-tdt-0.6b-v3-q8 (GPU only)
 uv run transcribe-export parakeet tdt-0.6b-v3 --coreml   # -> parakeet-tdt-0.6b-v3-coreml (Neural Engine)
-uv run transcribe-export whisper large-v3 --coreml       # -> whisper-large-v3-coreml
+uv run transcribe-export whisper large-v3 --coreml --compression pal6   # -> whisper-large-v3-coreml-pal6 (6-bit; also int8, fp16)
 
 # Word error rate on LibriSpeech (downloaded to testdata/), optionally against the reference.
 uv run transcribe-eval models/whisper-small models/whisper-small-q8 --baseline whisper-small [--reference]

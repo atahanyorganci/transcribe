@@ -59,8 +59,10 @@ Package contents (Apple M4 exports, coremltools 9.0):
 | Package | Models (compute units, functions) | Size |
 |---|---|---|
 | `parakeet-tdt-0.6b-v3-coreml` | frontend (cpu, 15/30 s), encoder (ane, 15/30 s), decoder (ane) | 1,204 MiB |
-| `whisper-large-v3-coreml` | frontend (cpu, 10/20/30 s), encoder (ane, 10/20/30 s), decoder (ane, int8) | 2,188 MiB |
-| `whisper-tiny-coreml` | the same | 47 MiB |
+| `parakeet-tdt-0.6b-v3-coreml-int8` / `-pal6` | the same, encoder int8 / 6-bit palettes | 622 / 475 MiB |
+| `whisper-large-v3-coreml` | frontend (cpu, 10/20/30 s), encoder (ane, 10/20/30 s), decoder (ane); encoder and decoder int8 | 1,480 MiB |
+| `whisper-large-v3-coreml-pal6` | the same, 6-bit palettes | 1,111 MiB |
+| `whisper-tiny-coreml` | as `whisper-large-v3-coreml` (exported before the encoder was compressed: float16 encoder) | 47 MiB |
 
 Multifunction models store shared weights once: Parakeet's encoder with 15, 30 and 60 s
 functions took 1.3 GB on disk against 1.2 GB for one function.

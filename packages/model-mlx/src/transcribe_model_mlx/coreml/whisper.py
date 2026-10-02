@@ -33,7 +33,6 @@ import time
 from pathlib import Path
 
 import coremltools as ct
-import coremltools.optimize.coreml as cto
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -181,23 +180,18 @@ def _exported(module: torch.nn.Module, example: tuple):
         return torch.export.export(module.eval(), example).run_decompositions({})
 
 
-# Decoder weight compression: name -> (coremltools config, manifest description, package
-# suffix). The decoder reads all its weights for every token; on an M4's Neural Engine a
-# large-v3 step takes 34 ms in float16 and 22 ms with int8. Not offered: 4-bit uniform
-# palettes per 16 output channels (17.6 ms, but large-v3 transcribes JFK as "andSSSS…"), and
-# int4 per block of 32 inputs (the Neural Engine fails to compile it; 21 ms on the GPU).
-DECODER_COMPRESSION = {
-    "fp16": (None, None, "-fp16"),
-    "int8": (
-        cto.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8", granularity="per_channel"),
-        "int8 linear symmetric per-channel",
-        "",
-    ),
-}
+# Package name suffix per weight compression of the encoder and decoder
+# (`coreml.package.COMPRESSION`). The decoder reads all its weights for every token; on an
+# M4's Neural Engine a large-v3 step takes 34 ms in float16 and 22 ms with int8. Not offered:
+# 4-bit uniform palettes per 16 output channels (17.6 ms, but large-v3 transcribes JFK as
+# "andSSSS…"), and int4 per block of 32 inputs (the Neural Engine fails to compile it).
+SUFFIX = {"int8": "", "fp16": "-fp16", "pal6": "-pal6"}
 
 
-def convert_models(reference: whisper.Whisper, tmp: Path, decoder_compression: str = "int8") -> list[cpkg.Model]:
+def convert_models(reference: whisper.Whisper, tmp: Path, compression: str = "int8") -> list[cpkg.Model]:
+    """The three models; `compression` applies to the encoder and the decoder."""
     d = reference.dims
+    palettes = cpkg.KMeansPalettes(6)
     for p in reference.parameters():
         p.requires_grad_(False)
     frontends, encoders = {}, {}
@@ -217,6 +211,9 @@ def convert_models(reference: whisper.Whisper, tmp: Path, decoder_compression: s
             [ct.TensorType("cross_k", dtype=np.float16), ct.TensorType("cross_v", dtype=np.float16)],
             ct.precision.FLOAT16,
             tmp / f"encoder_{samples}.mlpackage",
+        )
+        encoders[name] = cpkg.compress(
+            encoders[name], tmp / f"encoder_{samples}-{compression}.mlpackage", compression, palettes
         )
     # States need the TorchScript frontend.
     i32 = torch.int32
@@ -240,19 +237,13 @@ def convert_models(reference: whisper.Whisper, tmp: Path, decoder_compression: s
         tmp / "decoder.mlpackage",
         states=[state("k_cache", cache), state("v_cache", cache), state("cross_k", cross), state("cross_v", cross)],
     )
-    config, compression, _ = DECODER_COMPRESSION[decoder_compression]
-    if config is not None:
-        compress = cto.palettize_weights if isinstance(config, cto.OpPalettizerConfig) else cto.linear_quantize_weights
-        compressed = compress(
-            ct.models.MLModel(str(decoder), skip_model_load=True), cto.OptimizationConfig(global_config=config)
-        )
-        decoder = tmp / f"decoder-{decoder_compression}.mlpackage"
-        compressed.save(str(decoder))
+    decoder = cpkg.compress(decoder, tmp / f"decoder-{compression}.mlpackage", compression, palettes)
     names = list(frontends)
+    description = cpkg.COMPRESSION[compression]
     return [
         cpkg.Model("frontend", cpkg.save_multifunction(frontends, tmp / "frontend.mlpackage"), "cpu", names),
-        cpkg.Model("encoder", cpkg.save_multifunction(encoders, tmp / "encoder.mlpackage"), "ane", names),
-        cpkg.Model("decoder", decoder, "ane", compression=compression),
+        cpkg.Model("encoder", cpkg.save_multifunction(encoders, tmp / "encoder.mlpackage"), "ane", names, description),
+        cpkg.Model("decoder", decoder, "ane", compression=description),
     ]
 
 
@@ -500,19 +491,19 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
 
 
-def export(name: str, root: Path, decoder_compression: str = "int8") -> Path:
+def export(name: str, root: Path, compression: str = "int8") -> Path:
     """Exports checkpoint `name` (e.g. `large-v3`) to `root/whisper-<name>-coreml<suffix>`
-    (the suffix names a decoder compression other than int8), verifies it against
-    openai-whisper and writes `reference.json`."""
+    (`SUFFIX` of the weights' `compression`), verifies it against openai-whisper and writes
+    `reference.json`."""
     import gc
 
-    package_name = f"whisper-{name}-coreml{DECODER_COMPRESSION[decoder_compression][2]}"
+    package_name = f"whisper-{name}-coreml{SUFFIX[compression]}"
     print(package_name)
     reference = whisper.load_model(name, device="cpu").float().eval()
     out = root / package_name
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
-        models = convert_models(reference, Path(tmp), decoder_compression)
+        models = convert_models(reference, Path(tmp), compression)
         config = {
             "sample_rate": wm.SAMPLE_RATE,
             "chunk_samples": wm.CHUNK_SAMPLES,
