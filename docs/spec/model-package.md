@@ -1,9 +1,8 @@
-# Model package format (format 2)
+# Model package format (format 3)
 
 The contract between the exporters that write model packages (`transcribe-models`) and
 the runtimes that read them (`transcribe-model-darwin`). Why the format looks like this:
-[REC-0002](../decisions/REC-0002-model-package.md) and
-[REC-0015](../decisions/REC-0015-coreml-packages.md). A package is a directory, or the
+[REC-0018](../decisions/REC-0018-package-format-3.md). A package is a directory, or the
 files of one hosted under a common URL prefix. It keeps three kinds of files apart, because
 each changes for a different reason:
 
@@ -16,14 +15,14 @@ each changes for a different reason:
 `manifest.json` ties them together and is the only file a loader or downloader needs to know
 about in advance.
 
-Readers: `transcribe_model_darwin::package` (Rust) and `transcribe_models.package`
+Readers: `transcribe_model_darwin::package` (Rust) and `transcribe_models.manifest`
 (Python, `packages/models`). Writer: `transcribe_models.package.write`, called by the
 per-architecture exporters (`transcribe-export <architecture> …`).
 
 ## Layout
 
 ```
-whisper-large-v3-coreml/
+whisper-large-v3/
 ├── manifest.json
 ├── config.json
 ├── vocab.tiktoken
@@ -41,44 +40,40 @@ not part of the package.
 
 ```json
 {
-  "format": 2,
-  "name": "whisper-large-v3-coreml",
+  "format": 3,
+  "name": "whisper-large-v3",
   "architecture": "whisper",
   "license": "MIT",
   "source": "https://openaipublic.azureedge.net/main/whisper/models/…/large-v3.pt",
   "config": { "path": "config.json", "bytes": 1562, "sha256": "7cd3…" },
   "vocabulary": { "kind": "tiktoken", "path": "vocab.tiktoken", "bytes": 835554, "sha256": "306c…" },
-  "weights": null,
-  "graphs": [],
-  "coreml": {
-    "coremltools": "9.0",
-    "minimum_macos": "15.0",
-    "models": {
-      "encoder": {
-        "path": "coreml/encoder.mlmodelc",
-        "compute_units": "ane",
-        "functions": ["audio_160000", "audio_320000", "audio_480000"],
-        "compression": "6-bit k-means palettes per tensor",
-        "files": [{ "path": "coreml/encoder.mlmodelc/model.mil", "bytes": 1234, "sha256": "…" }, "…"]
-      }
-    }
+  "coremltools": "9.0",
+  "minimum_macos": "15.0",
+  "models": {
+    "encoder": {
+      "path": "coreml/encoder.mlmodelc",
+      "compute_units": "ane",
+      "functions": ["audio_160000", "audio_320000", "audio_480000"],
+      "compression": "6-bit k-means palettes per tensor",
+      "files": [{ "path": "coreml/encoder.mlmodelc/model.mil", "bytes": 1234, "sha256": "…" }, "…"]
+    },
+    "…": "…"
   }
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `format` | `2`. Readers reject other values. Incompatible changes increase it. Readers ignore unknown fields, so optional fields can be added without a new format. |
-| `name` | Package name, e.g. `whisper-large-v3-coreml`. |
+| `format` | `3`. Readers reject other values (format 2 packages must be re-exported). Incompatible changes increase it. Readers ignore unknown fields, so optional fields can be added without a new format. |
+| `name` | Package name: `whisper-<checkpoint>` or `parakeet-<checkpoint>`, with `-int8` or `-fp16` for non-default weight compression, e.g. `whisper-large-v3`. |
 | `architecture` | Selects the loader. It defines the contents of `config.json`, the vocabulary kind, the model names and their signatures. |
 | `license` | SPDX license expression of the weights. |
 | `source` | Where the weights come from (a checkpoint URL or name). |
 | `config` | The configuration file. |
 | `vocabulary` | The vocabulary file and its `kind` (`tiktoken` for Whisper, `sentencepiece` for Parakeet). |
-| `weights`, `graphs` | `null` and `[]`: left from MLX packages, which readers no longer accept ([REC-0015](../decisions/REC-0015-coreml-packages.md)). |
-| `coreml.coremltools` | Version that converted the models. |
-| `coreml.minimum_macos` | Oldest macOS that runs them: `15.0` (stateful and multifunction models). |
-| `coreml.models` | Model name (defined by the architecture) → a compiled model (`.mlmodelc` directory). |
+| `coremltools` | Version that converted the models. |
+| `minimum_macos` | Oldest macOS that runs them: `15.0` (stateful and multifunction models). |
+| `models` | Model name (defined by the architecture) → a compiled model (`.mlmodelc` directory); at least one. |
 | `models.*.path` | The `.mlmodelc` directory. |
 | `models.*.compute_units` | What the exporter chose and verified: `cpu`, `gpu` (CPU and GPU), `ane` (CPU and Neural Engine) or `all`. Runtimes may override it. |
 | `models.*.functions` | Functions of a multifunction model (one per input shape, weights stored once), the default first; empty for a single function. |

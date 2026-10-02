@@ -32,12 +32,13 @@ def _export_parakeet(args: argparse.Namespace) -> None:
 
 def _write_references(args: argparse.Namespace) -> None:
     import importlib
-    import json
     import time
+
+    from transcribe_models import manifest as manifests
 
     modules = {"whisper": "whisper", "parakeet-tdt": "parakeet"}
     for directory in args.packages:
-        architecture = json.loads((directory / "manifest.json").read_text())["architecture"]
+        architecture = manifests.read(directory)["architecture"]
         if architecture not in modules:
             raise SystemExit(f"{directory}: no reference cases for architecture {architecture!r}")
         module = importlib.import_module(f"transcribe_models.{modules[architecture]}")

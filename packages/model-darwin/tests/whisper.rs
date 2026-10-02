@@ -28,8 +28,8 @@ fn smallest_model() -> Option<std::path::PathBuf> {
 fn glob_patterns() {
     assert!(glob("whisper-tiny*", "whisper-tiny.en"));
     assert!(glob("*", "anything"));
-    assert!(glob("whisper-*-int8", "whisper-large-v3-coreml-int8"));
-    assert!(!glob("whisper-*-int8", "whisper-large-v3-coreml"));
+    assert!(glob("whisper-*-int8", "whisper-large-v3-int8"));
+    assert!(!glob("whisper-*-int8", "whisper-large-v3"));
     assert!(glob("whisper-base", "whisper-base"));
     assert!(!glob("whisper-base", "whisper-base.en"));
 }

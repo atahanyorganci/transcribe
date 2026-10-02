@@ -23,8 +23,8 @@ import coremltools as ct
 import coremltools.optimize.coreml as cto
 import numpy as np
 
-# Format of the packages written here (`docs/spec/model-package.md`).
-FORMAT = 2
+from transcribe_models import manifest as manifests
+from transcribe_models.manifest import FORMAT
 
 
 def file_entry(root: Path, path: Path) -> dict:
@@ -165,18 +165,17 @@ def write(
         "source": source,
         "config": file_entry(out, out / "config.json"),
         "vocabulary": {"kind": kind, **file_entry(out, vocab_path)},
-        "weights": None,
-        "graphs": [],
-        "coreml": {"coremltools": ct.__version__, "minimum_macos": MINIMUM_MACOS, "models": entries},
+        "coremltools": ct.__version__,
+        "minimum_macos": MINIMUM_MACOS,
+        "models": entries,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
 
-def size(directory: Path) -> int:
-    """Bytes of every file of the package's Core ML models."""
-    manifest = json.loads((Path(directory) / "manifest.json").read_text())
-    return sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"])
+def size(manifest: dict) -> int:
+    """Bytes of every file of a package's models."""
+    return sum(f["bytes"] for m in manifest["models"].values() for f in m["files"])
 
 
 class Runner:
@@ -204,7 +203,6 @@ class Runner:
 def load(directory: Path, name: str, function: str | None = None, compute_units: str | None = None) -> Runner:
     """Model `name` of the package (function `function` of a multifunction model), on its
     recorded compute units unless `compute_units` is given."""
-    manifest = json.loads((Path(directory) / "manifest.json").read_text())
-    entry = manifest["coreml"]["models"][name]
+    entry = manifests.read(directory)["models"][name]
     units = COMPUTE_UNITS[compute_units or entry["compute_units"]]
     return Runner(ct.models.CompiledMLModel(str(Path(directory) / entry["path"]), units, function_name=function))

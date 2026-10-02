@@ -21,8 +21,8 @@ From the repository root:
 
 ```sh
 uv sync                                         # .venv with all extras and dev tools
-uv run transcribe-export whisper tiny.en        # -> models/whisper-tiny.en-coreml
-uv run transcribe-export parakeet tdt-0.6b-v3   # -> models/parakeet-tdt-0.6b-v3-coreml
+uv run transcribe-export whisper tiny.en        # -> models/whisper-tiny.en
+uv run transcribe-export parakeet tdt-0.6b-v3   # -> models/parakeet-tdt-0.6b-v3
 uv run pytest
 ```
 

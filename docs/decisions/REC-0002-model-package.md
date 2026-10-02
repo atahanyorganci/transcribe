@@ -1,11 +1,11 @@
 ---
 id: REC-0002
-status: proposed
+status: superseded
 provenance:
     - commit c8dfc41 (feat: model package format 2)
     - docs/model-format.md "Changes from format 1" (now docs/spec/model-package.md)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0018]
 ---
 
 # REC-0002: Distribute models as packages of separate config, vocabulary, weights and per-MLX-version, per-device graphs

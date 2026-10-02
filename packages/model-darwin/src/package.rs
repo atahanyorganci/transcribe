@@ -1,4 +1,4 @@
-//! Model packages: the distribution format of this crate (format 2, specified in
+//! Model packages: the distribution format of this crate (format 3, specified in
 //! `docs/spec/model-package.md` at the repository root).
 //!
 //! A package is a directory whose `manifest.json` lists every file with its size and
@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use transcribe_coreml::{ComputeUnits, Model, ModelOptions};
 
 /// Package format this crate reads.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 pub const MANIFEST: &str = "manifest.json";
 
@@ -68,7 +68,7 @@ pub enum PackageError {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Manifest {
     pub format: u32,
-    /// Package name, e.g. `whisper-tiny.en-coreml`.
+    /// Package name, e.g. `whisper-tiny.en`.
     pub name: String,
     /// Selects the loader and the meaning of `config` and the models, e.g. `whisper`.
     pub architecture: String,
@@ -78,18 +78,6 @@ pub struct Manifest {
     pub source: String,
     pub config: FileEntry,
     pub vocabulary: Vocabulary,
-    /// MLX weights: `null` (MLX packages are no longer read).
-    #[serde(default)]
-    pub weights: Option<serde_json::Value>,
-    /// MLX graph sets: empty (MLX packages are no longer read).
-    #[serde(default)]
-    pub graphs: Vec<serde_json::Value>,
-    pub coreml: CoreMl,
-}
-
-/// The models of a package.
-#[derive(Clone, Debug, Deserialize)]
-pub struct CoreMl {
     /// coremltools version that converted the models.
     pub coremltools: String,
     /// Oldest macOS that runs them (stateful and multifunction models need 15.0).
@@ -200,7 +188,6 @@ impl Package {
     pub fn model(&self, name: &str) -> Result<(&ModelEntry, PathBuf), PackageError> {
         let model = self
             .manifest
-            .coreml
             .models
             .get(name)
             .ok_or_else(|| PackageError::MissingModel(name.to_owned()))?;
@@ -236,7 +223,7 @@ impl Package {
     pub fn files(&self) -> Vec<&FileEntry> {
         let m = &self.manifest;
         let mut files = vec![&m.config, &m.vocabulary.file];
-        files.extend(m.coreml.models.values().flat_map(|model| &model.files));
+        files.extend(m.models.values().flat_map(|model| &model.files));
         files
     }
 
@@ -313,16 +300,11 @@ fn sha256(path: &Path) -> Result<String, PackageError> {
 
 fn validate(manifest: &Manifest) -> Result<(), PackageError> {
     let invalid = |message: String| Err(PackageError::InvalidManifest(message));
-    if manifest.weights.as_ref().is_some_and(|w| !w.is_null()) || !manifest.graphs.is_empty() {
-        return invalid(
-            "MLX weights and graphs are no longer supported; re-export the model".into(),
-        );
-    }
-    if manifest.coreml.models.is_empty() {
+    if manifest.models.is_empty() {
         return invalid("no models".into());
     }
     let mut files: Vec<&FileEntry> = vec![&manifest.config, &manifest.vocabulary.file];
-    for (name, model) in &manifest.coreml.models {
+    for (name, model) in &manifest.models {
         let inside = |file: &&FileEntry| {
             file.path
                 .strip_prefix(model.path.as_str())

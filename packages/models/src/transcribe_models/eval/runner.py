@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 
+from transcribe_models import manifest as manifests
 from transcribe_models.eval import wer
 from transcribe_models.eval.datasets import SAMPLE_RATE, Utterance
 
@@ -80,14 +81,13 @@ def _score(results: list[Result], language: str) -> None:
 
 
 def architecture_of(directory: Path) -> str:
-    return json.loads((Path(directory) / "manifest.json").read_text())["architecture"]
+    return manifests.read(directory)["architecture"]
 
 
 def checkpoint_of(directory: Path) -> str:
     """The checkpoint a package was exported from: OpenAI Whisper (`tiny.en`, `large-v3`, …)
     or Parakeet (`parakeet-tdt-0.6b-v2`, …)."""
-    manifest = json.loads((Path(directory) / "manifest.json").read_text())
-    return Path(urlparse(manifest["source"]).path).stem
+    return Path(urlparse(manifests.read(directory)["source"]).path).stem
 
 
 def run_package(

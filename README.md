@@ -31,7 +31,7 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
 - **Decisions:** choices with their options, consequences and the numbers behind them, in
   [`docs/decisions/`](docs/decisions) (`REC-`) and `packages/<name>/docs/decisions/`. Start
   with [REC-0011](docs/decisions/REC-0011-coreml-route.md) (Core ML on the Neural Engine)
-  and [REC-0002](docs/decisions/REC-0002-model-package.md) (how models are distributed).
+  and [REC-0018](docs/decisions/REC-0018-package-format-3.md) (how models are distributed).
 - **Lessons:** surprises that cost time, and the test or spec line that now guards against
   them, in [`docs/lessons/`](docs/lessons) (`REC-L-`) and `packages/<name>/docs/lessons/`.
 - **Work in progress:** GitHub issues for work items; `WORKLOG.md` (not committed) for the
@@ -47,18 +47,18 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
 # reference implementation (openai-whisper, NVIDIA NeMo).
 uv sync
 uv run transcribe-export whisper tiny.en large-v3   # also: base(.en) small(.en) medium(.en) large-v3-turbo
-uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3   # -> parakeet-tdt-0.6b-v3-coreml (6-bit weights)
-uv run transcribe-export whisper large-v3 --compression int8   # -> whisper-large-v3-coreml-int8 (also fp16; untested)
+uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3   # -> parakeet-tdt-0.6b-v3 (6-bit weights)
+uv run transcribe-export whisper large-v3 --compression int8   # -> whisper-large-v3-int8 (also fp16; untested)
 
 # Word error rate on LibriSpeech or FLEURS (downloaded to testdata/), optionally against the reference.
-uv run transcribe-eval models/whisper-small-coreml --reference --baseline openai/small
-uv run transcribe-eval models/parakeet-tdt-0.6b-v3-coreml --reference --baseline nemo/parakeet-tdt-0.6b-v3
-uv run transcribe-eval models/whisper-large-v3-coreml --set fleurs-de --language de
-uv run transcribe-power models/parakeet-tdt-0.6b-v3-coreml   # joules per transcription (sudo powermetrics)
+uv run transcribe-eval models/whisper-small --reference --baseline openai/small
+uv run transcribe-eval models/parakeet-tdt-0.6b-v3 --reference --baseline nemo/parakeet-tdt-0.6b-v3
+uv run transcribe-eval models/whisper-large-v3 --set fleurs-de --language de
+uv run transcribe-power models/parakeet-tdt-0.6b-v3   # joules per transcription (sudo powermetrics)
 
-cargo test --workspace                          # tests whisper-tiny.en-coreml, parakeet-tdt-0.6b-v3-coreml; TRANSCRIBE_TEST_MODELS='*' for all
+cargo test --workspace                          # tests whisper-tiny.en, parakeet-tdt-0.6b-v3; TRANSCRIBE_TEST_MODELS='*' for all
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
-  models/parakeet-tdt-0.6b-v3-coreml testdata/jfk.wav  # any package
+  models/parakeet-tdt-0.6b-v3 testdata/jfk.wav  # any package
 cargo run --release -p transcribe-model-darwin --example bench -- models/parakeet-* models/whisper-*
 
 uv run pytest
@@ -68,7 +68,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check licenses
 ```
 
-An export (`models/whisper-<name>-coreml/`) is a [model package](docs/spec/model-package.md):
+An export (`models/whisper-<name>/`) is a [model package](docs/spec/model-package.md):
 `manifest.json`, `config.json`, `vocab.tiktoken`, and the compiled Core ML models
 (`coreml/*.mlmodelc`) with their weights. The exporter also writes `reference.json`, the
 transcripts the Rust tests must reproduce; it is not part of the package.
@@ -80,7 +80,7 @@ use transcribe_core::{Audio, TranscribeOptions, Transcriber};
 use transcribe_model_darwin::{AnyModel, LoadOptions};
 
 // Any package; or Whisper::load / Parakeet::load with their own options.
-let mut model = AnyModel::load("models/parakeet-tdt-0.6b-v3-coreml", LoadOptions::default())?;
+let mut model = AnyModel::load("models/parakeet-tdt-0.6b-v3", LoadOptions::default())?;
 let transcript = model.transcribe(Audio::new(&samples_16k_mono, 16_000), &TranscribeOptions::default())?;
 println!("{}", transcript.text);
 ```

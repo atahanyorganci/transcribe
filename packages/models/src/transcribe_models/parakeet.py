@@ -471,10 +471,10 @@ def write_references(out: Path) -> None:
 
 
 def export(name: str, root: Path, compression: str = "pal6", decoder_units: str = "ane") -> Path:
-    """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name>-coreml<suffix>`
+    """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name><suffix>`
     (`SUFFIX` of the encoder's `compression`), verifies it against NeMo and writes
     `reference.json`."""
-    package_name = f"parakeet-{name}-coreml{SUFFIX[compression]}"
+    package_name = f"parakeet-{name}{SUFFIX[compression]}"
     print(package_name)
     nemo = rp.load(name)
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
@@ -490,7 +490,6 @@ def export(name: str, root: Path, compression: str = "pal6", decoder_units: str 
             "sample_rate": SAMPLE_RATE,
             "hop_length": HOP_LENGTH,
             "subsampling": SUBSAMPLING,
-            "dtype": "float16",
             "coreml_version": COREML_VERSION,
             "dims": dataclasses.asdict(dims),
             "blank": dims.vocab_size,
@@ -514,6 +513,6 @@ def export(name: str, root: Path, compression: str = "pal6", decoder_units: str 
     seconds = round(time.perf_counter() - start, 1)
     verify(out, nemo, sd, dims)
     write_references(out)
-    size = sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"]) / 2**20
+    size = cpkg.size(manifest) / 2**20
     print(f"  wrote {out} (Core ML models {size:.0f} MiB; converted in {seconds} s)")
     return out

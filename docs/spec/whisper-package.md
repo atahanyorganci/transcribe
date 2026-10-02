@@ -11,7 +11,7 @@ encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
 - **Config:**
   - `sample_rate`, `chunk_samples` (30 s);
   - `coreml_version`: the model signatures below are version 1, and readers reject other
-    versions; `dtype`: the models' compute dtype (`float16`);
+    versions;
   - `audio_buckets`: encoder input lengths in samples, ascending, ending with
     `chunk_samples`: 10, 20 and 30 s for large-v3 and large-v3-turbo, 30 s alone for the
     other checkpoints;

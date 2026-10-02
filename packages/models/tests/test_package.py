@@ -13,6 +13,7 @@ import pytest
 from coremltools.converters.mil import Builder as mb
 from coremltools.converters.mil.mil import types
 
+from transcribe_models import manifest as manifests
 from transcribe_models import package, paths
 
 N = 64  # a 64 × 64 weight: above the 2,048 values compression skips
@@ -57,9 +58,22 @@ def written(tmp_path: Path) -> tuple[Path, dict]:
 def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
     out, manifest = written
     assert manifest == json.loads((out / "manifest.json").read_text())
-    assert manifest["format"] == package.FORMAT
+    assert manifest["format"] == package.FORMAT == 3
+    assert set(manifest) == {
+        "format",
+        "name",
+        "architecture",
+        "license",
+        "source",
+        "config",
+        "vocabulary",
+        "coremltools",
+        "minimum_macos",
+        "models",
+    }
+    assert manifests.read(out) == manifest
     assert json.loads((out / "config.json").read_text()) == {"width": N}
-    models = manifest["coreml"]["models"]
+    models = manifest["models"]
     assert models["scale"]["functions"] == ["double", "negate"]
     assert models["scale"]["compute_units"] == "cpu"
     assert models["identity"]["compression"] == "test compression"
@@ -74,7 +88,16 @@ def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
     double = package.load(out, "scale", "double").predict({"x": x})["y"]
     negate = package.load(out, "scale", "negate", compute_units="cpu").predict({"x": x})["y"]
     np.testing.assert_allclose(double, -2 * negate, rtol=1e-3)
-    assert package.size(out) == sum(f["bytes"] for m in models.values() for f in m["files"])
+    assert package.size(manifest) == sum(f["bytes"] for m in models.values() for f in m["files"])
+
+
+def test_rejects_other_formats(written: tuple[Path, dict]) -> None:
+    out, manifest = written
+    (out / "manifest.json").write_text(json.dumps({**manifest, "format": 2}))
+    with pytest.raises(ValueError, match="re-export"):
+        manifests.read(out)
+    with pytest.raises(ValueError, match="re-export"):
+        package.load(out, "identity")
 
 
 def test_runner_keeps_inputs_and_copies_outputs(written: tuple[Path, dict]) -> None:

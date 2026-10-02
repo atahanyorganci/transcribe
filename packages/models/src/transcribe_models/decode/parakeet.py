@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from transcribe_models import manifest as manifests
 from transcribe_models.decode.whisper import Segment, Transcript
 
 UNK = "<unk>"
@@ -136,7 +137,7 @@ class Parakeet:
 
     def __init__(self, directory: Path):
         self.directory = Path(directory)
-        manifest = json.loads((self.directory / "manifest.json").read_text())
+        manifest = manifests.read(self.directory)
         self.name = manifest["name"]
         self.config = json.loads((self.directory / manifest["config"]["path"]).read_text())
         self.vocab = Vocab(self.directory / manifest["vocabulary"]["path"])

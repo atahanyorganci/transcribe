@@ -408,12 +408,12 @@ def write_references(out: Path) -> None:
 
 
 def export(name: str, root: Path, compression: str = "pal6") -> Path:
-    """Exports checkpoint `name` (e.g. `large-v3`) to `root/whisper-<name>-coreml<suffix>`
+    """Exports checkpoint `name` (e.g. `large-v3`) to `root/whisper-<name><suffix>`
     (`SUFFIX` of the weights' `compression`), verifies it against openai-whisper and writes
     `reference.json`."""
     import gc
 
-    package_name = f"whisper-{name}-coreml{SUFFIX[compression]}"
+    package_name = f"whisper-{name}{SUFFIX[compression]}"
     print(package_name)
     reference = rw.load(name)
     out = root / package_name
@@ -424,7 +424,6 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
         config = {
             "sample_rate": SAMPLE_RATE,
             "chunk_samples": CHUNK_SAMPLES,
-            "dtype": "float16",
             "coreml_version": COREML_VERSION,
             "audio_buckets": list(buckets),
             "dims": dataclasses.asdict(reference.dims),
@@ -446,6 +445,6 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
     gc.collect()
     verify(out, name)
     write_references(out)
-    size = sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"]) / 2**20
+    size = cpkg.size(manifest) / 2**20
     print(f"  wrote {out} (Core ML models {size:.0f} MiB; converted in {seconds} s)")
     return out

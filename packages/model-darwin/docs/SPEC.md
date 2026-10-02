@@ -67,9 +67,9 @@ options.
 
 Reads the [model package format](../../../docs/spec/model-package.md).
 
-- `Package::open(dir)`: reads and validates `manifest.json` (format 2, relative paths, unique
-  files, hex hashes, a `coreml` section; packages with MLX weights or graphs are rejected
-  and have to be re-exported); touches no other file.
+- `Package::open(dir)`: reads and validates `manifest.json` (format 3, relative paths,
+  unique files, hex hashes, at least one model; other formats are rejected and have to be
+  re-exported); touches no other file.
 - `model(name)`: a model's entry and its `.mlmodelc` path, sizes checked;
   `load_model(name, function, units)` loads it.
 - `files()` and `verify()`: every file of the package, and their sizes and SHA-256 hashes,
@@ -108,6 +108,6 @@ and load them with `AnyModel::load` ([model-package.md](../../../docs/spec/model
 
 `cargo test` runs the Whisper and Parakeet tests on the exported packages in `models/`
 selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
-`whisper-tiny.en-coreml,parakeet-tdt-0.6b-v3-coreml`; `*` for all) and skips them when
+`whisper-tiny.en,parakeet-tdt-0.6b-v3`; `*` for all) and skips them when
 none are exported ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)). Each
 package's `reference.json` must be reproduced token for token.

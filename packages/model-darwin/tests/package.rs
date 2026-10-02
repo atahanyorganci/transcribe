@@ -71,19 +71,15 @@ fn package() -> (TempDir, Value) {
         "source": "tests/package.rs",
         "config": entry(root, "config.json"),
         "vocabulary": vocabulary,
-        "weights": null,
-        "graphs": [],
-        "coreml": {
-            "coremltools": "9.0",
-            "minimum_macos": "15.0",
-            "models": {
-                "scale": {
-                    "path": "coreml/scale.mlmodelc",
-                    "compute_units": "cpu",
-                    "functions": ["double", "negate"],
-                    "compression": null,
-                    "files": files,
-                }
+        "coremltools": "9.0",
+        "minimum_macos": "15.0",
+        "models": {
+            "scale": {
+                "path": "coreml/scale.mlmodelc",
+                "compute_units": "cpu",
+                "functions": ["double", "negate"],
+                "compression": null,
+                "files": files,
             }
         }
     });
@@ -201,24 +197,25 @@ fn rejects_invalid_manifests() {
     invalid(&|m| m["config"]["path"] = json!("manifest.json"));
     invalid(&|m| m["config"]["path"] = json!("vocab.test"));
     invalid(&|m| m["config"]["sha256"] = json!("ABC"));
-    let model = "/coreml/models/scale";
+    let model = "/models/scale";
     invalid(&|m| *m.pointer_mut(&format!("{model}/compute_units")).unwrap() = json!("npu"));
     invalid(&|m| {
         *m.pointer_mut(&format!("{model}/path")).unwrap() = json!("coreml/other.mlmodelc")
     });
     invalid(&|m| *m.pointer_mut(&format!("{model}/files")).unwrap() = json!([]));
-    invalid(&|m| m["coreml"]["models"] = json!({}));
-    // MLX packages are no longer read.
-    invalid(&|m| m["graphs"] = json!([{ "mlx": "0.32.3", "device": "gpu", "files": {} }]));
-    invalid(&|m| m["weights"] = json!({ "dtype": "float32", "quantization": null, "files": [] }));
+    invalid(&|m| m["models"] = json!({}));
 
-    assert!(matches!(
-        open_edited(dir, &manifest, |m| m["format"] = json!(1)),
-        Err(PackageError::UnsupportedFormat(1))
-    ));
+    // Format 2 packages (MLX, or Core ML models in a `coreml` section) must be re-exported.
+    let err = open_edited(dir, &manifest, |m| m["format"] = json!(2))
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, PackageError::UnsupportedFormat(2)) && err.to_string().contains("re-export"),
+        "{err}"
+    );
     assert!(matches!(
         open_edited(dir, &manifest, |m| {
-            m.as_object_mut().unwrap().remove("coreml");
+            m.as_object_mut().unwrap().remove("models");
         }),
         Err(PackageError::Json { .. })
     ));

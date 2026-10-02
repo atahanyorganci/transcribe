@@ -2,7 +2,7 @@
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example bench -- \
-//!     [--units ane|gpu|cpu|all] [--runs N] [--audio a.wav,b.wav] models/whisper-tiny.en-coreml ...
+//!     [--units ane|gpu|cpu|all] [--runs N] [--audio a.wav,b.wav] models/whisper-tiny.en ...
 //! ```
 //!
 //! Per package, on its own compute units or `--units` for every model:

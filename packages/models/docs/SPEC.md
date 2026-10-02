@@ -9,17 +9,20 @@ uv workspace.
 
 ## API
 
-- **`transcribe_models.package`:** the package format.
+- **`transcribe_models.manifest`:** `read(dir)`, a package's manifest; formats other than
+  `FORMAT` (3) raise `ValueError` ([model-package.md](../../../docs/spec/model-package.md)).
+  Imports no coremltools.
+- **`transcribe_models.package`:** writing and running packages.
   - `write(out, name=, architecture=, license=, source=, config=, vocabulary=, models=)`:
     compiles each `Model(name, package, compute_units, functions, compression)`
-    (`.mlpackage`) into the package and returns its manifest.
+    (`.mlpackage`) into a format 3 package and returns its manifest.
   - `save_multifunction(packages, out)`: one multifunction model from single-function
     ones, shared weights stored once.
   - `compress(package, out, compression, palettes)` with `COMPRESSION` (`pal6`, `int8`,
     `fp16`) and `KMeansPalettes` (k-means cached across the functions of a model).
   - `load(dir, name, function, compute_units)`: a `Runner` whose `predict` keeps every
     input alive and copies the outputs ([MODELS-L-0002](lessons/MODELS-L-0002-coremltools-inputs.md));
-    `size(dir)`.
+    `size(manifest)`, the bytes of a package's models.
 - **`transcribe_models.whisper`, `transcribe_models.parakeet`:** per architecture, the
   PyTorch modules converted, `export(name, root, compression)`, `write_references(out)`,
   and `Whisper(dir, short_windows=True)` / `Parakeet(dir)`: the Python twins of the Rust
@@ -54,9 +57,9 @@ repository. Every run is sized to finish within 10 minutes on the development ma
 
 - `transcribe-export whisper <checkpoint>... [--compression pal6|int8|fp16] [--out DIR]`:
   OpenAI checkpoints (`tiny.en`, `base`, `base.en`, `small`, `small.en`, `medium`,
-  `medium.en`, `large-v3-turbo`, `large-v3`) → `models/whisper-<checkpoint>-coreml<suffix>`.
+  `medium.en`, `large-v3-turbo`, `large-v3`) → `models/whisper-<checkpoint><suffix>`.
 - `transcribe-export parakeet <checkpoint>... [--compression …] [--out DIR]`: NVIDIA
-  Parakeet TDT (`tdt-0.6b-v2`, `tdt-0.6b-v3`) → `models/parakeet-<checkpoint>-coreml<suffix>`.
+  Parakeet TDT (`tdt-0.6b-v2`, `tdt-0.6b-v3`) → `models/parakeet-<checkpoint><suffix>`.
 - Each export converts the checkpoint, checks it against the reference and writes
   `reference.json` ([export.md](spec/export.md)). `--compression`: 6-bit palettes by
   default; `int8` and `fp16` packages (suffixes `-int8`, `-fp16`) are not covered by the
@@ -90,5 +93,5 @@ transcription, mean power per unit, joules per transcription, in total and above
 `uv run pytest` (from the repository root): the package writer, loader and compression on
 tiny Core ML models, the host sampler against openai-whisper's logit filters, the host
 greedy TDT loop against NeMo's label looping, the splitting, chunking and timestamp rules,
-WER and normalization, and an evaluation smoke test when `whisper-tiny.en-coreml` and
+WER and normalization, and an evaluation smoke test when `whisper-tiny.en` and
 LibriSpeech are present.

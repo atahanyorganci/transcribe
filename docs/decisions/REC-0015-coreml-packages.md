@@ -1,11 +1,11 @@
 ---
 id: REC-0015
-status: proposed
+status: superseded
 provenance:
   - branch feat/coreml, commits ed39837 (format), 1311010 (tests)
   - REC-0002 (model package format), REC-0011 (Core ML route)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0018]
 ---
 
 # REC-0015: Core ML models live in format 2 packages, as a `coreml` manifest section that replaces the weights and graphs
