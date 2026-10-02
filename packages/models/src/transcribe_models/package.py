@@ -70,11 +70,12 @@ COMPRESSION = {
 
 
 class KMeansPalettes:
-    """`lut_function` for coremltools' custom palettization: its own 1-D k-means (kmeans1d,
-    deterministic, what `mode="kmeans"` runs per tensor), cached by tensor contents, so
-    the functions of a multifunction model, which share their weights, are clustered once
-    (coremltools can't palettize a multifunction model, and per-tensor k-means doesn't use
-    `num_kmeans_workers`)."""
+    """`lut_function` for coremltools' custom palettization: its own k-means (what
+    `mode="kmeans"` runs per tensor: kmeans1d, deterministic, from 10,000 float16 values;
+    scikit-learn's threaded k-means below, not bit-reproducible, MODELS-L-0009), cached by
+    tensor contents, so the functions of a multifunction model, which share their weights,
+    are clustered once (coremltools can't palettize a multifunction model, and per-tensor
+    k-means doesn't use `num_kmeans_workers`)."""
 
     def __init__(self, nbits: int):
         self.nbits = nbits

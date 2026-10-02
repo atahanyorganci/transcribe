@@ -88,9 +88,12 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   | `int8` | int8, linear symmetric, one scale per output channel | `-int8` |
   | `fp16` | float16 | `-fp16` |
 
-  The k-means is coremltools' own (kmeans1d over the tensor's distinct float16 values,
-  deterministic), called through a custom `lut_function` that caches results by tensor
-  contents (`package.KMeansPalettes`): coremltools can't palettize a multifunction model,
+  The k-means is coremltools' own (kmeans1d over the tensor's distinct float16 values for
+  tensors of 10,000 values or more, which is deterministic; scikit-learn's threaded k-means
+  below, whose centroids can differ in the last bit between runs, so 6-bit exports are not
+  bit-reproducible: [MODELS-L-0009](../lessons/MODELS-L-0009-kmeans-reproducibility.md)),
+  called through a custom `lut_function` that caches results by tensor contents
+  (`package.KMeansPalettes`): coremltools can't palettize a multifunction model,
   and per-tensor k-means doesn't use its worker processes, so each length's function is
   compressed separately and the cache clusters the shared weights once. Identical
   compressed weights are then stored once in the multifunction model. Per-channel scales
