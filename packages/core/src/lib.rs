@@ -1,10 +1,18 @@
 //! Speech-to-text task definition shared by every model implementation.
 //!
-//! A [`Transcriber`] turns mono PCM [`Audio`] into a [`Transcript`]. Implementations are
+//! A [`Transcriber`] turns mono PCM [`Audio`] into a [`Transcript`]; a
+//! [`StreamingTranscriber`] transcribes audio as it arrives ([`stream`]). Implementations are
 //! platform- and model-specific (e.g. `transcribe-model-darwin` runs Whisper on Core ML); apps
 //! depend on this crate and pick an implementation at build time.
 
 use std::time::Duration;
+
+pub mod stream;
+
+pub use stream::{
+    Retranscribe, RetranscribeError, StreamOptions, StreamUpdate, StreamingTranscriber,
+    TranscriptionStream,
+};
 
 /// Mono PCM audio with samples in `[-1.0, 1.0]`.
 #[derive(Clone, Copy, Debug)]

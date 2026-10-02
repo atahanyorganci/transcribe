@@ -1,6 +1,6 @@
 # `transcribe-core` - Platform-independent speech-to-text contract
 
-The types and the trait an application programs against, independent of the model, the
+The types and the traits an application programs against, independent of the model, the
 runtime and the platform. Applications depend on `transcribe-core` for the API and pick an
 implementation (such as `transcribe-model-darwin` on Apple silicon) at build time. The crate
 has no dependencies besides `thiserror`.
@@ -39,6 +39,38 @@ Offline speech-to-text over a whole buffer of audio. It abstracts over the model
     - `language`: the language the text is in (requested or detected), if known.
   - **Errors:** each implementation has its own error type (`Transcriber::Error`).
 
-Not covered yet: streaming input (audio in chunks, partial results, end of utterance) —
-[REC-0012](../../../docs/decisions/REC-0012-streaming-api.md); and loading a model by
-architecture behind one object-safe type.
+### `StreamingTranscriber`
+
+Transcription of audio as it arrives
+([REC-0012](../../../docs/decisions/REC-0012-streaming-api.md)): a `Transcriber` that can
+start a stream.
+
+- **`stream(&mut self, &StreamOptions) -> Result<Self::Stream<'_>, Self::Error>`:** the
+  stream borrows the model mutably until it is finished or dropped, so a model runs one
+  stream at a time. `StreamOptions` holds the `TranscribeOptions` and a `latency` target;
+  each model uses the closest latency it supports (`None`: its default).
+- **`TranscriptionStream::push(&mut self, Audio) -> Result<StreamUpdate, Self::Error>`:**
+  appends audio of any length at the model's sample rate (another rate is an error) and runs
+  the model on as much of it as it can. Call it from a worker thread fed by the audio
+  callback: it runs the model. The `StreamUpdate`:
+  - `committed`: segments that became final since the last update, in order. A committed
+    segment is never repeated or revised; times are from the start of the stream.
+  - `tentative`: the segments after everything committed, which may still change; they
+    replace the previous update's. A display shows the committed segments, then these.
+  - `end_of_utterance`: the speaker finished an utterance, for models that detect it (the
+    utterance ends with the last committed segment); there is no silence-based endpointing.
+  - `language`: the text's language once known (requested or detected).
+- **`TranscriptionStream::finish(self) -> Result<Transcript, Self::Error>`:** decodes what is
+  left and returns the whole transcript: the committed segments and the final form of the
+  rest.
+- **`Retranscribe<'a, T: Transcriber>`:** the stream of an offline model. It re-transcribes
+  the audio after the last commit, with timestamps, once per `latency` of new audio (default
+  1 s). A segment is committed when the next pass has the same trimmed text at the same
+  position and it isn't that pass's last segment (LocalAgreement-2); committed audio is
+  dropped, so passes cover the uncommitted tail only. Errors: `RetranscribeError::Model` or
+  `::Audio`.
+
+A fast preview with a best-quality final transcript (two passes) is app code: a stream for
+the preview, then `Transcriber::transcribe` on the whole recording.
+
+Not covered yet: loading a model by architecture behind one object-safe type.
