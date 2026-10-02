@@ -46,6 +46,17 @@ from transcribe_model_mlx.models import whisper as wm
 
 COREML_VERSION = 1
 AUDIO_BUCKETS = wm.AUDIO_BUCKETS
+# Checkpoints exported with the short encoder lengths (10 and 20 s) as well as 30 s
+# (REC-0016): smaller models, given a window shorter than 30 s, often don't end the
+# transcript and decode the same audio again until the token limit.
+SHORT_WINDOW_CHECKPOINTS = ("large-v3", "large-v3-turbo")
+
+
+def audio_buckets(name: str) -> tuple[int, ...]:
+    """Encoder input lengths exported for checkpoint `name`."""
+    return AUDIO_BUCKETS if name in SHORT_WINDOW_CHECKPOINTS else (wm.CHUNK_SAMPLES,)
+
+
 ATTN_MASK = -10000.0
 # `max_initial_timestamp` (1.0 s) in timestamp steps of 0.02 s, as the MLX sampler.
 MAX_INITIAL_TIMESTAMP = 50
@@ -189,14 +200,16 @@ def _exported(module: torch.nn.Module, example: tuple):
 SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 
-def convert_models(reference: whisper.Whisper, tmp: Path, compression: str = "pal6") -> list[cpkg.Model]:
+def convert_models(
+    reference: whisper.Whisper, tmp: Path, compression: str = "pal6", buckets: tuple[int, ...] = AUDIO_BUCKETS
+) -> list[cpkg.Model]:
     """The three models; `compression` applies to the encoder and the decoder."""
     d = reference.dims
     palettes = cpkg.KMeansPalettes(6)
     for p in reference.parameters():
         p.requires_grad_(False)
     frontends, encoders = {}, {}
-    for samples in AUDIO_BUCKETS:
+    for samples in buckets:
         name = function_name(samples)
         frames = samples // wm.HOP_LENGTH
         frontends[name] = _convert(
@@ -459,14 +472,17 @@ def verify(out: Path, name: str) -> None:
 
 def reference_cases(out: Path) -> dict:
     """`reference.json`: transcripts by the Python twin (Core ML, the package's compute
-    units): the reference clip without and with timestamps, with 30 s and with short
-    encoder windows; the long-form clip with timestamps and short windows."""
+    units): the reference clip without and with timestamps, with 30 s windows and, if the
+    package has shorter encoder lengths, with short windows; the long-form clip with
+    timestamps in the last of those modes (the default)."""
     root = paths.repo_root()
     results = []
-    for short_windows in (False, True):
+    config = json.loads((out / "config.json").read_text())
+    modes = (False, True) if len(config["audio_buckets"]) > 1 else (False,)
+    for short_windows in modes:
         exported = Whisper(out, short_windows=short_windows)
         cases = [(mlx_export.REFERENCE_AUDIO, False), (mlx_export.REFERENCE_AUDIO, True)]
-        if short_windows and (root / mlx_export.LONG_AUDIO).exists():
+        if short_windows == modes[-1] and (root / mlx_export.LONG_AUDIO).exists():
             cases.append((mlx_export.LONG_AUDIO, True))
         for audio_path, timestamps in cases:
             from transcribe_model_mlx.export.parakeet import read_wav
@@ -504,13 +520,14 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
     out = root / package_name
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
-        models = convert_models(reference, Path(tmp), compression)
+        buckets = audio_buckets(name)
+        models = convert_models(reference, Path(tmp), compression, buckets)
         config = {
             "sample_rate": wm.SAMPLE_RATE,
             "chunk_samples": wm.CHUNK_SAMPLES,
             "dtype": "float16",
             "coreml_version": COREML_VERSION,
-            "audio_buckets": list(AUDIO_BUCKETS),
+            "audio_buckets": list(buckets),
             "dims": dataclasses.asdict(reference.dims),
             **mlx_export.decoding_config(reference),
         }

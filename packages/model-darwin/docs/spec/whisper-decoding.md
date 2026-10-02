@@ -20,8 +20,10 @@ tests reproduce its transcripts token for token
 
 1. **Encode.** The window is zero-padded to an encoder length and encoded; the encoder
    output is evaluated before decoding starts, so its time is measured on its own.
-   - With `short_windows` (default): the shortest of `config.audio_buckets` (10, 20, 30 s)
-     that holds the window. Otherwise 30 s.
+   - With `short_windows` (default): the shortest of `config.audio_buckets` that holds the
+     window (10, 20 or 30 s; Core ML packages have the short lengths only for large-v3 and
+     large-v3-turbo, [REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md)).
+     Otherwise 30 s.
 2. **Prompt.** `<|startoftranscript|>`, then on multilingual models the language and the
    task token, then `<|notimestamps|>` unless timestamps are on.
    - With a known language, the whole prompt is one decoder call (padded to

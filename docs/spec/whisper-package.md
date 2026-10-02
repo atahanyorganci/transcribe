@@ -72,7 +72,9 @@ A [Core ML package](model-package.md#core-ml-packages) with three models, writte
 `transcribe-export whisper --coreml` ([REC-0011](../decisions/REC-0011-coreml-route.md)):
 
 - **Config:** as above, without `graph_version` and `prompt_tokens`, and with
-  `coreml_version` (1); `dtype` is `float16`; `audio_buckets` are 10, 20 and 30 s.
+  `coreml_version` (1); `dtype` is `float16`; `audio_buckets` are 10, 20 and 30 s for
+  large-v3 and large-v3-turbo, and 30 s alone for the other checkpoints
+  ([REC-0016](../decisions/REC-0016-short-window-models.md)).
 - **Models** (functions `audio_<n>` for every bucket `n`):
   - `frontend` (float32, `cpu`): `audio [n] f32 -> mel [1, n_mels, n / 160] f32`,
     `whisper.log_mel_spectrogram` of the zero-padded window (the STFT as a convolution with
@@ -92,6 +94,6 @@ A [Core ML package](model-package.md#core-ml-packages) with three models, writte
   `compression`).
 - No sampler model: Whisper's rules run on the host
   ([whisper-decoding.md](../../packages/model-darwin/docs/spec/whisper-decoding.md#core-ml-packages)).
-- **Exporter tests:** `reference.json` cases have `"device": "coreml"`, for 30 s and short
-  windows: the reference clip without and with timestamps; the long-form clip with
-  timestamps and short windows.
+- **Exporter tests:** `reference.json` cases have `"device": "coreml"`, for 30 s windows
+  and, if the package has the short lengths, short windows: the reference clip without and
+  with timestamps; the long-form clip with timestamps in the last of those modes.

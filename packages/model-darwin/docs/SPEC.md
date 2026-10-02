@@ -28,7 +28,7 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
   | `device` | `Gpu` | The package must have graphs for it (`Package::devices`). |
   | `compile` | `true` | Fused kernels; honoured on the GPU only ([DARWIN-0001](decisions/DARWIN-0001-gpu-only-compile.md)). |
   | `warmup` | `true` | Run every encoder length and decoder trace once while loading. |
-  | `short_windows` | `true` | Encode windows shorter than 30 s at 10 or 20 s ([REC-0009](../../../docs/decisions/REC-0009-short-windows.md)). |
+  | `short_windows` | `true` | Encode windows shorter than 30 s at 10 or 20 s where the package has those lengths (Core ML: large-v3 and large-v3-turbo, [REC-0016](../../../docs/decisions/REC-0016-short-window-models.md)). |
   | `cache_limit` | `Some(128 MiB)` | Caps MLX's buffer cache, process-wide ([DARWIN-0002](decisions/DARWIN-0002-memory-defaults.md)). |
   | `track_memory` | `false` | Record peak memory per phase in `Stats` (benchmarks). |
   | `compute_units` | `None` | Core ML packages: run every model on these units instead of the package's. |

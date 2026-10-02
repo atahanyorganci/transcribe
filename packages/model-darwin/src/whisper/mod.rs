@@ -94,11 +94,13 @@ pub struct WhisperOptions {
     /// Record MLX's peak memory while encoding and while decoding ([`Stats`]). Resets MLX's
     /// process-wide peak counter around each phase; for benchmarks.
     pub track_memory: bool,
-    /// Encode windows shorter than 30 s at the shortest traced length that holds them (10 or
-    /// 20 s, [`Config::audio_buckets`]) instead of padding them to 30 s, as whisper.cpp's
-    /// `audio_ctx` does: up to 3× less encoder time for short audio. Whisper was trained on
-    /// 30 s windows; on LibriSpeech the word error rate did not rise (decision `REC-0009`,
-    /// `docs/decisions/REC-0009-short-windows.md` at the repository root).
+    /// Encode windows shorter than 30 s at the shortest length the package has that holds
+    /// them (10 or 20 s, [`Config::audio_buckets`]) instead of padding them to 30 s, as
+    /// whisper.cpp's `audio_ctx` does: up to 3× less encoder time for short audio. Core ML
+    /// packages have the short lengths only for large-v3 and large-v3-turbo, whose word
+    /// error rate doesn't rise; smaller models decode short windows again and again
+    /// (decision `REC-0016`, `docs/decisions/REC-0016-short-window-models.md` at the
+    /// repository root).
     pub short_windows: bool,
     /// Caps MLX's buffer cache (process-wide, set when loading). MLX keeps freed buffers for
     /// reuse, by default up to its memory limit: 0.6–1.2 GiB after a large-v3 window. 128 MiB

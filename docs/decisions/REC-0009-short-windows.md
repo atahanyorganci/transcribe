@@ -1,11 +1,11 @@
 ---
 id: REC-0009
-status: proposed
+status: superseded
 provenance:
   - commit 4c2e49b (perf: short encoder windows for Whisper)
   - PLAN-whisper-large-gpu.md, W5 (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0016]
 ---
 
 # REC-0009: Encode audio shorter than 30 s at 10 or 20 s, by default
