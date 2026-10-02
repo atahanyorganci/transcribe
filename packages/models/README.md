@@ -26,6 +26,7 @@ uv sync                                         # .venv with all extras and dev 
 uv run transcribe-export whisper tiny.en        # -> models/whisper-tiny.en
 uv run transcribe-export parakeet tdt-0.6b-v3   # -> models/parakeet-tdt-0.6b-v3
 uv run transcribe-export nemotron 3.5-asr-0.6b  # -> models/nemotron-3.5-asr-0.6b
+uv run transcribe-export nemotron realtime-eou-120m  # -> models/parakeet-realtime-eou-120m
 uv run pytest
 ```
 

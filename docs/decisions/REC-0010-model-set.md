@@ -212,3 +212,11 @@ Decoding strategy decides most of the work; models in the same family share a de
   in four segment models and a stateful decoder, all on the Neural Engine, 1,490 MiB,
   14 languages (English when none is given). On an Apple M4 it transcribes at RTF 0.024–0.027
   with transformers' WER (LibriSpeech-20 0.80 %).
+- 2026-10-02: Nemotron streaming and Parakeet Flash (Parakeet realtime EOU,
+  `parakeet-realtime-eou-120m`, int8, 132 MiB) stream natively
+  ([REC-0021](REC-0021-cache-aware-streams.md)) in chunks of 80 ms to 1.12 s and 160 ms;
+  their tokens equal NeMo's with the same attention context. On an Apple M4 a 320 ms
+  Nemotron stream runs at RTF 0.032 with text 0.08 s behind the audio (median), and
+  Parakeet realtime EOU at RTF 0.016, committing each utterance at its `<EOU>` (0.6 s after
+  its last word, median). The other models stream by re-transcription
+  ([REC-0012](REC-0012-streaming-api.md)).

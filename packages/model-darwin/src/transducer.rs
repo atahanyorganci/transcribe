@@ -1,5 +1,5 @@
 //! Transcript segments shared by the transducers ([`crate::Parakeet`],
-//! [`crate::Nemotron`]).
+//! [`crate::Nemotron`]), offline and streamed.
 
 use std::time::Duration;
 
@@ -16,27 +16,75 @@ const SENTENCE_END: [char; 3] = ['.', '!', '?'];
 /// (`times`, seconds); its text is its tokens decoded and trimmed. Empty segments are
 /// dropped.
 pub(crate) fn sentences(vocab: &Vocab, ids: &[u32], times: &[(f64, f64)]) -> Vec<Segment> {
-    let mut segments = Vec::new();
+    split(vocab, ids, times, &[], None, true).segments
+}
+
+/// Segments of a token stream whose end is decided, from [`split`].
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Split {
+    pub segments: Vec<Segment>,
+    /// Tokens the segments consumed; the ones after them are still open.
+    pub consumed: usize,
+    /// A segment ended at an end-of-utterance token.
+    pub end_of_utterance: bool,
+}
+
+/// Segments of `ids` (with `times`, seconds) whose end is decided: at an utterance end (one
+/// of `boundaries`, which isn't text), or at a token whose text ends with `.`, `!` or `?`
+/// and that ends a word (the next token starts one or is an utterance end, or the audio
+/// `ended`). Once the audio `ended`, the rest is a segment too. A segment is timed and
+/// decoded from its text tokens; empty segments are dropped. `end_of_utterance` is whether
+/// one ended at `eou`.
+pub(crate) fn split(
+    vocab: &Vocab,
+    ids: &[u32],
+    times: &[(f64, f64)],
+    boundaries: &[u32],
+    eou: Option<u32>,
+    ended: bool,
+) -> Split {
+    let mut out = Split::default();
     let mut first = 0;
-    for k in 0..ids.len() {
-        let text = vocab.decode(&[ids[k]]);
-        let ends_word = ids.get(k + 1).is_none_or(|&next| vocab.starts_word(next));
-        let sentence = text.ends_with(SENTENCE_END) && ends_word;
-        if sentence || k + 1 == ids.len() {
-            let tokens = ids[first..=k].to_vec();
-            let text = vocab.decode(&tokens).trim().to_owned();
-            if !text.is_empty() {
-                segments.push(Segment {
-                    start: Duration::from_secs_f64(times[first].0),
-                    end: Duration::from_secs_f64(times[k].1),
-                    text,
-                    tokens,
-                });
-            }
+    let close = |out: &mut Split, first: usize, end: usize| {
+        let span: Vec<usize> = (first..end)
+            .filter(|&k| !boundaries.contains(&ids[k]))
+            .collect();
+        let tokens: Vec<u32> = span.iter().map(|&k| ids[k]).collect();
+        let text = vocab.decode(&tokens).trim().to_owned();
+        if let (false, Some(&a), Some(&b)) = (text.is_empty(), span.first(), span.last()) {
+            out.segments.push(Segment {
+                start: Duration::from_secs_f64(times[a].0),
+                end: Duration::from_secs_f64(times[b].1),
+                text,
+                tokens,
+            });
+        }
+    };
+    for (k, &id) in ids.iter().enumerate() {
+        if boundaries.contains(&id) {
+            close(&mut out, first, k + 1);
+            first = k + 1;
+            out.end_of_utterance |= Some(id) == eou;
+            continue;
+        }
+        if !vocab.decode(&[id]).ends_with(SENTENCE_END) {
+            continue;
+        }
+        let decided = match ids.get(k + 1) {
+            None => ended,
+            Some(&next) => boundaries.contains(&next) || vocab.starts_word(next),
+        };
+        if decided {
+            close(&mut out, first, k + 1);
             first = k + 1;
         }
     }
-    segments
+    if ended && first < ids.len() {
+        close(&mut out, first, ids.len());
+        first = ids.len();
+    }
+    out.consumed = first;
+    out
 }
 
 /// One segment of `ids` from 0 to `end`, if its text isn't empty.

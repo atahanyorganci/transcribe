@@ -67,6 +67,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--baseline", help="run name to compare against (package name, openai/<checkpoint> or nemo/<checkpoint>)"
     )
+    parser.add_argument(
+        "--latency",
+        type=float,
+        help="stream the cache-aware packages (Nemotron, Parakeet realtime EOU) with this latency in seconds; "
+        "NeMo runs with the stream's attention context",
+    )
     parser.add_argument("--limit", type=int, help="only the first N utterances")
     parser.add_argument("--reports", type=Path, default=datasets.testdata() / "eval", help="report directory")
     args = parser.parse_args(argv)
@@ -82,13 +88,15 @@ def main(argv: list[str] | None = None) -> None:
     runs: list[runner.Run] = []
     for directory in args.packages:
         print(f"  {directory.name} …", flush=True)
-        runs.append(runner.run_package(directory, utterances, language, args.timestamps, scoring=scoring))
+        runs.append(
+            runner.run_package(directory, utterances, language, args.timestamps, scoring=scoring, latency=args.latency)
+        )
         if args.short_windows and runner.architecture_of(directory) == "whisper":
             print(f"  {directory.name} (short windows) …", flush=True)
             runs.append(runner.run_package(directory, utterances, language, args.timestamps, True, scoring))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
-            if checkpoint.startswith(("parakeet-", "nemotron-")):
+            if runner.is_nemo(checkpoint):
                 source = "nemo"
             elif checkpoint.startswith("cohere-"):
                 source = "transformers"
@@ -96,7 +104,9 @@ def main(argv: list[str] | None = None) -> None:
                 source = "openai"
             print(f"  {source}/{checkpoint} …", flush=True)
             runs.append(
-                runner.run_reference(checkpoint, utterances, args.reference_device, language, args.timestamps, scoring)
+                runner.run_reference(
+                    checkpoint, utterances, args.reference_device, language, args.timestamps, scoring, args.latency
+                )
             )
     mode = "-timestamps" if args.timestamps else ""
     for run in runs:

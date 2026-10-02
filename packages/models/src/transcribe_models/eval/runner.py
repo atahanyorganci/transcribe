@@ -85,8 +85,8 @@ def architecture_of(directory: Path) -> str:
 
 
 def checkpoint_of(directory: Path) -> str:
-    """The checkpoint a package was exported from: OpenAI Whisper (`tiny.en`, `large-v3`, …)
-    or Parakeet (`parakeet-tdt-0.6b-v2`, …)."""
+    """The checkpoint a package was exported from: OpenAI Whisper (`tiny.en`, `large-v3`, …),
+    NeMo's file stem (`parakeet-tdt-0.6b-v2`, `parakeet_realtime_eou_120m-v1`, …), …"""
     return Path(urlparse(manifests.read(directory)["source"]).path).stem
 
 
@@ -97,11 +97,12 @@ def run_package(
     timestamps: bool = False,
     short_windows: bool = False,
     scoring: str | None = None,
+    latency: float | None = None,
 ) -> Run:
     """Transcribes every utterance with the package's Core ML models, through the Python
     twin of the Rust decoder (on the package's compute units): Whisper in fixed 30 s windows,
     or by long-form decoding with `timestamps`; Parakeet whole (chunked above 30 s);
-    Nemotron in encoder windows (`short_windows` applies to Whisper only). Scored in
+    Nemotron in encoder windows, or streamed (`latency`, pushed 100 ms at a time). Scored in
     `scoring` (default: `language`, else English)."""
     architecture = architecture_of(directory)
     if architecture == "parakeet-tdt":
@@ -116,6 +117,8 @@ def run_package(
         model = Nemotron(directory)
         model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
         short_windows = False
+        if latency is not None:
+            _stream(model, np.zeros(SAMPLE_RATE, np.float32), None, latency)  # warm-up
     elif architecture == "cohere-asr":
         from transcribe_models.cohere import Cohere
 
@@ -127,11 +130,15 @@ def run_package(
 
         model = Whisper(directory, short_windows=short_windows)
         model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
+    streamed = latency is not None and architecture == "nemotron-rnnt"
     results = []
     for u in utterances:
         audio = u.samples()
         start = time.perf_counter()
-        transcript = model.transcribe(audio, language=language, timestamps=timestamps)
+        if streamed:
+            transcript = _stream(model, audio, language, latency)
+        else:
+            transcript = model.transcribe(audio, language=language, timestamps=timestamps)
         seconds = time.perf_counter() - start
         tokens = sum(len(s.tokens) for s in transcript.segments)
         result = Result(u.id, u.text, transcript.text, len(audio) / SAMPLE_RATE, seconds, tokens)
@@ -139,7 +146,24 @@ def run_package(
         results.append(result)
     _score(results, scoring or language or "en")
     name = model.name + (" (short windows)" if short_windows else "")
+    if streamed:
+        name += f" (stream {stream_seconds(model, latency):.2f} s)"
     return Run(name, "coreml", results, timestamps)
+
+
+PUSH = SAMPLE_RATE // 10  # stream pushes: 100 ms
+
+
+def stream_seconds(model, latency: float) -> float:
+    """The chunk (s) of a Nemotron stream with `latency`."""
+    return (model.stream_context(latency) + 1) * model.frame_samples / model.rate
+
+
+def _stream(model, audio: np.ndarray, language: str | None, latency: float):
+    stream = model.stream(language, latency)
+    for start in range(0, len(audio), PUSH):
+        stream.push(audio[start : start + PUSH])
+    return stream.finish()
 
 
 def run_nemo(
@@ -148,19 +172,29 @@ def run_nemo(
     timestamps: bool = False,
     language: str | None = "en",
     scoring: str | None = None,
+    latency: float | None = None,
 ) -> Run:
     """Transcribes every utterance with NVIDIA NeMo (float32, CPU, its default greedy
-    decoding, whole utterances); segments from its sentence timestamps. Nemotron runs offline
-    (`reference.nemotron.load`) prompted with `language` (`None`: detect); its language tags
-    are dropped."""
-    prompt = {}
-    if checkpoint.startswith("nemotron-"):
-        from transcribe_models.reference import nemotron
+    decoding, whole utterances); segments from its sentence timestamps. The cache-aware
+    models (`reference.nemotron`) run offline with the attention context of the package's
+    offline windows, or of a stream with `latency` (offline with a stream's context is what
+    the stream computes), prompted with `language` (`None`: detect); their language tags and
+    utterance ends are dropped."""
+    from transcribe_models.reference import nemotron
 
-        name = next(k for k, url in nemotron.CHECKPOINTS.items() if Path(urlparse(url).path).stem == checkpoint)
+    prompt = {}
+    suffix = ""
+    if name := nemotron.name_of(checkpoint):
         nemo = nemotron.load(name)
-        prompt = {"target_lang": nemotron.nemo_language(nemo, language)}
-        clean = nemotron.TAG
+        if latency is not None:
+            c = nemotron.CHECKPOINTS[name]
+            target = round(latency * SAMPLE_RATE)
+            right = min(c.streams, key=lambda r: (abs((r + 1) * 1280 - target), r))
+            nemotron.set_context(nemo, right)
+            suffix = f" (stream {(right + 1) * 0.08:.2f} s)"
+        if nemotron.has_prompt(nemo):
+            prompt = {"target_lang": nemotron.nemo_language(nemo, language)}
+        clean = nemotron.HIDDEN
     else:
         from transcribe_models.reference import parakeet
 
@@ -184,7 +218,13 @@ def run_nemo(
             ]
         results.append(result)
     _score(results, scoring or language or "en")
-    return Run(f"nemo/{checkpoint}", "cpu", results, timestamps)
+    return Run(f"nemo/{checkpoint}{suffix}", "cpu", results, timestamps)
+
+
+def is_nemo(checkpoint: str) -> bool:
+    from transcribe_models.reference import nemotron
+
+    return checkpoint.startswith("parakeet-") or nemotron.name_of(checkpoint) is not None
 
 
 def run_reference(
@@ -194,11 +234,13 @@ def run_reference(
     language: str | None = "en",
     timestamps: bool = False,
     scoring: str | None = None,
+    latency: float | None = None,
 ) -> Run:
-    """The reference implementation for a package's checkpoint: NeMo for Parakeet and
-    Nemotron, openai-whisper for Whisper (below)."""
-    if checkpoint.startswith(("parakeet-", "nemotron-")):
-        return run_nemo(checkpoint, utterances, timestamps, language, scoring)
+    """The reference implementation for a package's checkpoint: NeMo for Parakeet and the
+    cache-aware models (at a stream's `latency`), transformers for Cohere, openai-whisper for
+    Whisper (below)."""
+    if is_nemo(checkpoint):
+        return run_nemo(checkpoint, utterances, timestamps, language, scoring, latency)
     if checkpoint.startswith("cohere-"):
         return run_transformers(checkpoint, utterances, language, scoring)
     run = run_whisper(checkpoint, utterances, device, language or "en", timestamps)

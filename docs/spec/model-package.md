@@ -116,7 +116,8 @@ Each architecture defines its config, vocabulary kind, model names and signature
   decoder).
 - [`parakeet-tdt`](parakeet-package.md): NVIDIA Parakeet TDT (front end, encoder and
   one-step decoder).
-- [`nemotron-rnnt`](nemotron-package.md): NVIDIA Nemotron ASR offline (front end,
-  cache-aware windowed encoder and block RNN-T decoder).
+- [`nemotron-rnnt`](nemotron-package.md): NVIDIA's cache-aware RNN-T models, Nemotron 3.5
+  ASR and Parakeet realtime EOU, offline and streamed (front end, cache-aware windowed
+  encoder and block RNN-T decoder).
 - [`cohere-asr`](cohere-package.md): Cohere Transcribe (front end, encoder segments and
   stateful decoder).

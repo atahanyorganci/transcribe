@@ -13,7 +13,8 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// packages of each architecture, since large models take seconds and gigabytes to load;
 /// `TRANSCRIBE_TEST_MODELS='*'` tests all.
 pub const TEST_MODELS: &str = "TRANSCRIBE_TEST_MODELS";
-pub const DEFAULT_TEST_MODELS: &str = "whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b";
+pub const DEFAULT_TEST_MODELS: &str =
+    "whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b,parakeet-realtime-eou-120m";
 
 /// The repository root, which holds `models/` and `testdata/` (shared with the exporter).
 pub fn root() -> PathBuf {
@@ -91,6 +92,27 @@ pub fn read_wav(path: &Path) -> Vec<f32> {
 
 pub fn json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// Asserts that `segments` equal the reference's (`expected`): tokens, text, and times.
+pub fn assert_segments(name: &str, segments: &[transcribe_core::Segment], expected: &Value) {
+    let expected = expected.as_array().unwrap();
+    for (index, (segment, want)) in segments.iter().zip(expected).enumerate() {
+        assert_eq!(segment.tokens, tokens(want), "{name}: segment {index}");
+        assert_eq!(
+            segment.text,
+            want["text"].as_str().unwrap(),
+            "{name}: segment {index}"
+        );
+        for (time, key) in [(segment.start, "start"), (segment.end, "end")] {
+            let want = want[key].as_f64().unwrap();
+            assert!(
+                (time.as_secs_f64() - want).abs() < 1e-6,
+                "{name}: segment {index} {key} {time:?}, expected {want}"
+            );
+        }
+    }
+    assert_eq!(segments.len(), expected.len(), "{name}");
 }
 
 /// Token ids of a reference segment.

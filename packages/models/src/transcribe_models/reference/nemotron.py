@@ -1,13 +1,16 @@
-"""NVIDIA Nemotron 3.5 ASR (`nvidia/nemotron-3.5-asr-streaming-0.6b`): the checkpoint (`.nemo`,
-cached in `~/.cache/transcribe/nemotron`), NeMo as the reference implementation
-(`MODELS-0002`), offline with the 1.12 s lookahead, and what packages record from it: the
-vocabulary, dimensions, language prompts and tags.
+"""NVIDIA's cache-aware streaming FastConformer RNN-T checkpoints: Nemotron 3.5 ASR
+(`nvidia/nemotron-3.5-asr-streaming-0.6b`) and Parakeet realtime EOU
+(`nvidia/parakeet_realtime_eou_120m-v1`). The checkpoints (`.nemo`, cached in
+`~/.cache/transcribe/nemotron`), NeMo as the reference implementation (`MODELS-0002`), and
+what packages record from them: the vocabulary, dimensions, attention contexts, language
+prompts and tags, the end-of-utterance token.
 
-The model is a cache-aware FastConformer with an RNN-T decoder. A language prompt (one-hot
-over `num_prompts` slots) is concatenated to every encoder frame and fused by an MLP
-(`prompt_kernel`); prompt `auto` lets the model detect the language. The model emits a
-language tag (`<de-DE>`, an ordinary vocabulary piece) after each sentence's terminal
-punctuation, with a given language too.
+Both are cache-aware FastConformers (causal subsampling and convolutions, attention limited
+to a left context and chunks) with an RNN-T decoder. Nemotron adds a language prompt (one-hot
+over `num_prompts` slots) concatenated to every encoder frame and fused by an MLP
+(`prompt_kernel`); prompt `auto` lets it detect the language, and it emits a language tag
+(`<de-DE>`, an ordinary vocabulary piece) after each sentence's terminal punctuation.
+Parakeet realtime EOU (English, no punctuation) emits `<EOU>` at the end of each utterance.
 """
 
 from __future__ import annotations
@@ -22,21 +25,67 @@ from pathlib import Path
 
 import numpy as np
 
-CHECKPOINTS = {
-    "3.5-asr-0.6b": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/"
-    "nemotron-3.5-asr-streaming-0.6b.nemo",
-}
-LICENSE = "LicenseRef-OpenMDW-1.1"  # SPDX lists OpenMDW-1.0 only (license list 3.29)
-LICENSE_URL = "https://openmdw.ai/license/1-1/"
-# Offline decoding uses the largest lookahead the model was trained with: [left, right]
-# encoder frames of attention context (56 frames = 4.48 s left; 13 right: chunks of 1.12 s).
-# On LibriSpeech-20 and FLEURS de/fr it is at least as accurate as the smaller ones.
-ATT_CONTEXT = (56, 13)
-# Languages ready for transcription out of the box (the model card's "transcription-ready"
-# and "broad-coverage" tiers), as the prompt dictionary's bare codes.
-LANGUAGES = sorted("en es fr it pt nl de tr ru ar hi ja ko vi uk pl sv cs nb da bg fi hr sk zh hu ro et".split())
 AUTO = "auto"
 TAG = re.compile(r"<([a-z]{2,3})-[A-Z]{2}>")
+EOU = "<EOU>"
+# What NeMo's text has that isn't text: language tags, utterance ends.
+HIDDEN = re.compile(r"<[a-z]{2,3}-[A-Z]{2}>|<EOU>|<EOB>")
+NVIDIA_NOTICE = "Licensed by NVIDIA Corporation under the NVIDIA Open Model License\n"
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """A checkpoint of the family and how packages use it."""
+
+    package: str  # package name
+    url: str
+    license: str  # SPDX expression
+    # Files that must ship with the weights: (file name in the package, `licenses/` file or text).
+    notices: tuple[tuple[str, str], ...]
+    # Right attention contexts (encoder frames of lookahead): offline, the ones a stream can
+    # use, and a stream's default.
+    offline: int
+    streams: tuple[int, ...]
+    stream_default: int
+    # ISO 639-1 codes ready for transcription.
+    languages: tuple[str, ...]
+    # The encoder's default compression (`package.COMPRESSION`).
+    compression: str = "pal6"
+
+
+CHECKPOINTS = {
+    # Offline: the largest lookahead the model was trained with (1.12 s chunks), at least as
+    # accurate as the smaller ones on LibriSpeech-20 and FLEURS de/fr (REC-0019). Streams:
+    # every trained lookahead (80, 320, 560 ms, 1.12 s); the default is the checkpoint's own.
+    # Languages: the model card's "transcription-ready" and "broad-coverage" tiers.
+    "3.5-asr-0.6b": Checkpoint(
+        package="nemotron-3.5-asr-0.6b",
+        url="https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/"
+        "nemotron-3.5-asr-streaming-0.6b.nemo",
+        license="LicenseRef-OpenMDW-1.1",  # SPDX lists OpenMDW-1.0 only (license list 3.29)
+        notices=(("LICENSE", "OpenMDW-1.1.txt"),),
+        offline=13,
+        streams=(0, 3, 6, 13),
+        stream_default=3,
+        languages=tuple(
+            sorted("en es fr it pt nl de tr ru ar hi ja ko vi uk pl sv cs nb da bg fi hr sk zh hu ro et".split())
+        ),
+    ),
+    # Trained with one context, [70, 1]: 160 ms chunks. 6-bit palettes cost it its
+    # end-of-utterance detection, int8 keeps it (lesson MODELS-L-0008).
+    "realtime-eou-120m": Checkpoint(
+        package="parakeet-realtime-eou-120m",
+        url="https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1/resolve/main/"
+        "parakeet_realtime_eou_120m-v1.nemo",
+        license="LicenseRef-NVIDIA-Open-Model-License",
+        notices=(("LICENSE", "NVIDIA-Open-Model-License.txt"), ("NOTICE", NVIDIA_NOTICE)),
+        offline=1,
+        streams=(1,),
+        stream_default=1,
+        languages=("en",),
+        compression="int8",
+    ),
+}
 
 CACHE = Path.home() / ".cache" / "transcribe" / "nemotron"
 
@@ -56,34 +105,56 @@ class Dims:
     pred_layers: int
     joint_hidden: int
     vocab_size: int  # without blank; blank is `vocab_size`
-    num_prompts: int
+    num_prompts: int  # 0 without a language prompt
     prompt_hidden: int
+
+
+def name_of(stem: str) -> str | None:
+    """The `CHECKPOINTS` key of the checkpoint file stem `stem` (a package's `source`), if any."""
+    return next((k for k, c in CHECKPOINTS.items() if Path(c.url).stem == stem), None)
 
 
 def checkpoint_path(name: str) -> Path:
     """The `.nemo` file of checkpoint `name`, downloaded to the cache on first use."""
-    path = CACHE / f"nemotron-{name.replace('-asr-', '-asr-streaming-')}.nemo"
+    url = CHECKPOINTS[name].url
+    path = CACHE / Path(url).name
     if not path.exists():
         CACHE.mkdir(parents=True, exist_ok=True)
-        print(f"  downloading {CHECKPOINTS[name]}")
+        print(f"  downloading {url}")
         with tempfile.NamedTemporaryFile(dir=CACHE, delete=False) as tmp:
-            with urllib.request.urlopen(CHECKPOINTS[name]) as response:
+            with urllib.request.urlopen(url) as response:
                 shutil.copyfileobj(response, tmp)
         Path(tmp.name).rename(path)
     return path
 
 
-def load(name: str):
-    """The NeMo model (float32, CPU, eval mode, no dither) with the offline lookahead: the
-    reference implementation."""
+def left_context(nemo) -> int:
+    """Encoder frames of left attention context (the same for every trained lookahead)."""
+    contexts = nemo.cfg.encoder.att_context_size
+    first = contexts[0]
+    return int(first[0] if hasattr(first, "__len__") else first)
+
+
+def load(name: str, right: int | None = None):
+    """The NeMo model (float32, CPU, eval mode, no dither) with the right context `right`
+    (default: the checkpoint's offline one): the reference implementation."""
     import nemo.utils
     from nemo.collections.asr.models import ASRModel
 
     nemo.utils.logging.setLevel(logging.ERROR)
     model = ASRModel.restore_from(str(checkpoint_path(name)), map_location="cpu").eval()
     model.preprocessor.featurizer.dither = 0.0
-    model.encoder.set_default_att_context_size(list(ATT_CONTEXT))
+    set_context(model, CHECKPOINTS[name].offline if right is None else right)
     return model
+
+
+def set_context(nemo, right: int) -> None:
+    """Sets the encoder's attention context to `[left, right]`."""
+    nemo.encoder.set_default_att_context_size([left_context(nemo), right])
+
+
+def has_prompt(nemo) -> bool:
+    return hasattr(nemo, "prompt_kernel")
 
 
 def dims_of(nemo) -> Dims:
@@ -100,14 +171,17 @@ def dims_of(nemo) -> Dims:
         pred_layers=c.decoder.prednet.pred_rnn_layers,
         joint_hidden=c.joint.jointnet.joint_hidden,
         vocab_size=c.decoder.vocab_size,
-        num_prompts=int(c.model_defaults.num_prompts),
-        prompt_hidden=int(nemo.prompt_kernel[0].out_features),
+        num_prompts=int(c.model_defaults.num_prompts) if has_prompt(nemo) else 0,
+        prompt_hidden=int(nemo.prompt_kernel[0].out_features) if has_prompt(nemo) else 0,
     )
 
 
 def prompts(nemo) -> dict[str, int]:
     """Language (bare code, locale or `auto`) -> prompt slot: NeMo's prompt dictionary, plus
-    the bare codes it lacks (`ja`, `zh`, `vi`, …) for their first locale in its order."""
+    the bare codes it lacks (`ja`, `zh`, `vi`, …) for their first locale in its order. Empty
+    without a prompt."""
+    if not has_prompt(nemo):
+        return {}
     out = {str(k): int(v) for k, v in nemo.cfg.model_defaults.prompt_dictionary.items()}
     for key, slot in list(out.items()):
         code = key.split("-")[0]
@@ -143,23 +217,23 @@ def language_tags(vocab: list[str]) -> dict[str, str]:
     return {str(i): m.group(1) for i, piece in enumerate(vocab) if (m := TAG.fullmatch(piece))}
 
 
-def license_text() -> str:
-    """The OpenMDW-1.1 license text, which must ship with the weights (copied from
-    LICENSE_URL into `transcribe_models/licenses`)."""
-    return (Path(__file__).parent.parent / "licenses" / "OpenMDW-1.1.txt").read_text(encoding="utf-8")
+def eou_token(vocab: list[str]) -> int | None:
+    """The end-of-utterance token, if the model has one."""
+    return vocab.index(EOU) if EOU in vocab else None
+
+
+def notice_text(source: str) -> str:
+    """A notice's text: a file of `transcribe_models/licenses` (license texts copied from
+    their publishers) or the text itself."""
+    path = Path(__file__).parent.parent / "licenses" / source
+    return path.read_text(encoding="utf-8") if source.endswith(".txt") else source
 
 
 def nemo_hypothesis(nemo, audio: np.ndarray, language: str = AUTO):
-    """NeMo's offline transcription of `audio` (batch 1, greedy): text (with language tags),
-    tokens and frames."""
-    hyp = nemo.transcribe(
-        [audio],
-        batch_size=1,
-        return_hypotheses=True,
-        timestamps=True,
-        verbose=False,
-        target_lang=nemo_language(nemo, language),
-    )[0]
+    """NeMo's offline transcription of `audio` (batch 1, greedy, the encoder's current
+    attention context): text (with language tags or `<EOU>`), tokens and frames."""
+    prompt = {"target_lang": nemo_language(nemo, language)} if has_prompt(nemo) else {}
+    hyp = nemo.transcribe([audio], batch_size=1, return_hypotheses=True, timestamps=True, verbose=False, **prompt)[0]
     # `transcribe` leaves the encoder's modules in training mode (dropout on) while the model
     # reports eval mode; later `forward` calls would be random (lesson MODELS-L-0005).
     nemo.eval()

@@ -29,13 +29,19 @@ including the openai-whisper reference on the CPU for the largest model, finishe
   compute units, after one warm-up. Whisper: without `--timestamps` in fixed 30 s windows,
   with it by long-form decoding; `--short-windows` adds a second run of each Whisper package
   with short encoder windows (only large-v3 and large-v3-turbo have them). Parakeet: always
-  whole utterances (chunks above 30 s); `--timestamps` gives sentence segments. Nemotron:
-  encoder windows, prompted with `--language` (`auto`: detected). Cohere: chunks over 30 s,
-  in `--language` (`auto`: English).
-- **`--reference`** runs NVIDIA NeMo for Parakeet and Nemotron checkpoints
+  whole utterances (chunks above 30 s); `--timestamps` gives sentence segments. Nemotron
+  and Parakeet realtime EOU: offline encoder windows, prompted with `--language` (`auto`:
+  detected); with `--latency SECONDS`, streamed instead (`Nemotron.stream`, pushes of
+  100 ms) with the attention context whose chunk is closest, the run named
+  `<package> (stream <chunk> s)`. Cohere: chunks over 30 s, in `--language` (`auto`:
+  English).
+- **`--reference`** runs NVIDIA NeMo for Parakeet TDT and the cache-aware checkpoints
   (`nemo/<checkpoint>`: float32, CPU, `transcribe` with its default greedy decoding,
-  sentence timestamps with `--timestamps`; Nemotron offline with the 1.12 s lookahead,
-  prompted with the language, its language tags dropped), transformers for Cohere
+  sentence timestamps with `--timestamps`; the cache-aware ones offline with the package's
+  offline attention context, or with `--latency` the stream's (offline with a stream's
+  context is what the stream computes; `nemo/<checkpoint> (stream <chunk> s)`), prompted
+  with the language, language tags and utterance ends dropped; NeMo doesn't restart after
+  `<EOU>`, so Parakeet realtime EOU's text stops at its first one), transformers for Cohere
   (`transformers/<checkpoint>`: float32, CPU, greedy, its chunking, in a child process), and
   openai-whisper for Whisper checkpoints (from the manifest's `source`)
   in float32 and greedy:

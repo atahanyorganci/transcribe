@@ -11,8 +11,8 @@
 //!   `transcribe-export whisper` (`packages/models`).
 //! - [`Parakeet`]: NVIDIA Parakeet TDT 0.6B v2 and v3, exported with
 //!   `transcribe-export parakeet`.
-//! - [`Nemotron`]: NVIDIA Nemotron 3.5 ASR (offline), exported with
-//!   `transcribe-export nemotron`.
+//! - [`Nemotron`]: NVIDIA's cache-aware RNN-T models, Nemotron 3.5 ASR and Parakeet
+//!   realtime EOU (offline and streamed), exported with `transcribe-export nemotron`.
 //! - [`Cohere`]: Cohere Transcribe, exported with `transcribe-export cohere`.
 //!
 //! [`AnyModel`] loads a package with the implementation for its architecture. Models are
@@ -34,7 +34,7 @@ pub mod whisper;
 pub use any::{AnyError, AnyModel, LoadOptions};
 pub use cohere::{Cohere, CohereError, CohereOptions};
 pub use common::Stats;
-pub use nemotron::{Nemotron, NemotronError, NemotronOptions};
+pub use nemotron::{Nemotron, NemotronError, NemotronOptions, NemotronStream};
 pub use package::{Package, PackageError};
 pub use parakeet::{Parakeet, ParakeetError, ParakeetOptions};
 pub use transcribe_coreml::ComputeUnits;

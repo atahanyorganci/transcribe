@@ -4,8 +4,8 @@
 (`transcribe-models`) as compiled Core ML models through `transcribe-coreml`, mostly on the
 Neural Engine ([REC-0017](../../../docs/decisions/REC-0017-coreml-only.md)). Today: OpenAI
 Whisper `tiny.en` to `large-v3-turbo` and `large-v3`, with timestamps; NVIDIA Parakeet TDT
-0.6B v2 and v3; NVIDIA Nemotron 3.5 ASR offline; Cohere Transcribe. The crate is empty on
-targets other than macOS.
+0.6B v2 and v3; NVIDIA Nemotron 3.5 ASR and Parakeet realtime EOU, offline and streamed;
+Cohere Transcribe. The crate is empty on targets other than macOS.
 
 ## Layers
 
@@ -59,25 +59,35 @@ Implements `transcribe_core::Transcriber` for packages of architecture `parakeet
 
 ### `Nemotron`
 
-Implements `transcribe_core::Transcriber` for packages of architecture `nemotron-rnnt`
-([nemotron-package.md](../../../docs/spec/nemotron-package.md),
-[REC-0019](../../../docs/decisions/REC-0019-nemotron-offline.md)).
+Implements `transcribe_core::Transcriber` and `StreamingTranscriber` for packages of
+architecture `nemotron-rnnt`, NVIDIA's cache-aware RNN-T models: Nemotron 3.5 ASR and
+Parakeet realtime EOU ([nemotron-package.md](../../../docs/spec/nemotron-package.md),
+[REC-0019](../../../docs/decisions/REC-0019-nemotron-offline.md),
+[REC-0021](../../../docs/decisions/REC-0021-cache-aware-streams.md)).
 
 - **Construction:** `Nemotron::load(dir, NemotronOptions)` or `Nemotron::from_package`.
-  Loading checks the architecture and Core ML version (1), loads the models and, with
-  `warmup`, runs every window size once.
+  Loading checks the architecture and Core ML version (2), loads the models of the offline
+  windows and, with `warmup`, runs every window size once. A stream's window loads (and,
+  with `warmup`, runs once) when a stream first uses it.
 - **`NemotronOptions`:** `warmup` (default `true`), `compute_units` (`None`).
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is a code of
-  `ModelInfo::languages` or a locale of the package's prompts (`de-DE`), and `None` lets the
-  model detect it (`Transcript::language` is then the detected one). Audio of any length
-  is encoded in windows that carry the encoder's caches, so it decodes like NeMo's
-  whole-utterance transcription; `Translate` is an error:
+  `ModelInfo::languages` or a locale (`de-DE`), and `None` lets Nemotron detect it
+  (`Transcript::language` is then the detected one; Parakeet realtime EOU is English).
+  Audio of any length is encoded in windows that carry the encoder's caches, so it decodes
+  like NeMo's whole-utterance transcription; `Translate` is an error:
   [nemotron-decoding.md](spec/nemotron-decoding.md).
+- **Streams (`stream`, `NemotronStream`):** windows of one attention chunk with the
+  context closest to `StreamOptions::latency` (Nemotron: 80, 320 (default), 560 or 1,120
+  ms; Parakeet realtime EOU: 160 ms), encoded as their audio arrives. Tokens are never
+  revised: a segment commits once its end is decided (a sentence end followed by a new
+  word, or an utterance end), and the tokens after it are the tentative segment. Parakeet
+  realtime EOU sets `end_of_utterance` at each `<EOU>` and restarts at the next chunk.
 - **Errors (`NemotronError`):** `CoreMl`, `Audio`, `Package`, `Vocab`, `Unsupported`,
   `UnsupportedLanguage(code)`, `TranslateUnsupported`.
-- **Also:** `stats()`, `tokens(samples, language)` (tokens with frames, language tags
-  included), `detected`, `token_times`, `config()` (with the window plan,
-  `Config::windows`), `vocab()`.
+- **Also:** `stats()` (of the last transcription or finished stream), `tokens(samples,
+  language)` (tokens with frames, language tags and utterance ends included), `detected`,
+  `token_times`, `config()` (with the window plans, `Config::windows`, `Planner`, and
+  `Config::stream_context`), `vocab()`.
 
 ### `Cohere`
 
@@ -150,7 +160,7 @@ and load them with `AnyModel::load` ([model-package.md](../../../docs/spec/model
 
 `cargo test` runs the Whisper, Parakeet, Nemotron and Cohere tests on the exported packages
 in `models/` selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
-`whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b`; `cohere-*` for Cohere; `*` for
-all) and skips them when
+`whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b,parakeet-realtime-eou-120m`;
+`cohere-*` for Cohere; `*` for all) and skips them when
 none are exported ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)). Each
 package's `reference.json` must be reproduced token for token.

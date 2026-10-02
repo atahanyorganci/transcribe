@@ -28,7 +28,8 @@ uv workspace.
   `transcribe_models.cohere`:** per architecture, the PyTorch modules converted,
   `export(name, root, compression)`, `write_references(out)`, and `Whisper(dir,
   short_windows=True)` / `Parakeet(dir)` / `Nemotron(dir)` / `Cohere(dir)`: the Python twins
-  of the Rust decoders on the package's Core ML models ([export.md](spec/export.md)).
+  of the Rust decoders on the package's Core ML models ([export.md](spec/export.md));
+  `Nemotron(dir).stream(language, latency)` is the twin of a Rust stream (`push`, `finish`).
   `nemotron.TorchNemotron` and `cohere.TorchCohere` run the same decoding with the float32
   ports, to check them against the references.
 - **`transcribe_models.decode.whisper`, `transcribe_models.decode.parakeet`,
@@ -39,8 +40,9 @@ uv workspace.
   [nemotron-decoding.md](../../model-darwin/docs/spec/nemotron-decoding.md) and
   [cohere-decoding.md](../../model-darwin/docs/spec/cohere-decoding.md): windows,
   prompts, the sampler (`sample`, `SamplerState`) and segments; chunks at quiet points
-  (`chunks`, `quietest`), the greedy TDT loop, words and token times; the encoder windows
-  (`windows`, `subsampled`), the block RNN-T loop and language tags; Cohere's chunks
+  (`chunks`, `quietest`), the greedy TDT loop, words and token times; the encoder window
+  plans (`Planner`, `windows`, `subsampled`), the block RNN-T loop with its restarts after
+  utterance ends (`Greedy`), language tags, segments and streams (`Stream`); Cohere's chunks
   (`chunks`), prompt and greedy loop, and its vocabulary (byte fallback, special tokens). A
   subclass supplies the model calls (`encode` and `step`, or `encode_window` and `block`).
 - **`transcribe_models.reference`:** the test audio (`reference_audio`, `read_wav`,
@@ -48,8 +50,10 @@ uv workspace.
   the reference implementation and checkpoint: `reference.whisper` (`load`,
   `decoding_config`), `reference.parakeet` (`load`, `CHECKPOINTS`, `LANGUAGES`, `Dims`,
   `dims_of`, `vocabulary_file`, `punctuation`, `nemo_hypothesis`), `reference.nemotron`
-  (the same, plus `ATT_CONTEXT`, `prompts`, `nemo_language`, `language_tags`, `LICENSE`,
-  `license_text`), `reference.cohere` (transformers: `load`, `generate`, `REPO`, `Dims`,
+  (the same for the cache-aware checkpoints, `CHECKPOINTS` of `Checkpoint`s with their
+  package, license, notices, attention contexts, languages and default compression; plus
+  `load(name, right)`, `set_context`, `prompts`, `nemo_language`, `language_tags`,
+  `eou_token`, `notice_text`), `reference.cohere` (transformers: `load`, `generate`, `REPO`, `Dims`,
   `dims_of`, `prompts`, `pieces`, `vocabulary_file`, `mel_filters`). After NeMo's
   `transcribe`, the model is put back in eval mode
   ([MODELS-L-0005](lessons/MODELS-L-0005-nemo-transcribe-train.md)).
@@ -74,15 +78,18 @@ repository. Every run is sized to finish within 10 minutes on the development ma
   `medium.en`, `large-v3-turbo`, `large-v3`) → `models/whisper-<checkpoint><suffix>`.
 - `transcribe-export parakeet <checkpoint>... [--compression …] [--out DIR]`: NVIDIA
   Parakeet TDT (`tdt-0.6b-v2`, `tdt-0.6b-v3`) → `models/parakeet-<checkpoint><suffix>`.
-- `transcribe-export nemotron 3.5-asr-0.6b [--compression …] [--out DIR]`: NVIDIA
-  Nemotron 3.5 ASR, offline → `models/nemotron-3.5-asr-0.6b<suffix>`.
+- `transcribe-export nemotron <checkpoint>... [--compression …] [--out DIR]`: NVIDIA's
+  cache-aware RNN-T checkpoints, offline and streamed: `3.5-asr-0.6b` (Nemotron 3.5 ASR) →
+  `models/nemotron-3.5-asr-0.6b<suffix>`, `realtime-eou-120m` (Parakeet realtime EOU) →
+  `models/parakeet-realtime-eou-120m<suffix>`.
 - `transcribe-export cohere transcribe-03-2026 [--compression …] [--out DIR]`: Cohere
   Transcribe → `models/cohere-transcribe-03-2026<suffix>` (gated checkpoint: `hf auth
   login` and the accepted terms; transformers ≥ 5.4).
 - Each export converts the checkpoint, checks it against the reference and writes
   `reference.json` ([export.md](spec/export.md)). `--compression`: 6-bit palettes by
-  default; `int8` and `fp16` packages (suffixes `-int8`, `-fp16`) are not covered by the
-  tests.
+  default (int8 for Parakeet realtime EOU, whose end-of-utterance detection palettes
+  erase: [MODELS-L-0008](lessons/MODELS-L-0008-palettes-erase-eou.md)); other compressions
+  add a suffix (`-pal6`, `-int8`, `-fp16`) and are not covered by the tests.
 - `transcribe-export references <package>...`: rewrites `reference.json` from a package's
   models, without the checkpoint.
 - Dependencies: coremltools 9.0 and PyTorch; the `whisper` extra (openai-whisper) and the
@@ -92,8 +99,8 @@ repository. Every run is sized to finish within 10 minutes on the development ma
 ### `transcribe-eval`
 
 `transcribe-eval <package>... [--set librispeech-20|librispeech-long|fleurs-de|fleurs-es|fleurs-fr|fleurs-ja]
-[--language CODE|auto] [--timestamps] [--short-windows] [--reference] [--reference-device D]
-[--baseline NAME] [--limit N] [--reports DIR]`: WER (CER for ja, zh and ko), error counts,
+[--language CODE|auto] [--timestamps] [--short-windows] [--latency SECONDS] [--reference]
+[--reference-device D] [--baseline NAME] [--limit N] [--reports DIR]`: WER (CER for ja, zh and ko), error counts,
 real-time factor and tokens per second for each package, and differences against a
 baseline run with a 95 % interval; `--reference` runs openai-whisper, NeMo or transformers
 ([evaluation.md](spec/evaluation.md), [MODELS-0001](decisions/MODELS-0001-eval-method.md)). Dependencies: the `eval` extra
@@ -111,8 +118,10 @@ transcription, mean power per unit, joules per transcription, in total and above
 
 `uv run pytest` (from the repository root): the package writer, loader and compression on
 tiny Core ML models, the host sampler against openai-whisper's logit filters, the host
-greedy TDT and block RNN-T loops against NeMo's label looping, Nemotron's window plan
-against NeMo's encoded length, prompts and language tags, Cohere's chunks, vocabulary and
+greedy TDT and block RNN-T loops against NeMo's label looping, Nemotron's window plans
+(offline and streamed, any push sizes) against NeMo's encoded length, streams against
+offline decoding (the same tokens, commits never revised, restarts after utterance ends),
+prompts, language tags and utterance ends, Cohere's chunks, vocabulary and
 greedy loop, the splitting, chunking and timestamp rules,
 WER and normalization, and an evaluation smoke test when `whisper-tiny.en` and
 LibriSpeech are present.

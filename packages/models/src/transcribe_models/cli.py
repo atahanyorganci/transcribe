@@ -2,7 +2,7 @@
 
     transcribe-export whisper base.en large-v3 [--compression pal6|int8|fp16] [--out models]
     transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--compression pal6|int8|fp16]
-    transcribe-export nemotron 3.5-asr-0.6b [--compression pal6|int8|fp16]
+    transcribe-export nemotron 3.5-asr-0.6b realtime-eou-120m [--compression pal6|int8|fp16]
     transcribe-export cohere transcribe-03-2026 [--compression pal6|int8|fp16]
     transcribe-export references models/<package>...
 
@@ -22,14 +22,14 @@ def _export_whisper(args: argparse.Namespace) -> None:
     from transcribe_models import whisper
 
     for name in args.models:
-        whisper.export(name, args.out, args.compression)
+        whisper.export(name, args.out, args.compression or "pal6")
 
 
 def _export_parakeet(args: argparse.Namespace) -> None:
     from transcribe_models import parakeet
 
     for name in args.models:
-        parakeet.export(name, args.out, args.compression)
+        parakeet.export(name, args.out, args.compression or "pal6")
 
 
 def _export_nemotron(args: argparse.Namespace) -> None:
@@ -43,7 +43,7 @@ def _export_cohere(args: argparse.Namespace) -> None:
     from transcribe_models import cohere
 
     for name in args.models:
-        cohere.export(name, args.out, args.compression)
+        cohere.export(name, args.out, args.compression or "pal6")
 
 
 def _write_references(args: argparse.Namespace) -> None:
@@ -75,8 +75,10 @@ def main(argv: list[str] | None = None) -> None:
     parakeet.add_argument("models", nargs="+", choices=["tdt-0.6b-v2", "tdt-0.6b-v3"], help="checkpoint names")
     parakeet.set_defaults(run=_export_parakeet)
 
-    nemotron = architectures.add_parser("nemotron", help="NVIDIA Nemotron ASR checkpoints (offline)")
-    nemotron.add_argument("models", nargs="+", choices=["3.5-asr-0.6b"], help="checkpoint names")
+    nemotron = architectures.add_parser(
+        "nemotron", help="NVIDIA's cache-aware RNN-T checkpoints (Nemotron 3.5 ASR, Parakeet realtime EOU)"
+    )
+    nemotron.add_argument("models", nargs="+", choices=["3.5-asr-0.6b", "realtime-eou-120m"], help="checkpoint names")
     nemotron.set_defaults(run=_export_nemotron)
 
     cohere = architectures.add_parser("cohere", help="Cohere Transcribe (Hugging Face login and accepted terms)")
@@ -90,10 +92,9 @@ def main(argv: list[str] | None = None) -> None:
         subparser.add_argument(
             "--compression",
             choices=["pal6", "int8", "fp16"],
-            default="pal6",
             help="weights of Whisper's and Cohere's encoder and decoder, or Parakeet's and Nemotron's encoder: "
-            "6-bit k-means palettes (default), int8 per channel, or float16; the last two add a -int8/-fp16 "
-            "suffix and are not covered by the tests",
+            "6-bit k-means palettes, int8 per channel, or float16. The default is pal6 (int8 for Parakeet "
+            "realtime EOU); others add a -pal6/-int8/-fp16 suffix and are not covered by the tests",
         )
 
     references = architectures.add_parser(
