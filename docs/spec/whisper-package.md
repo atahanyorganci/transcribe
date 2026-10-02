@@ -87,8 +87,9 @@ A [Core ML package](model-package.md#core-ml-packages) with three models, writte
     n_audio_ctx, n_text_state]`, which the caller fills from the encoder (the first
     `n / 320` frames) before decoding a window. `cross_mask` is added to the
     cross-attention scores: 0 for the window's frames, −10000 for the rest.
-- **Weights** of the encoder and decoder: int8 per output channel, or float16 in `-fp16`
-  packages, or 6-bit palettes per tensor in `-pal6` packages (the manifest's `compression`).
+- **Weights** of the encoder and decoder: 6-bit palettes per tensor, or int8 per output
+  channel in `-int8` packages, or float16 in `-fp16` packages (the manifest's
+  `compression`).
 - No sampler model: Whisper's rules run on the host
   ([whisper-decoding.md](../../packages/model-darwin/docs/spec/whisper-decoding.md#core-ml-packages)).
 - **Exporter tests:** `reference.json` cases have `"device": "coreml"`, for 30 s and short

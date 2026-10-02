@@ -185,10 +185,11 @@ def _exported(module: torch.nn.Module, example: tuple):
 # M4's Neural Engine a large-v3 step takes 34 ms in float16 and 22 ms with int8. Not offered:
 # 4-bit uniform palettes per 16 output channels (17.6 ms, but large-v3 transcribes JFK as
 # "andSSSS…"), and int4 per block of 32 inputs (the Neural Engine fails to compile it).
-SUFFIX = {"int8": "", "fp16": "-fp16", "pal6": "-pal6"}
+# 6-bit palettes are the default (REC-0011): 20.7 ms per step.
+SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 
-def convert_models(reference: whisper.Whisper, tmp: Path, compression: str = "int8") -> list[cpkg.Model]:
+def convert_models(reference: whisper.Whisper, tmp: Path, compression: str = "pal6") -> list[cpkg.Model]:
     """The three models; `compression` applies to the encoder and the decoder."""
     d = reference.dims
     palettes = cpkg.KMeansPalettes(6)
@@ -491,7 +492,7 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
 
 
-def export(name: str, root: Path, compression: str = "int8") -> Path:
+def export(name: str, root: Path, compression: str = "pal6") -> Path:
     """Exports checkpoint `name` (e.g. `large-v3`) to `root/whisper-<name>-coreml<suffix>`
     (`SUFFIX` of the weights' `compression`), verifies it against openai-whisper and writes
     `reference.json`."""

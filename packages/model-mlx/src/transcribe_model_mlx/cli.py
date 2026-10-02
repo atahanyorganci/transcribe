@@ -1,9 +1,9 @@
 """`transcribe-export`: exports checkpoints as model packages.
 
     transcribe-export whisper tiny.en tiny [--device gpu,cpu] [--out models] [--bits 8] [--dtype float16]
-    transcribe-export whisper large-v3 --coreml [--compression int8|pal6|fp16]
+    transcribe-export whisper large-v3 --coreml [--compression pal6|int8|fp16]
     transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--out models] [--bits 8] [--dtype float16]
-    transcribe-export parakeet tdt-0.6b-v3 --coreml [--compression fp16|int8|pal6]
+    transcribe-export parakeet tdt-0.6b-v3 --coreml [--compression pal6|int8|fp16]
     transcribe-export references models/<package>...
 
 `--coreml` writes Core ML packages (`transcribe_model_mlx.coreml`) instead of MLX ones.
@@ -25,7 +25,7 @@ def _export_whisper(args: argparse.Namespace) -> None:
         from transcribe_model_mlx.coreml import whisper as coreml_whisper
 
         for name in args.models:
-            coreml_whisper.export(name, args.out, args.compression or "int8")
+            coreml_whisper.export(name, args.out, args.compression or "pal6")
         return
     from transcribe_model_mlx.export import whisper
 
@@ -47,7 +47,7 @@ def _export_parakeet(args: argparse.Namespace) -> None:
         from transcribe_model_mlx.coreml import parakeet as coreml_parakeet
 
         for name in args.models:
-            coreml_parakeet.export(name, args.out, args.compression or "fp16")
+            coreml_parakeet.export(name, args.out, args.compression or "pal6")
         return
     from transcribe_model_mlx.export import parakeet
 
@@ -127,10 +127,9 @@ def main(argv: list[str] | None = None) -> None:
         )
         subparser.add_argument(
             "--compression",
-            choices=["fp16", "int8", "pal6"],
-            help="Core ML weights: float16, int8 per channel, or 6-bit k-means palettes (Whisper: encoder "
-            "and decoder, default int8; Parakeet: encoder, default fp16). Names other than the default "
-            "get a -<compression> suffix",
+            choices=["pal6", "int8", "fp16"],
+            help="Core ML weights of Whisper's encoder and decoder or Parakeet's encoder: 6-bit k-means "
+            "palettes (default), int8 per channel, or float16; the last two add a -int8/-fp16 suffix",
         )
 
     references = architectures.add_parser(

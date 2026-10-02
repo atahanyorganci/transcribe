@@ -23,20 +23,20 @@ the package contract: [parakeet-package.md](../../../../docs/spec/parakeet-packa
   | Model | Compute precision | Weights | Units |
   |---|---|---|---|
   | Front ends (log-mel) | float32 | — | `cpu` (1 ms per 15 s) |
-  | Encoders | float16 | `--compression` | `ane` |
+  | Encoders | float16 | `--compression` (default 6-bit palettes) | `ane` |
   | Parakeet decoder step | float16 | float16 | `ane` (0.44 ms from Python; the CPU in float32 takes 0.81 ms) |
-  | Whisper decoder | float16 | `--compression` | `ane` |
+  | Whisper decoder | float16 | `--compression` (default 6-bit palettes) | `ane` |
 
 - **Compression** (`--compression`, `coreml.package.compress`) of Whisper's encoder and
   decoder and of Parakeet's encoder; weights below 2,048 values (norms, biases) stay
-  float16. The package name gets a suffix unless it is the architecture's default (Whisper
-  `int8`, Parakeet `fp16`):
+  float16. The default is `pal6`, which has no package name suffix
+  ([REC-0011](../../../../docs/decisions/REC-0011-coreml-route.md)):
 
   | Name | Weights | Suffix |
   |---|---|---|
-  | `fp16` | float16 | Whisper `-fp16`; Parakeet none |
-  | `int8` | int8, linear symmetric, one scale per output channel | Whisper none; Parakeet `-int8` |
-  | `pal6` | 6-bit palettes: per tensor, 64 float16 values from k-means, 6-bit indices | `-pal6` |
+  | `pal6` (default) | 6-bit palettes: per tensor, 64 float16 values from k-means, 6-bit indices | none |
+  | `int8` | int8, linear symmetric, one scale per output channel | `-int8` |
+  | `fp16` | float16 | `-fp16` |
 
   The k-means is coremltools' own (kmeans1d over the tensor's distinct float16 values,
   deterministic), called through a custom `lut_function` that caches results by tensor
@@ -65,6 +65,6 @@ the package contract: [parakeet-package.md](../../../../docs/spec/parakeet-packa
 3. `reference.json`: the twin's transcripts, which the Rust decoder reproduces token for
    token.
 
-Every export finishes within 10 minutes on an M4 (Parakeet v3: 78 s in float16, 106 s
-int8, 173 s 6-bit; Whisper large-v3: 222 s int8, 385 s 6-bit, verification included). The first load of a package's Neural Engine models
+Every export finishes within 10 minutes on an M4 (Parakeet v3: 173 s 6-bit, 106 s int8,
+78 s float16; Whisper large-v3: 385 s 6-bit, 222 s int8; verification included). The first load of a package's Neural Engine models
 compiles them (10–55 s), [REC-L-0004](../../../../docs/lessons/REC-L-0004-ane-compile-cache.md).

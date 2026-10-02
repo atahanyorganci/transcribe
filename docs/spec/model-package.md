@@ -194,7 +194,7 @@ whisper-large-v3-coreml/
       "path": "coreml/encoder.mlmodelc",
       "compute_units": "ane",
       "functions": ["audio_160000", "audio_320000", "audio_480000"],
-      "compression": null,
+      "compression": "6-bit k-means palettes per tensor",
       "files": [{ "path": "coreml/encoder.mlmodelc/model.mil", "bytes": 1234, "sha256": "…" }, "…"]
     }
   }

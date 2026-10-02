@@ -72,8 +72,8 @@ repository. Every run is sized to finish within 10 minutes on the development ma
 - `transcribe-export whisper|parakeet <checkpoint>... --coreml [--compression
   fp16|int8|pal6]`: writes a Core ML package `models/<arch>-<checkpoint>-coreml<suffix>`
   instead, verified against the reference by word error rate; `--compression` sets the
-  weights of Whisper's encoder and decoder (default `int8`) or Parakeet's encoder (default
-  `fp16`) ([coreml-export.md](spec/coreml-export.md)).
+  weights of Whisper's encoder and decoder or Parakeet's encoder: 6-bit palettes by
+  default, `-int8` or `-fp16` packages otherwise ([coreml-export.md](spec/coreml-export.md)).
 - `transcribe-export references <package>...`: rewrites `reference.json` from a package's
   graphs or Core ML models, without the checkpoint (either architecture).
 - Dependencies: the `whisper` extra (openai-whisper, which brings PyTorch) and the

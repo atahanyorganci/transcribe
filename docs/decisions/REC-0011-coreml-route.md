@@ -76,10 +76,11 @@ Pending the user's review: proposed, not accepted.
   runtimes, and the OS's compiled-model cache adds disk use outside the package.
 - Parakeet's chunking now cuts at quiet points for both runtimes
   ([DARWIN-L-0002](../../packages/model-darwin/docs/lessons/DARWIN-L-0002-parakeet-window-edges.md)).
-- Weights can be compressed at export (`--compression fp16|int8|pal6`; evidence below):
-  6-bit k-means palettes, as FluidVoice ships, cut Parakeet to 475 MiB and Whisper large-v3
-  to 1,111 MiB at unchanged word error rate, and make Whisper's decoder step 12 % faster.
-  The default compression per architecture is still to be chosen.
+- Weights are compressed at export (`--compression pal6|int8|fp16`; evidence below). The
+  default, chosen by the user on 2026-10-01, is 6-bit k-means palettes for both
+  architectures, as FluidVoice ships them: they cut Parakeet to 475 MiB and Whisper
+  large-v3 to 1,111 MiB at unchanged word error rate, and make Whisper's decoder step 12 %
+  faster. `-int8` and `-fp16` packages remain available.
 - Follow-ups: Core ML exports of the other sizes (turbo, Parakeet v2), and a Whisper
   decoder step below MLX q4's (4-bit weights the Neural Engine compiles), are not done.
 
@@ -196,8 +197,10 @@ Options measured and not taken (same machine):
 Same machine and methods. `--compression` applies to Whisper's encoder and decoder and to
 Parakeet's encoder (its 33 MB decoder step stays float16): `int8` is linear symmetric per
 output channel, `pal6` 6-bit k-means palettes per tensor (coremltools' kmeans1d, as
-FluidAudio's Parakeet encoder: 64-entry tables, 437 MB). From here on,
-`whisper-large-v3-coreml` has an int8 encoder too (the tables above had a float16 encoder).
+FluidAudio's Parakeet encoder: 64-entry tables, 437 MB). Package names below are those of
+the measurement; with 6-bit as the default, `pal6` packages are now `<model>-coreml` and
+int8 ones `<model>-coreml-int8` (the tables above had a float16 Whisper encoder and int8
+decoder, and a float16 Parakeet encoder).
 
 Parakeet TDT v3 (encoder compression):
 

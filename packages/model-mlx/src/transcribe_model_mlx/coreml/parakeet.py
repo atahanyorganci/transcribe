@@ -258,11 +258,12 @@ def convert(module: torch.nn.Module, example: tuple, inputs: list, outputs: list
     return out
 
 
-# Package name suffix per encoder compression (`coreml.package.COMPRESSION`).
-SUFFIX = {"fp16": "", "int8": "-int8", "pal6": "-pal6"}
+# Package name suffix per encoder compression (`coreml.package.COMPRESSION`); 6-bit
+# palettes are the default (REC-0011).
+SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 
-def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "fp16") -> list[cpkg.Model]:
+def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6") -> list[cpkg.Model]:
     """The three models; `compression` applies to the encoder (the decoder step is 33 MB and
     limited by per-call latency, so it stays float16)."""
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
@@ -488,7 +489,7 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
 
 
-def export(name: str, root: Path, compression: str = "fp16", decoder_units: str = "ane") -> Path:
+def export(name: str, root: Path, compression: str = "pal6", decoder_units: str = "ane") -> Path:
     """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name>-coreml<suffix>`
     (`SUFFIX` of the encoder's `compression`), verifies it against NeMo and writes
     `reference.json`."""
