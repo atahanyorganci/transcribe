@@ -1,13 +1,13 @@
 # Whisper packages (architecture `whisper`)
 
-The contract between `transcribe_model_mlx.export.whisper` (writer) and
+The contract between `transcribe_models.export.whisper` (writer) and
 `transcribe_model_darwin::Whisper` (reader) on top of the
 [model package format](model-package.md). The decoding the readers implement is in
 [`whisper-decoding.md`](../../packages/model-darwin/docs/spec/whisper-decoding.md); why the
 graphs look like this: [REC-0007](../decisions/REC-0007-timestamp-sampler.md) (sampler),
 [REC-0008](../decisions/REC-0008-whisper-graphs-v2.md) (graph version 2),
 [REC-0009](../decisions/REC-0009-short-windows.md) (encoder lengths). [Core ML packages](#core-ml-packages)
-(`whisper-<name>-coreml`, written by `transcribe_model_mlx.coreml.whisper`) share the
+(`whisper-<name>-coreml`, written by `transcribe_models.coreml.whisper`) share the
 vocabulary and most of the config.
 
 - **Vocabulary:** `tiktoken` (`<base64 token bytes> <rank>` per line).

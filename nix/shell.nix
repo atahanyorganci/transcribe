@@ -9,7 +9,7 @@
       packages = with pkgs; [
         (rust-bin.fromRustupToolchainFile ../rust-toolchain.toml)
         cargo-deny
-        # Python workspace (pyproject.toml, packages/model-mlx).
+        # Python workspace (pyproject.toml, packages/models).
         uv
       ];
       # The `cc` crate passes `--target=arm64-apple-macosx`, the same platform as the

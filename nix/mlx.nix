@@ -1,6 +1,6 @@
 # Prebuilt MLX (headers, libmlx.dylib, mlx.metallib) from the `mlx-metal` wheel on PyPI.
 #
-# Pinned to the version the Python exporters use (packages/model-mlx/pyproject.toml), so
+# Pinned to the version the Python exporters use (packages/models/pyproject.toml), so
 # `.mlxfn` files are produced and consumed by the same MLX build. Building MLX from source would need
 # Xcode's optional Metal Toolchain component; the wheel ships the compiled kernels.
 {

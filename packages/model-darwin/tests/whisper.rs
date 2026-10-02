@@ -1,5 +1,5 @@
 //! End-to-end tests against packages exported by `transcribe-export whisper` into the
-//! repository's `models/` (`packages/model-mlx`).
+//! repository's `models/` (`packages/models`).
 //!
 //! Every `models/*/reference.json` is checked on every device the package has graphs for:
 //! the Rust decoder must reproduce the greedy transcript (token for token) that the exporter

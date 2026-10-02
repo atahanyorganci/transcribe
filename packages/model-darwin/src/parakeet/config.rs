@@ -1,5 +1,5 @@
 //! The `config.json` of a Parakeet TDT package, written by `transcribe-export parakeet`
-//! (`transcribe_model_mlx.export.parakeet`).
+//! (`transcribe_models.export.parakeet`).
 
 use serde::Deserialize;
 

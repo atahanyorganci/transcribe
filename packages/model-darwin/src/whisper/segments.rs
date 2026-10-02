@@ -1,6 +1,6 @@
 //! Long-form decoding rules of `whisper.transcribe`: splitting a timestamped window into
 //! segments and choosing where the next window starts. Mirrors `split_window` in
-//! `transcribe_model_mlx.decode.whisper` (same arithmetic, so times match exactly).
+//! `transcribe_models.decode.whisper` (same arithmetic, so times match exactly).
 
 /// Mel frames per second (16 kHz audio, hop 160).
 pub const FRAMES_PER_SECOND: usize = 100;

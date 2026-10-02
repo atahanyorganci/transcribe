@@ -1,7 +1,7 @@
 # `transcribe-model-darwin` - Speech-to-text models on Apple silicon
 
 `Transcriber` implementations that run model packages exported from Python
-(`transcribe-model-mlx`): MLX packages as MLX graphs through `transcribe-mlx`, and Core ML
+(`transcribe-models`): MLX packages as MLX graphs through `transcribe-mlx`, and Core ML
 packages through `transcribe-coreml` (Neural Engine), chosen by the package
 ([REC-0011](../../../docs/decisions/REC-0011-coreml-route.md)). Today: OpenAI Whisper, every
 size from `tiny` to `large-v3`, in float32, float16, bfloat16 and 8/4-bit quantized weights,

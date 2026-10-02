@@ -27,7 +27,7 @@ import coremltools as ct
 import mlx.core as mx
 import numpy as np
 
-from transcribe_model_mlx.decode.parakeet import Parakeet
+from transcribe_models.decode.parakeet import Parakeet
 
 SAMPLES = 240_000  # 15 s
 WARMUP, RUNS = 3, 20

@@ -1,5 +1,5 @@
 //! The Core ML side of [`super::Parakeet`]: packages exported by `transcribe-export parakeet
-//! --coreml` (`transcribe_model_mlx.coreml.parakeet`), with three models:
+//! --coreml` (`transcribe_models.coreml.parakeet`), with three models:
 //!
 //! - `frontend` (CPU, float32), one function per audio bucket (`audio_<samples>`):
 //!   `(audio [n], length [1]) -> (mel [1, n_mels, n / 160 + 1], mel_length [1])`;
@@ -9,7 +9,7 @@
 //!   [1], duration [1], h_out, c_out)`; the host runs the loop.
 //!
 //! Decoding follows the same rules as the MLX decoder graph (one step per call instead of
-//! [`super::Config::decode_steps`]); `transcribe_model_mlx.coreml.parakeet.Parakeet`
+//! [`super::Config::decode_steps`]); `transcribe_models.coreml.parakeet.Parakeet`
 //! (Python) is its twin.
 
 use std::time::Instant;

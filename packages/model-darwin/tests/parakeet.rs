@@ -1,5 +1,5 @@
 //! End-to-end tests against packages exported by `transcribe-export parakeet` into the
-//! repository's `models/` (`packages/model-mlx`).
+//! repository's `models/` (`packages/models`).
 //!
 //! Every case of every tested package's `reference.json` must be reproduced: the Python
 //! decoder's transcripts of the same graphs, which the exporter verified against NVIDIA

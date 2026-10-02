@@ -2,7 +2,7 @@
 
 How `transcribe_model_darwin::Parakeet` turns audio into a transcript with the graphs of a
 [Parakeet TDT package](../../../../docs/spec/parakeet-package.md). The Python decoder in
-`transcribe_model_mlx.decode.parakeet` implements the same rules, and the Rust tests
+`transcribe_models.decode.parakeet` implements the same rules, and the Rust tests
 reproduce its transcripts token for token
 ([REC-0004](../../../../docs/decisions/REC-0004-reference-chain.md)): change both together.
 Audio of at most one chunk decodes exactly like NVIDIA NeMo's `transcribe` (greedy, batch 1)
@@ -64,7 +64,7 @@ that holds the chunk. Decoding applies the same rules, one `decoder` call per st
 returns the step's token and duration for the current frame (the host passes that frame's
 encoder row, the last emitted label and the LSTM state); a blank with duration 0 advances
 one frame; an emission takes the call's new LSTM state and label; `max_symbols` forces the
-frame forward as above. `transcribe_model_mlx.coreml.parakeet.Parakeet` (Python) is the twin;
+frame forward as above. `transcribe_models.coreml.parakeet.Parakeet` (Python) is the twin;
 the Rust tests reproduce its transcripts token for token. The Neural Engine computes in
 float16, so transcripts are not NeMo's token for token (LibriSpeech-20: 1.80 % WER, NeMo's
 float32 1.80 %).

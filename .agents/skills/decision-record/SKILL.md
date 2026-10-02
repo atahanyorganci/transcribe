@@ -15,9 +15,12 @@ description: Write a decision record for the whole repo at `${repoRoot}/docs/dec
 | `transcribe-core` (`packages/core`)                       | `CORE`      |
 | `transcribe-mlx` (`packages/mlx`)                         | `MLX`       |
 | `transcribe-model-darwin` (`packages/model-darwin`)       | `DARWIN`    |
-| `transcribe-model-mlx` (`packages/model-mlx`, Python)     | `MODEL-MLX` |
+| `transcribe-models` (`packages/models`, Python)           | `MODELS`    |
 
-A decision that two packages must both follow to stay compatible (for example the model package format, written by `transcribe-model-mlx` and read by `transcribe-model-darwin`) is a root `REC` decision.
+Retired prefixes (never reused): `MODEL-MLX` (`transcribe-model-mlx`, renamed
+`transcribe-models`; its records are `MODELS-*` now).
+
+A decision that two packages must both follow to stay compatible (for example the model package format, written by `transcribe-models` and read by `transcribe-model-darwin`) is a root `REC` decision.
 
 Prefixes are never reused. When a package is renamed or folded into another, its records keep their slugs and are renumbered under the new prefix, with the rename noted at the end.
 

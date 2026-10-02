@@ -65,7 +65,7 @@ Pending the user's review: proposed, not accepted.
   token for token.
 - Core ML runs in float16 on the Neural Engine, so its transcripts aren't the reference's
   token for token. Its gate is word error rate against the reference
-  ([coreml-export.md](../../packages/model-mlx/docs/spec/coreml-export.md)), and its accuracy
+  ([coreml-export.md](../../packages/models/docs/spec/coreml-export.md)), and its accuracy
   is measured with `transcribe-eval` like quantized packages.
 - First loads compile for the Neural Engine: 19 s (Parakeet) and 55 s (Whisper large-v3) on
   an M4, cached per executable in a size-limited cache, so switching between large models
@@ -231,4 +231,4 @@ Compression options measured and not taken (Parakeet encoder, 15 s, Neural Engin
 | Option | Size | Encoder | Mean relative error |
 |---|---|---|---|
 | 4-bit k-means palettes per tensor | 284 MiB | 25.8 ms | 0.625 |
-| 6-bit palettes with per-channel scales | 478 MiB | 382 ms (14× slower, [MODEL-MLX-L-0004](../../packages/model-mlx/docs/lessons/MODEL-MLX-L-0004-palette-channel-scale.md)) | 0.092 |
+| 6-bit palettes with per-channel scales | 478 MiB | 382 ms (14× slower, [MODELS-L-0004](../../packages/models/docs/lessons/MODELS-L-0004-palette-channel-scale.md)) | 0.092 |

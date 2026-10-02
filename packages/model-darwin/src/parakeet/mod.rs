@@ -1,5 +1,5 @@
 //! NVIDIA Parakeet TDT (v2 English, v3 25 European languages) on MLX, GPU only, from
-//! packages exported by `transcribe-export parakeet` (`packages/model-mlx`); or on Core ML
+//! packages exported by `transcribe-export parakeet` (`packages/models`); or on Core ML
 //! from `transcribe-export parakeet --coreml` packages ([`coreml`]).
 //!
 //! The package's architecture is `parakeet-tdt`, its vocabulary `sentencepiece`, and it has
@@ -11,7 +11,7 @@
 //!   steps of greedy TDT decoding (NeMo's label looping) with the loop state on the device.
 //!
 //! Decoding is specified in `packages/model-darwin/docs/spec/parakeet-decoding.md`;
-//! `transcribe_model_mlx.decode.parakeet` (Python) implements the same rules, and the tests
+//! `transcribe_models.decode.parakeet` (Python) implements the same rules, and the tests
 //! reproduce its transcripts token for token.
 
 mod config;

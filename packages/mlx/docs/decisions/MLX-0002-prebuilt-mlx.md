@@ -35,7 +35,7 @@ kernels, and no Metal toolchain is needed.
 
 - Builds need `MLX_DIR` (`nix develop` sets it); the crate links `libmlx.dylib` and apps
   ship it with `mlx.metallib` next to it.
-- Upgrading MLX means bumping `nix/mlx.nix`, `packages/model-mlx/pyproject.toml` and, if
+- Upgrading MLX means bumping `nix/mlx.nix`, `packages/models/pyproject.toml` and, if
   the C API changed, the vendored mlx-c together, and re-exporting graphs for the new minor
   version ([REC-0002](../../../../docs/decisions/REC-0002-model-package.md)).
 - The wheel used is the macOS 26 build.

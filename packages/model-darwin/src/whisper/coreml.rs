@@ -1,5 +1,5 @@
 //! The Core ML side of [`super::Whisper`]: packages exported by `transcribe-export whisper
-//! --coreml` (`transcribe_model_mlx.coreml.whisper`), with three models:
+//! --coreml` (`transcribe_models.coreml.whisper`), with three models:
 //!
 //! - `frontend` (CPU, float32), one function per encoder window (`audio_<samples>`):
 //!   `audio [n] -> mel [1, n_mels, n / 160]`;
@@ -14,7 +14,7 @@
 //!
 //! Prompts are decoded one token at a time, and Whisper's suppression and timestamp rules
 //! run on the host ([`sample`], the rules of the MLX `sampler` graph). The Python twin is
-//! `transcribe_model_mlx.coreml.whisper.Whisper`.
+//! `transcribe_models.coreml.whisper.Whisper`.
 
 use std::time::{Duration, Instant};
 

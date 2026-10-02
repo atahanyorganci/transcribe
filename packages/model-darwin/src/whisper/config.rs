@@ -1,5 +1,5 @@
 //! The `config.json` of a Whisper package, written by `transcribe-export whisper`
-//! (`transcribe_model_mlx.export.whisper`).
+//! (`transcribe_models.export.whisper`).
 
 use std::collections::BTreeMap;
 

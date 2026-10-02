@@ -22,7 +22,7 @@ the Python code live, and where do exported models and test audio go?
 - **A. Status quo:** a uv project inside `packages/model-darwin/export/`, outputs inside
   `packages/model-darwin/`.
 - **B. uv workspace, outputs in the Rust crate:** a root `pyproject.toml` with one member,
-  `packages/model-mlx`; the exporter writes `packages/model-darwin/models/` and
+  `packages/models`; the exporter writes `packages/model-darwin/models/` and
   `testdata/`. Smallest diff; the Python package hard-codes a Rust crate's folder.
 - **C. uv workspace, outputs at the root:** the same workspace; `models/` and `testdata/` at
   the repository root, gitignored, used by both sides.
@@ -41,7 +41,7 @@ the same place, and commands run from the root have short paths
 - One `uv.lock` and one `.venv` at the root; Ruff and pytest are configured there and Ruff
   runs in `nix fmt`.
 - New architectures add `models/<arch>.py`, `export/<arch>.py` and `decode/<arch>.py` to
-  `transcribe-model-mlx`.
+  `transcribe-models`.
 
 ## Evidence
 
@@ -51,6 +51,6 @@ No measurements: a layout decision. The layouts compared:
 A                                   C (chosen)
 packages/model-darwin/              pyproject.toml  uv.lock  .venv/
   export/{pyproject.toml,*.py}      models/  testdata/          (gitignored)
-  models/  testdata/                packages/model-mlx/          (Python, writes ../../models)
+  models/  testdata/                packages/models/          (Python, writes ../../models)
                                     packages/model-darwin/       (Rust, reads ../../models)
 ```

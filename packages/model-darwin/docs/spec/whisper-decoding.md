@@ -2,7 +2,7 @@
 
 How `transcribe_model_darwin::Whisper` turns audio into a transcript with the graphs of a
 [Whisper package](../../../../docs/spec/whisper-package.md). The Python decoder in
-`transcribe_model_mlx.decode.whisper` implements the same rules step for step, and the Rust
+`transcribe_models.decode.whisper` implements the same rules step for step, and the Rust
 tests reproduce its transcripts token for token
 ([REC-0004](../../../../docs/decisions/REC-0004-reference-chain.md)): change both together.
 
@@ -100,7 +100,7 @@ OpenAI's WER and segments exactly; tiny is +0.16 pp with the same 54 segments
 ## Core ML packages
 
 The same requests, windows, seek loop, segments and silence rule, with these differences
-(`transcribe_model_mlx.coreml.whisper.Whisper` is the Python twin; the Rust tests reproduce
+(`transcribe_models.coreml.whisper.Whisper` is the Python twin; the Rust tests reproduce
 its transcripts token for token):
 
 - **Encode.** The `frontend` and `encoder` functions of the window's length run, and the

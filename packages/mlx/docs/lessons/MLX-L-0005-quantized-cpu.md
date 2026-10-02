@@ -1,7 +1,7 @@
 ---
 id: MLX-L-0005
 status: graduated
-graduated-to: packages/model-mlx/src/transcribe_model_mlx/cli.py (quantized exports default to GPU graphs); packages/model-mlx/docs/SPEC.md (transcribe-export)
+graduated-to: packages/models/src/transcribe_models/cli.py (quantized exports default to GPU graphs); packages/models/docs/SPEC.md (transcribe-export)
 provenance:
   - commit 4259170 (quantized exports default to GPU graphs only)
 ---
@@ -31,5 +31,5 @@ Quantized packages have GPU graphs only; a CPU fallback uses a float16 or float3
 ## Graduated
 
 `transcribe-export whisper --bits …` exports GPU graphs unless `--device` says otherwise, and
-the `transcribe-model-mlx` spec documents the default. No test: it would have to time a
+the `transcribe-models` spec documents the default. No test: it would have to time a
 CPU encoder window.

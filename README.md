@@ -13,7 +13,7 @@ platform-independent trait.
 | [`packages/mlx`](packages/mlx)                   | `transcribe-mlx` (Rust)          | Safe Rust bindings to MLX (via the vendored C API, mlx-c) and the MLX thread runtime                | [SPEC](packages/mlx/docs/SPEC.md)          |
 | [`packages/coreml`](packages/coreml)             | `transcribe-coreml` (Rust)       | Safe Rust bindings to Core ML (over `objc2-core-ml`): models, multi-arrays, states                  | [SPEC](packages/coreml/docs/SPEC.md)       |
 | [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet) on MLX or Core ML; loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
-| [`packages/model-mlx`](packages/model-mlx)       | `transcribe-model-mlx` (Python)  | MLX model implementations, Core ML conversion, exporters (`transcribe-export`) and evaluation (`transcribe-eval`) | [SPEC](packages/model-mlx/docs/SPEC.md)    |
+| [`packages/models`](packages/models)       | `transcribe-models` (Python)  | MLX model implementations, Core ML conversion, exporters (`transcribe-export`) and evaluation (`transcribe-eval`) | [SPEC](packages/models/docs/SPEC.md)    |
 
 The repository is a Cargo workspace and a uv workspace (`pyproject.toml`, one `.venv` at the
 root). Exported packages go to `models/` and test audio to `testdata/` at the root; both are
@@ -42,7 +42,7 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
 
 `nix develop` provides the Rust toolchain, `uv`, and a prebuilt MLX 0.32.3 (the `mlx-metal`
 wheel, `nix/mlx.nix`) as `$MLX_DIR`, which `transcribe-mlx` compiles mlx-c against. The
-Python side pins the same MLX (`packages/model-mlx/pyproject.toml`).
+Python side pins the same MLX (`packages/models/pyproject.toml`).
 
 ```sh
 # Export model packages (checkpoints -> weights + MLX graphs) into models/, verified against

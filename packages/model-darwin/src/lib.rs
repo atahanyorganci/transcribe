@@ -9,7 +9,7 @@
 //! crate's contract is `packages/model-darwin/docs/SPEC.md`.
 //!
 //! - [`Whisper`]: OpenAI Whisper (tiny … large-v3-turbo), exported with
-//!   `transcribe-export whisper` (`packages/model-mlx`).
+//!   `transcribe-export whisper` (`packages/models`).
 //! - [`Parakeet`]: NVIDIA Parakeet TDT 0.6B v2 and v3, GPU only, exported with
 //!   `transcribe-export parakeet`.
 //!

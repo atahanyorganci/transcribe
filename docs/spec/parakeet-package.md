@@ -1,6 +1,6 @@
 # Parakeet TDT packages (architecture `parakeet-tdt`)
 
-The contract between `transcribe_model_mlx.export.parakeet` (writer) and
+The contract between `transcribe_models.export.parakeet` (writer) and
 `transcribe_model_darwin::Parakeet` (reader) on top of the
 [model package format](model-package.md), for NVIDIA Parakeet TDT 0.6B v2 (English) and v3
 (25 European languages). The decoding the readers implement is in
@@ -9,7 +9,7 @@ graphs look like this: [REC-0013](../decisions/REC-0013-parakeet-graphs.md).
 
 MLX packages have **GPU graphs only** ([REC-0014](../decisions/REC-0014-parakeet-precisions.md)).
 [Core ML packages](#core-ml-packages) (`parakeet-tdt-0.6b-v3-coreml`, written by
-`transcribe_model_mlx.coreml.parakeet`) share the vocabulary and most of the config.
+`transcribe_models.coreml.parakeet`) share the vocabulary and most of the config.
 
 - **Vocabulary:** `sentencepiece`, one piece per line in id order (`\n`-terminated), from
   the checkpoint's `tokenizer.vocab`. Token `dims.vocab_size` is blank and has no piece.

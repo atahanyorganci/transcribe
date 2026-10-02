@@ -38,7 +38,7 @@ B for float32, C for reduced precision:
   largest value.
 - float16, bfloat16 and quantized exports can't match exactly. The exporter only checks
   them for sanity (JFK within 10 % WER of PyTorch); their accuracy is measured with
-  `transcribe-eval` ([MODEL-MLX-0001](../../packages/model-mlx/docs/decisions/MODEL-MLX-0001-eval-method.md)).
+  `transcribe-eval` ([MODELS-0001](../../packages/models/docs/decisions/MODELS-0001-eval-method.md)).
 - `reference.json` holds the Python decoder's transcripts per device, made the way Rust runs
   the graphs (compiled on the GPU, uncompiled on the CPU), and Rust must reproduce them
   exactly at every precision.

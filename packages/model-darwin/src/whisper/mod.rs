@@ -1,5 +1,5 @@
 //! OpenAI Whisper on MLX, from packages ([`crate::package`]) exported by
-//! `transcribe-export whisper` (`packages/model-mlx`); or on Core ML from
+//! `transcribe-export whisper` (`packages/models`); or on Core ML from
 //! `transcribe-export whisper --coreml` packages ([`coreml`]), with the same windowing and
 //! segmentation.
 //!
@@ -22,7 +22,7 @@
 //! `whisper.decode` without timestamps, one segment each. On a multilingual model the
 //! language is detected from the first window unless given.
 //!
-//! `transcribe_model_mlx.decode.whisper` (Python) implements the same decoding; the tests
+//! `transcribe_models.decode.whisper` (Python) implements the same decoding; the tests
 //! reproduce its transcripts token for token.
 //!
 //! [`Whisper`] is a `Send + Sync` handle: the graphs live on the MLX thread

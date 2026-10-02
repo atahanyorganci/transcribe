@@ -31,7 +31,7 @@ on the GPU, uncompiled on the CPU, one set of cases per device.
 
 ## Graduated
 
-The exporter writes per-device cases (`transcribe_model_mlx.export.whisper.reference_cases`,
+The exporter writes per-device cases (`transcribe_models.export.whisper.reference_cases`,
 with `load_graphs(compile=…)`), and `reproduces_reference_transcripts` checks each device
 against its own cases, token for token, for every tested package. Specified in
-[whisper-export.md](../../packages/model-mlx/docs/spec/whisper-export.md#referencejson).
+[whisper-export.md](../../packages/models/docs/spec/whisper-export.md#referencejson).

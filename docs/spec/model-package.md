@@ -1,6 +1,6 @@
 # Model package format (format 2)
 
-The contract between the exporters that write model packages (`transcribe-model-mlx`) and
+The contract between the exporters that write model packages (`transcribe-models`) and
 the runtimes that read them (`transcribe-model-darwin`). Why the format looks like this:
 [REC-0002](../decisions/REC-0002-model-package.md). A package is a directory, or the files of
 one hosted under a common URL prefix. It keeps four kinds of files apart,
@@ -20,9 +20,9 @@ A **Core ML package** replaces the weights and graphs with compiled Core ML mode
 ([Core ML packages](#core-ml-packages), [REC-0015](../decisions/REC-0015-coreml-packages.md)):
 the same manifest, config and vocabulary, run by Core ML instead of MLX.
 
-Readers: `transcribe_model_darwin::package` (Rust) and `transcribe_model_mlx.package`
-(Python, `packages/model-mlx`). Writers: `transcribe_model_mlx.package.write` (MLX) and
-`transcribe_model_mlx.coreml.package.write` (Core ML), called by the per-architecture
+Readers: `transcribe_model_darwin::package` (Rust) and `transcribe_models.package`
+(Python, `packages/models`). Writers: `transcribe_models.package.write` (MLX) and
+`transcribe_models.coreml.package.write` (Core ML), called by the per-architecture
 exporters (`transcribe-export <architecture> [--coreml] …`).
 
 ## Layout
