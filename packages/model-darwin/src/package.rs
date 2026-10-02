@@ -1,25 +1,18 @@
 //! Model packages: the distribution format of this crate (format 2, specified in
 //! `docs/spec/model-package.md` at the repository root).
 //!
-//! A package is a directory whose `manifest.json` lists four kinds of files, each of which
-//! can be versioned, cached and downloaded separately:
+//! A package is a directory whose `manifest.json` lists every file with its size and
+//! SHA-256:
 //!
 //! - **config** (`config.json`): architecture hyperparameters and decoding rules, read by
 //!   the architecture's loader ([`Package::config`]);
 //! - **vocabulary** (`vocab.<kind>`), e.g. tiktoken ([`Package::vocabulary`]);
-//! - **weights** (`weights.safetensors`, or shards): every tensor, once;
-//! - **graphs** (`graphs/mlx-<major.minor>/<device>/<name>.mlxfn`): MLX functions that take
-//!   the weights as keyword arguments, so they hold no tensors. A graph set is specific to
-//!   an MLX minor release and a device; a package may list several, and only one per device
-//!   needs to be present.
+//! - **models** (`coreml/<name>.mlmodelc/…`): compiled Core ML models with their weights,
+//!   each with the compute units the exporter chose and, for multifunction models, their
+//!   functions ([`Package::model`], [`Package::load_model`]).
 //!
-//! A Core ML package ([`Runtime::CoreMl`]) has no weights or graphs: its computation is a
-//! set of compiled Core ML models (`coreml/<name>.mlmodelc`, weights embedded), listed with
-//! every file in the manifest's `coreml` section ([`CoreMl`]).
-//!
-//! [`Package::open`] reads and validates the manifest without touching MLX;
-//! [`Package::load`] loads the weights and binds them to the graphs of one device (on the
-//! MLX thread); [`Package::verify`] checks file hashes, e.g. after a download.
+//! [`Package::open`] reads and validates the manifest; [`Package::verify`] checks file
+//! hashes, e.g. after a download.
 
 use std::{
     collections::BTreeMap,
@@ -30,7 +23,7 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use transcribe_mlx::{Array, Device, Function, ImportedFunction, Stream, eval, load_safetensors};
+use transcribe_coreml::{ComputeUnits, Model, ModelOptions};
 
 /// Package format this crate reads.
 pub const FORMAT: u32 = 2;
@@ -64,37 +57,20 @@ pub enum PackageError {
     },
     #[error("vocabulary is {actual}, expected {expected}")]
     VocabularyKind { expected: String, actual: String },
-    #[error(
-        "no {device} graphs for MLX {mlx} (the package has {available:?}); download them or \
-         re-export the model"
-    )]
-    NoGraphs {
-        device: &'static str,
-        mlx: String,
-        available: Vec<String>,
-    },
-    #[error("the {device} graphs lack `{name}`")]
-    MissingGraph { device: &'static str, name: String },
-    #[error("weight `{0}` is in more than one weights file")]
-    DuplicateWeight(String),
-    #[error("this is a {actual:?} package; expected {expected:?}")]
-    Runtime { expected: Runtime, actual: Runtime },
-    #[error("the package has no Core ML model `{0}`")]
+    #[error("the package has no model `{0}`")]
     MissingModel(String),
-    #[error(transparent)]
-    Mlx(#[from] transcribe_mlx::Error),
     #[error(transparent)]
     CoreMl(#[from] transcribe_coreml::Error),
 }
 
-/// `manifest.json`. Unknown fields are ignored, so later versions of format 2 may add
+/// `manifest.json`. Unknown fields are ignored, so later versions of the format may add
 /// optional fields.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Manifest {
     pub format: u32,
-    /// Package name, e.g. `whisper-tiny.en`.
+    /// Package name, e.g. `whisper-tiny.en-coreml`.
     pub name: String,
-    /// Selects the loader and the meaning of `config` and the graphs, e.g. `whisper`.
+    /// Selects the loader and the meaning of `config` and the models, e.g. `whisper`.
     pub architecture: String,
     /// SPDX license expression of the weights.
     pub license: String,
@@ -102,26 +78,16 @@ pub struct Manifest {
     pub source: String,
     pub config: FileEntry,
     pub vocabulary: Vocabulary,
-    /// MLX weights; `null` in Core ML packages.
-    pub weights: Option<Weights>,
-    /// MLX graph sets; empty in Core ML packages.
+    /// MLX weights: `null` (MLX packages are no longer read).
     #[serde(default)]
-    pub graphs: Vec<GraphSet>,
-    /// Compiled Core ML models; absent in MLX packages.
+    pub weights: Option<serde_json::Value>,
+    /// MLX graph sets: empty (MLX packages are no longer read).
     #[serde(default)]
-    pub coreml: Option<CoreMl>,
+    pub graphs: Vec<serde_json::Value>,
+    pub coreml: CoreMl,
 }
 
-/// What runs a package's computation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Runtime {
-    /// Weights and `.mlxfn` graphs, run by MLX.
-    Mlx,
-    /// Compiled Core ML models.
-    CoreMl,
-}
-
-/// The `coreml` section of a manifest: the package's Core ML models.
+/// The models of a package.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CoreMl {
     /// coremltools version that converted the models.
@@ -129,12 +95,12 @@ pub struct CoreMl {
     /// Oldest macOS that runs them (stateful and multifunction models need 15.0).
     pub minimum_macos: String,
     /// Model name (defined by the architecture) -> compiled model.
-    pub models: BTreeMap<String, CoreMlModel>,
+    pub models: BTreeMap<String, ModelEntry>,
 }
 
 /// A compiled Core ML model (`.mlmodelc` directory) of a package.
 #[derive(Clone, Debug, Deserialize)]
-pub struct CoreMlModel {
+pub struct ModelEntry {
     /// The `.mlmodelc` directory, relative to the package.
     pub path: String,
     /// Compute units the exporter chose: `cpu`, `gpu`, `ane` or `all`.
@@ -142,7 +108,7 @@ pub struct CoreMlModel {
     /// Functions of a multifunction model, the default first; empty for one function.
     #[serde(default)]
     pub functions: Vec<String>,
-    /// Weight compression (e.g. `int8 per-channel`), if any.
+    /// Weight compression (e.g. `6-bit k-means palettes per tensor`), if any.
     #[serde(default)]
     pub compression: Option<String>,
     /// Every file of the directory.
@@ -165,49 +131,6 @@ pub struct Vocabulary {
     pub kind: String,
     #[serde(flatten)]
     pub file: FileEntry,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Weights {
-    /// Floating-point dtype of the tensors (`float32`, `float16`, `bfloat16`).
-    pub dtype: String,
-    pub quantization: Option<Quantization>,
-    /// Safetensors files; their tensor names are disjoint.
-    pub files: Vec<FileEntry>,
-}
-
-/// MLX quantization (`mx.quantize`) of the linear and embedding weights.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Quantization {
-    pub bits: u32,
-    pub group_size: u32,
-    pub mode: String,
-}
-
-/// The graphs exported for one device with one MLX version.
-#[derive(Clone, Debug, Deserialize)]
-pub struct GraphSet {
-    /// MLX version that exported the graphs; they load with the same major.minor version.
-    pub mlx: String,
-    /// `gpu` or `cpu`.
-    pub device: String,
-    /// Graph name (defined by the architecture) -> `.mlxfn` file.
-    pub files: BTreeMap<String, FileEntry>,
-}
-
-/// `0.32.3` -> `0.32`: graphs are compatible within a minor MLX release.
-pub fn mlx_series(version: &str) -> &str {
-    match version.match_indices('.').nth(1) {
-        Some((index, _)) => &version[..index],
-        None => version,
-    }
-}
-
-pub fn device_name(device: Device) -> &'static str {
-    match device {
-        Device::Gpu => "gpu",
-        Device::Cpu => "cpu",
-    }
 }
 
 /// A model package on disk with a validated manifest.
@@ -252,62 +175,6 @@ impl Package {
         self.dir.join(&file.path)
     }
 
-    pub fn runtime(&self) -> Runtime {
-        if self.manifest.coreml.is_some() {
-            Runtime::CoreMl
-        } else {
-            Runtime::Mlx
-        }
-    }
-
-    /// The `coreml` section; fails for MLX packages.
-    pub fn coreml(&self) -> Result<&CoreMl, PackageError> {
-        self.manifest.coreml.as_ref().ok_or(PackageError::Runtime {
-            expected: Runtime::CoreMl,
-            actual: Runtime::Mlx,
-        })
-    }
-
-    /// Core ML model `name` and the path of its `.mlmodelc` directory. Checks the size of
-    /// every file of the model.
-    pub fn coreml_model(&self, name: &str) -> Result<(&CoreMlModel, PathBuf), PackageError> {
-        let model = self
-            .coreml()?
-            .models
-            .get(name)
-            .ok_or_else(|| PackageError::MissingModel(name.to_owned()))?;
-        for file in &model.files {
-            self.check_size(file)?;
-        }
-        Ok((model, self.dir.join(&model.path)))
-    }
-
-    /// Every file of a Core ML package: config, vocabulary and the models' files.
-    pub fn coreml_files(&self) -> Result<Vec<&FileEntry>, PackageError> {
-        let m = &self.manifest;
-        let mut files = vec![&m.config, &m.vocabulary.file];
-        files.extend(
-            self.coreml()?
-                .models
-                .values()
-                .flat_map(|model| &model.files),
-        );
-        Ok(files)
-    }
-
-    /// Checks the size and SHA-256 of every file of a Core ML package
-    /// ([`Package::coreml_files`]).
-    pub fn verify_coreml(&self) -> Result<(), PackageError> {
-        self.verify_files(&self.coreml_files()?)
-    }
-
-    fn mlx_weights(&self) -> Result<&Weights, PackageError> {
-        self.manifest.weights.as_ref().ok_or(PackageError::Runtime {
-            expected: Runtime::Mlx,
-            actual: Runtime::CoreMl,
-        })
-    }
-
     /// Parses `config.json` into the architecture's configuration type.
     pub fn config<T: DeserializeOwned>(&self) -> Result<T, PackageError> {
         let file = &self.manifest.config;
@@ -328,55 +195,55 @@ impl Package {
         self.read_checked(&vocabulary.file)
     }
 
-    /// The graph set for `device` compatible with the linked MLX, if the manifest lists one.
-    /// Its files may be missing (not downloaded).
-    pub fn graph_set(&self, device: Device) -> Result<&GraphSet, PackageError> {
-        let runtime = transcribe_mlx::version()?;
-        let name = device_name(device);
-        self.manifest
-            .graphs
-            .iter()
-            .find(|set| set.device == name && mlx_series(&set.mlx) == mlx_series(&runtime))
-            .ok_or_else(|| PackageError::NoGraphs {
-                device: name,
-                mlx: runtime.clone(),
-                available: self
-                    .manifest
-                    .graphs
-                    .iter()
-                    .map(|set| format!("{} (MLX {})", set.device, set.mlx))
-                    .collect(),
-            })
+    /// Model `name` and the path of its `.mlmodelc` directory. Checks the size of every
+    /// file of the model.
+    pub fn model(&self, name: &str) -> Result<(&ModelEntry, PathBuf), PackageError> {
+        let model = self
+            .manifest
+            .coreml
+            .models
+            .get(name)
+            .ok_or_else(|| PackageError::MissingModel(name.to_owned()))?;
+        for file in &model.files {
+            self.check_size(file)?;
+        }
+        Ok((model, self.dir.join(&model.path)))
     }
 
-    /// Devices whose graphs for the linked MLX are listed and present on disk.
-    pub fn devices(&self) -> Vec<Device> {
-        [Device::Gpu, Device::Cpu]
-            .into_iter()
-            .filter(|&device| {
-                self.graph_set(device)
-                    .is_ok_and(|set| set.files.values().all(|file| self.path(file).is_file()))
-            })
-            .collect()
+    /// Loads model `name` (function `function` of a multifunction model) on `units`, or on
+    /// the compute units the package records. The first load of a model on the Neural
+    /// Engine compiles it (seconds).
+    pub fn load_model(
+        &self,
+        name: &str,
+        function: Option<String>,
+        units: Option<ComputeUnits>,
+    ) -> Result<Model, PackageError> {
+        let (entry, path) = self.model(name)?;
+        let compute_units = units
+            .or_else(|| ComputeUnits::parse(&entry.compute_units))
+            .unwrap_or_default();
+        Ok(Model::load(
+            path,
+            &ModelOptions {
+                compute_units,
+                function,
+            },
+        )?)
     }
 
-    /// Every file `device` needs: config, vocabulary, weights and its graphs.
-    pub fn files(&self, device: Device) -> Result<Vec<&FileEntry>, PackageError> {
+    /// Every file of the package: config, vocabulary and the models' files.
+    pub fn files(&self) -> Vec<&FileEntry> {
         let m = &self.manifest;
         let mut files = vec![&m.config, &m.vocabulary.file];
-        files.extend(&self.mlx_weights()?.files);
-        files.extend(self.graph_set(device)?.files.values());
-        Ok(files)
+        files.extend(m.coreml.models.values().flat_map(|model| &model.files));
+        files
     }
 
-    /// Checks the size and SHA-256 of every file `device` needs ([`Package::files`]).
-    /// Reads all of them: meant for after a download, not for every load.
-    pub fn verify(&self, device: Device) -> Result<(), PackageError> {
-        self.verify_files(&self.files(device)?)
-    }
-
-    fn verify_files(&self, files: &[&FileEntry]) -> Result<(), PackageError> {
-        for &file in files {
+    /// Checks the size and SHA-256 of every file ([`Package::files`]). Reads all of them:
+    /// meant for after a download, not for every load.
+    pub fn verify(&self) -> Result<(), PackageError> {
+        for file in self.files() {
             let path = self.path(file);
             self.check_size(file)?;
             let actual = sha256(&path)?;
@@ -389,46 +256,6 @@ impl Package {
             }
         }
         Ok(())
-    }
-
-    /// Loads the weights and the graphs of `device`, and binds the weights to every graph
-    /// (each graph takes all weights as keyword arguments). Compiled graphs fuse kernels;
-    /// MLX compiles CPU kernels with a C++ compiler at run time, so only compile GPU graphs
-    /// in distributed apps.
-    ///
-    /// Runs MLX: call it on the MLX thread ([`transcribe_mlx::runtime`]).
-    pub fn load(&self, device: Device, compile: bool) -> Result<Graphs, PackageError> {
-        let set = self.graph_set(device)?;
-        for file in self.files(device)? {
-            self.check_size(file)?;
-        }
-        let stream = Stream::new(Device::Cpu)?;
-        let mut weights = BTreeMap::new();
-        for file in &self.mlx_weights()?.files {
-            for (name, array) in load_safetensors(self.path(file), &stream)?.arrays {
-                if weights.insert(name.clone(), array).is_some() {
-                    return Err(PackageError::DuplicateWeight(name));
-                }
-            }
-        }
-        // Read everything now: compiled graphs then treat the weights as constants, and the
-        // files may be replaced while the model is loaded.
-        eval(&weights.values().collect::<Vec<_>>())?;
-        let mut functions = BTreeMap::new();
-        for (name, file) in &set.files {
-            let function = ImportedFunction::load(self.path(file))?.bind(&weights)?;
-            let function = if compile {
-                function.compile(false)?
-            } else {
-                function
-            };
-            functions.insert(name.clone(), function);
-        }
-        Ok(Graphs {
-            device,
-            functions,
-            weights,
-        })
     }
 
     fn check_size(&self, file: &FileEntry) -> Result<(), PackageError> {
@@ -452,34 +279,6 @@ impl Package {
     fn read_checked(&self, file: &FileEntry) -> Result<Vec<u8>, PackageError> {
         self.check_size(file)?;
         read(&self.path(file))
-    }
-}
-
-/// A package's graphs for one device, bound to its weights; lives on the MLX thread.
-pub struct Graphs {
-    device: Device,
-    functions: BTreeMap<String, Function>,
-    weights: BTreeMap<String, Array>,
-}
-
-impl Graphs {
-    pub fn device(&self) -> Device {
-        self.device
-    }
-
-    /// Removes and returns graph `name`.
-    pub fn take(&mut self, name: &str) -> Result<Function, PackageError> {
-        self.functions
-            .remove(name)
-            .ok_or_else(|| PackageError::MissingGraph {
-                device: device_name(self.device),
-                name: name.to_owned(),
-            })
-    }
-
-    /// The loaded weights (shared with the graphs).
-    pub fn weights(&self) -> &BTreeMap<String, Array> {
-        &self.weights
     }
 }
 
@@ -514,50 +313,34 @@ fn sha256(path: &Path) -> Result<String, PackageError> {
 
 fn validate(manifest: &Manifest) -> Result<(), PackageError> {
     let invalid = |message: String| Err(PackageError::InvalidManifest(message));
-    let mut files: Vec<&FileEntry> = vec![&manifest.config, &manifest.vocabulary.file];
-    match (&manifest.weights, &manifest.coreml) {
-        (Some(weights), None) => {
-            if weights.files.is_empty() {
-                return invalid("no weights files".into());
-            }
-            files.extend(&weights.files);
-        }
-        (None, Some(coreml)) => {
-            if !manifest.graphs.is_empty() {
-                return invalid("a Core ML package has no MLX graphs".into());
-            }
-            if coreml.models.is_empty() {
-                return invalid("no Core ML models".into());
-            }
-            for (name, model) in &coreml.models {
-                let inside = |file: &&FileEntry| {
-                    file.path
-                        .strip_prefix(model.path.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-                };
-                if model.files.is_empty() || !model.files.iter().all(|f| inside(&f)) {
-                    return invalid(format!(
-                        "Core ML model `{name}`: its files must be inside `{}`",
-                        model.path
-                    ));
-                }
-                if !matches!(model.compute_units.as_str(), "cpu" | "gpu" | "ane" | "all") {
-                    return invalid(format!(
-                        "Core ML model `{name}`: unknown compute units `{}`",
-                        model.compute_units
-                    ));
-                }
-                files.extend(&model.files);
-            }
-        }
-        (Some(_), Some(_)) => return invalid("both MLX weights and Core ML models".into()),
-        (None, None) => return invalid("neither MLX weights nor Core ML models".into()),
+    if manifest.weights.as_ref().is_some_and(|w| !w.is_null()) || !manifest.graphs.is_empty() {
+        return invalid(
+            "MLX weights and graphs are no longer supported; re-export the model".into(),
+        );
     }
-    for set in &manifest.graphs {
-        if !matches!(set.device.as_str(), "gpu" | "cpu") {
-            return invalid(format!("unknown device `{}`", set.device));
+    if manifest.coreml.models.is_empty() {
+        return invalid("no models".into());
+    }
+    let mut files: Vec<&FileEntry> = vec![&manifest.config, &manifest.vocabulary.file];
+    for (name, model) in &manifest.coreml.models {
+        let inside = |file: &&FileEntry| {
+            file.path
+                .strip_prefix(model.path.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if model.files.is_empty() || !model.files.iter().all(|f| inside(&f)) {
+            return invalid(format!(
+                "model `{name}`: its files must be inside `{}`",
+                model.path
+            ));
         }
-        files.extend(set.files.values());
+        if ComputeUnits::parse(&model.compute_units).is_none() {
+            return invalid(format!(
+                "model `{name}`: unknown compute units `{}`",
+                model.compute_units
+            ));
+        }
+        files.extend(&model.files);
     }
     let mut seen = std::collections::BTreeSet::new();
     for file in files {
@@ -589,16 +372,4 @@ fn validate(manifest: &Manifest) -> Result<(), PackageError> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mlx_series_keeps_major_minor() {
-        assert_eq!(mlx_series("0.32.3"), "0.32");
-        assert_eq!(mlx_series("0.32"), "0.32");
-        assert_eq!(mlx_series("1.0.0.dev1"), "1.0");
-    }
 }

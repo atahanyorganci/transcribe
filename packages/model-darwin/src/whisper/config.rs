@@ -1,33 +1,19 @@
 //! The `config.json` of a Whisper package, written by `transcribe-export whisper`
-//! (`transcribe_models.export.whisper`).
+//! (`transcribe_models.whisper`).
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// Graph signatures this crate runs: per-layer self-attention caches, a decoder traced for
-/// one token and for prompts, fused attention projections.
-pub const GRAPH_VERSION: u32 = 2;
-
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
     pub sample_rate: u32,
-    /// Compute dtype of the graphs (`float32`, `float16`, `bfloat16`); the self-attention
-    /// cache is created in it.
-    #[serde(default = "float32")]
-    pub dtype: String,
-    /// Version of the MLX graphs' signatures; this crate runs [`GRAPH_VERSION`].
-    #[serde(default)]
-    pub graph_version: u32,
-    /// Version of the Core ML models' signatures (Core ML packages).
-    #[serde(default)]
+    /// Version of the Core ML models' signatures; this crate runs
+    /// [`super::COREML_VERSION`].
     pub coreml_version: u32,
-    /// Token count of the decoder's prompt trace (prompts are padded to it).
-    #[serde(default)]
-    pub prompt_tokens: usize,
-    /// Encoder input lengths (samples) the graphs are traced for, ascending; the last is
-    /// `chunk_samples`. Empty: 30 s only.
-    #[serde(default)]
+    /// Encoder input lengths (samples) the package has, ascending; the last is
+    /// `chunk_samples` (30 s). Only large-v3 and large-v3-turbo have shorter ones
+    /// (decision `REC-0016`).
     pub audio_buckets: Vec<usize>,
     /// Samples per encoder window (30 s).
     pub chunk_samples: usize,
@@ -69,8 +55,4 @@ pub struct SpecialTokens {
     pub sot_prev: u32,
     pub sot_lm: u32,
     pub timestamp_begin: u32,
-}
-
-fn float32() -> String {
-    "float32".to_owned()
 }

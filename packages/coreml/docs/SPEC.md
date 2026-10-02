@@ -3,8 +3,8 @@
 Runs compiled Core ML models from Rust over the `objc2-core-ml` bindings: loading a
 `.mlmodelc` (or one function of a multifunction model) for chosen compute units,
 predictions from named multi-arrays, and stateful predictions with readable and writable
-state buffers. It covers what running exported models needs, as `transcribe-mlx` does for
-MLX ([REC-0011](../../../docs/decisions/REC-0011-coreml-route.md)). The crate is empty on
+state buffers. It covers what running exported models needs
+([REC-0011](../../../docs/decisions/REC-0011-coreml-route.md)). The crate is empty on
 targets other than macOS.
 
 ## API

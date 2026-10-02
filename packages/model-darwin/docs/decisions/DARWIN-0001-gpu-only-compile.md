@@ -14,7 +14,7 @@ superseded-by: []
 
 `mx.compile` fuses elementwise kernels. On the GPU it uses Metal; on the CPU MLX generates
 C++ and runs a compiler on the user's machine
-([MLX-L-0002](../../../mlx/docs/lessons/MLX-L-0002-cpu-compile.md)), which end-user Macs
+([MLX-L-0002](https://github.com/atahanyorganci/transcribe/blob/152116769ad9842e1757dc4cabb0f49331e54065/packages/mlx/docs/lessons/MLX-L-0002-cpu-compile.md)), which end-user Macs
 may not have. On which devices does `Whisper` compile its graphs?
 
 ## Options

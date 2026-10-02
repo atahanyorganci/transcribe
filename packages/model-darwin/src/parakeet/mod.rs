@@ -1,46 +1,34 @@
-//! NVIDIA Parakeet TDT (v2 English, v3 25 European languages) on MLX, GPU only, from
-//! packages exported by `transcribe-export parakeet` (`packages/models`); or on Core ML
-//! from `transcribe-export parakeet --coreml` packages ([`coreml`]).
+//! NVIDIA Parakeet TDT (v2 English, v3 25 European languages) on Core ML, from packages
+//! exported by `transcribe-export parakeet` (`packages/models`).
 //!
-//! The package's architecture is `parakeet-tdt`, its vocabulary `sentencepiece`, and it has
-//! two graphs, both traced for each of [`Config::audio_buckets`]:
-//!
-//! - `encoder(audio [n], length [1])`: features, subsampling, conformer layers and the
-//!   joint's encoder projection for audio padded to a bucket, masked to its valid length;
-//! - `decoder(enc, enc_length, t, label, h, c, count, last_t)`: [`Config::decode_steps`]
-//!   steps of greedy TDT decoding (NeMo's label looping) with the loop state on the device.
+//! The package's architecture is `parakeet-tdt`, its vocabulary `sentencepiece`, and its
+//! Core ML models a front end and an encoder (one function per audio length,
+//! [`Config::audio_buckets`]) and a decoder that runs one greedy step per call; the host
+//! runs NeMo's greedy TDT loop (label looping).
 //!
 //! Decoding is specified in `packages/model-darwin/docs/spec/parakeet-decoding.md`;
-//! `transcribe_models.decode.parakeet` (Python) implements the same rules, and the tests
+//! `transcribe_models.parakeet.Parakeet` (Python) implements the same rules, and the tests
 //! reproduce its transcripts token for token.
 
 mod config;
-pub mod coreml;
+mod model;
 mod vocab;
 
-use std::{
-    collections::HashSet,
-    path::Path,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, path::Path, sync::Mutex, time::Duration};
 
 use transcribe_core::{
     Audio, AudioError, ModelInfo, Segment, Task, TranscribeOptions, Transcriber, Transcript,
 };
-use transcribe_mlx::{
-    Array, Device, Dtype, Function, Stream, async_eval, eval, memory,
-    runtime::{self, Confined},
-};
 
-use self::coreml::CoreMlModel;
+use self::model::Model;
 pub use self::{
-    config::{Config, Dims, GRAPH_VERSION},
+    config::{Config, Dims},
+    model::COREML_VERSION,
     vocab::{Vocab, VocabError},
 };
 use crate::{
-    ComputeUnits, DEFAULT_CACHE_LIMIT, Stats,
-    package::{Package, PackageError, Runtime},
+    ComputeUnits, Stats,
+    package::{Package, PackageError},
 };
 
 /// `architecture` of Parakeet TDT packages.
@@ -51,8 +39,6 @@ const SENTENCE_END: [char; 3] = ['.', '!', '?'];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParakeetError {
-    #[error(transparent)]
-    Mlx(#[from] transcribe_mlx::Error),
     #[error(transparent)]
     CoreMl(#[from] transcribe_coreml::Error),
     #[error(transparent)]
@@ -71,31 +57,20 @@ pub enum ParakeetError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParakeetOptions {
-    /// Compile the graphs (fused kernels).
-    pub compile: bool,
-    /// Run the traced audio lengths up to [`Config::warmup_samples`] (30 s) once while
-    /// loading, so short transcriptions don't pay for kernel compilation; longer lengths
-    /// compile on first use (10-35 ms).
+    /// Run every model once while loading (every audio length), so the first transcription
+    /// doesn't pay for setting them up on their devices.
     pub warmup: bool,
-    /// Record peak memory per phase in [`Stats`] (benchmarks).
-    pub track_memory: bool,
-    /// Caps MLX's buffer cache, process-wide, when loading (decision `DARWIN-0002`).
-    pub cache_limit: Option<usize>,
-    /// Chunk length (samples) for long audio; at most, and by default, the largest traced
-    /// length (MLX: 120 s; Core ML: 15 s).
+    /// Chunk length (samples) for long audio; at most, and by default, the largest audio
+    /// length of the package (30 s).
     pub chunk_samples: Option<usize>,
-    /// Core ML packages: run every model on these compute units instead of the ones the
-    /// package records.
+    /// Run every model on these compute units instead of the ones the package records.
     pub compute_units: Option<ComputeUnits>,
 }
 
 impl Default for ParakeetOptions {
     fn default() -> Self {
         Self {
-            compile: true,
             warmup: true,
-            track_memory: false,
-            cache_limit: Some(DEFAULT_CACHE_LIMIT),
             chunk_samples: None,
             compute_units: None,
         }
@@ -201,38 +176,15 @@ pub fn chunks(samples: &[f32], size: usize, overlap: usize) -> Vec<Chunk> {
     out
 }
 
-/// What runs a [`Parakeet`]'s models.
-enum Backend {
-    /// Graphs living on the MLX thread.
-    Mlx(Confined<Model>),
-    /// Core ML models (`Send`, not `Sync`: the mutex is only ever taken through `&mut`).
-    CoreMl(Box<Mutex<CoreMlModel>>),
-}
-
-impl Backend {
-    fn chunk(&mut self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
-        match self {
-            Self::Mlx(model) => {
-                let window = samples.to_vec();
-                model.with(move |model| model.chunk(&window))
-            }
-            Self::CoreMl(model) => model
-                .get_mut()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .chunk(samples),
-        }
-    }
-}
-
-/// A loaded Parakeet TDT model: MLX graphs on the MLX thread, or Core ML models; a
-/// `Send + Sync` handle either way.
+/// A loaded Parakeet TDT model; a `Send + Sync` handle to its Core ML models.
 pub struct Parakeet {
     config: Config,
     info: ModelInfo,
     vocab: Vocab,
     punctuation: HashSet<String>,
     chunk_samples: usize,
-    backend: Backend,
+    /// `Model` is `Send`, not `Sync`: the mutex is only ever taken through `&mut`.
+    model: Mutex<Model>,
     stats: Stats,
 }
 
@@ -245,7 +197,7 @@ impl std::fmt::Debug for Parakeet {
 }
 
 impl Parakeet {
-    /// Loads the package in `dir` (e.g. `models/parakeet-tdt-0.6b-v3-q8`).
+    /// Loads the package in `dir` (e.g. `models/parakeet-tdt-0.6b-v3`).
     pub fn load(dir: impl AsRef<Path>, options: ParakeetOptions) -> Result<Self, ParakeetError> {
         Self::from_package(Package::open(dir)?, options)
     }
@@ -272,32 +224,14 @@ impl Parakeet {
             languages: config.languages.clone(),
             translate: false,
         };
-        let backend = match package.runtime() {
-            Runtime::Mlx => {
-                if config.graph_version != GRAPH_VERSION {
-                    return Err(ParakeetError::Unsupported(format!(
-                        "graph version {} (this crate runs {GRAPH_VERSION}); re-export the model",
-                        config.graph_version
-                    )));
-                }
-                Backend::Mlx(Confined::try_new({
-                    let config = config.clone();
-                    move || Model::load(&package, config, options)
-                })?)
-            }
-            Runtime::CoreMl => Backend::CoreMl(Box::new(Mutex::new(CoreMlModel::load(
-                &package,
-                config.clone(),
-                &options,
-            )?))),
-        };
+        let model = Model::load(&package, config.clone(), &options)?;
         Ok(Self {
             punctuation: config.punctuation.iter().cloned().collect(),
             chunk_samples: options.chunk_samples.unwrap_or(largest).clamp(1, largest),
             config,
             info,
             vocab,
-            backend,
+            model: Mutex::new(model),
             stats: Stats::default(),
         })
     }
@@ -315,23 +249,6 @@ impl Parakeet {
         self.stats
     }
 
-    /// Returns the buffers MLX keeps for reuse (process-wide) to the system; nothing for
-    /// Core ML packages.
-    pub fn release_memory(&self) -> Result<(), ParakeetError> {
-        match self.backend {
-            Backend::Mlx(_) => Ok(runtime::run(memory::clear_cache)?),
-            Backend::CoreMl(_) => Ok(()),
-        }
-    }
-
-    /// What runs the model.
-    pub fn runtime(&self) -> Runtime {
-        match self.backend {
-            Backend::Mlx(_) => Runtime::Mlx,
-            Backend::CoreMl(_) => Runtime::CoreMl,
-        }
-    }
-
     /// Every token of `samples`, chunk by chunk, merged by whole words: each chunk keeps the
     /// words whose first token starts in its keep range.
     pub fn tokens(&mut self, samples: &[f32]) -> Result<Vec<Token>, ParakeetError> {
@@ -345,14 +262,14 @@ impl Parakeet {
             .into_iter()
             .enumerate()
         {
-            let output = self.backend.chunk(&samples[chunk.start..chunk.end])?;
+            let output = self
+                .model
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .chunk(&samples[chunk.start..chunk.end])?;
             self.stats.windows += 1;
             self.stats.encode += output.encode;
             self.stats.decode += output.decode;
-            self.stats.encoder_peak_memory =
-                self.stats.encoder_peak_memory.max(output.encoder_peak);
-            self.stats.decoder_peak_memory =
-                self.stats.decoder_peak_memory.max(output.decoder_peak);
             let tokens: Vec<Token> = output
                 .tokens
                 .into_iter()
@@ -493,188 +410,6 @@ struct ChunkOutput {
     tokens: Vec<(u32, u32, u32)>,
     encode: Duration,
     decode: Duration,
-    encoder_peak: usize,
-    decoder_peak: usize,
-}
-
-/// The MLX side of [`Parakeet`]; lives on the MLX thread.
-struct Model {
-    config: Config,
-    dtype: Dtype,
-    stream: Stream,
-    track_memory: bool,
-    encoder: Function,
-    decoder: Function,
-}
-
-/// The decoder's loop state: frame, last label, LSTM `h` and `c`, emissions at the last
-/// emission frame, and that frame.
-type State = [Array; 6];
-
-impl Model {
-    fn load(
-        package: &Package,
-        config: Config,
-        options: ParakeetOptions,
-    ) -> Result<Self, ParakeetError> {
-        runtime::check_export_streams()?;
-        if let Some(limit) = options.cache_limit {
-            memory::set_cache_limit(limit)?;
-        }
-        let dtype = Dtype::from_name(&config.dtype).ok_or_else(|| {
-            ParakeetError::Unsupported(format!("compute dtype `{}`", config.dtype))
-        })?;
-        let mut graphs = package.load(Device::Gpu, options.compile)?;
-        let model = Self {
-            dtype,
-            stream: Stream::new(Device::Gpu)?,
-            track_memory: options.track_memory,
-            encoder: graphs.take("encoder")?,
-            decoder: graphs.take("decoder")?,
-            config,
-        };
-        if options.warmup {
-            let warmup = model.config.warmup_samples;
-            for &bucket in model.config.audio_buckets.iter().filter(|&&b| b <= warmup) {
-                let (enc, enc_length, _) = model.encode(&vec![0.0; bucket])?;
-                let outputs = model.decoder.call(&model.decoder_args(
-                    &enc,
-                    &enc_length,
-                    &model.initial_state()?,
-                ))?;
-                eval(&outputs.iter().collect::<Vec<_>>())?;
-            }
-        }
-        Ok(model)
-    }
-
-    fn initial_state(&self) -> Result<State, ParakeetError> {
-        let d = &self.config.dims;
-        let shape = [d.pred_layers as i32, 1, d.pred_hidden as i32];
-        let i32 = |v: i32| Array::from_slice(&[v], &[1]);
-        Ok([
-            i32(0)?,
-            i32(self.config.blank as i32)?,
-            Array::zeros(&shape, self.dtype, &self.stream)?,
-            Array::zeros(&shape, self.dtype, &self.stream)?,
-            i32(0)?,
-            i32(-1)?,
-        ])
-    }
-
-    fn decoder_args<'a>(
-        &self,
-        enc: &'a Array,
-        enc_length: &'a Array,
-        state: &'a State,
-    ) -> Vec<&'a Array> {
-        let mut args = vec![enc, enc_length];
-        args.extend(state.iter());
-        args
-    }
-
-    /// Encodes `samples` (at most the largest bucket), zero-padded to the shortest bucket
-    /// that holds them; returns the encoder output, its valid length array and that length.
-    fn encode(&self, samples: &[f32]) -> Result<(Array, Array, u32), ParakeetError> {
-        let n = self
-            .config
-            .audio_buckets
-            .iter()
-            .copied()
-            .find(|&b| b >= samples.len())
-            .ok_or_else(|| {
-                ParakeetError::Unsupported("chunk longer than the largest bucket".into())
-            })?;
-        let mut padded = vec![0f32; n];
-        padded[..samples.len()].copy_from_slice(samples);
-        let audio = Array::from_slice(&padded, &[n as i32])?;
-        let length = Array::from_slice(&[samples.len() as i32], &[1])?;
-        let mut out = self.encoder.call(&[&audio, &length])?.into_iter();
-        let (Some(enc), Some(enc_length)) = (out.next(), out.next()) else {
-            return Err(ParakeetError::Unsupported(
-                "encoder must return enc, enc_length".into(),
-            ));
-        };
-        eval(&[&enc, &enc_length])?;
-        let frames = enc_length.item::<i32>()?.max(0) as u32;
-        Ok((enc, enc_length, frames))
-    }
-
-    /// Encodes and decodes one chunk.
-    fn chunk(&self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
-        if self.track_memory {
-            self.stream.synchronize()?;
-            memory::reset_peak()?;
-        }
-        let start = Instant::now();
-        let (enc, enc_length, frames) = self.encode(samples)?;
-        let encode = start.elapsed();
-        let encoder_peak = if self.track_memory {
-            let peak = memory::peak()?;
-            memory::reset_peak()?;
-            peak
-        } else {
-            0
-        };
-        let start = Instant::now();
-        let tokens = self.decode(&enc, &enc_length, frames)?;
-        Ok(ChunkOutput {
-            tokens,
-            encode,
-            decode: start.elapsed(),
-            encoder_peak,
-            decoder_peak: if self.track_memory {
-                memory::peak()?
-            } else {
-                0
-            },
-        })
-    }
-
-    /// Greedy TDT decoding of one chunk: calls of `decode_steps` steps until the frame
-    /// reaches `frames`. Each call is scheduled before the previous one's tokens are read,
-    /// so the host and the device overlap; the loop state stays on the device.
-    fn decode(
-        &self,
-        enc: &Array,
-        enc_length: &Array,
-        frames: u32,
-    ) -> Result<Vec<(u32, u32, u32)>, ParakeetError> {
-        let mut tokens = Vec::new();
-        if frames == 0 {
-            return Ok(tokens);
-        }
-        let call = |state: &State| -> Result<([Array; 3], State), ParakeetError> {
-            let outputs = self
-                .decoder
-                .call(&self.decoder_args(enc, enc_length, state))?;
-            let [labels, steps, durations, t, label, h, c, count, last_t] =
-                <[Array; 9]>::try_from(outputs).map_err(|_| {
-                    ParakeetError::Unsupported("decoder must return 9 arrays".into())
-                })?;
-            Ok(([labels, steps, durations], [t, label, h, c, count, last_t]))
-        };
-        let mut current = call(&self.initial_state()?)?;
-        loop {
-            let ahead = call(&current.1)?;
-            async_eval(&ahead.0.iter().chain(ahead.1.iter()).collect::<Vec<_>>())?;
-            let [labels, steps, durations] = &current.0;
-            let (labels, steps, durations) = (
-                labels.to_vec::<i32>()?,
-                steps.to_vec::<i32>()?,
-                durations.to_vec::<i32>()?,
-            );
-            for ((label, frame), duration) in labels.into_iter().zip(steps).zip(durations) {
-                if label >= 0 {
-                    tokens.push((label as u32, frame as u32, duration as u32));
-                }
-            }
-            if current.1[0].item::<i32>()? >= frames as i32 {
-                return Ok(tokens);
-            }
-            current = ahead;
-        }
-    }
 }
 
 #[cfg(test)]

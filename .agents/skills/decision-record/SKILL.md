@@ -13,12 +13,13 @@ description: Write a decision record for the whole repo at `${repoRoot}/docs/dec
 | --------------------------------------------------------- | ----------- |
 | All packages                                              | `REC`       |
 | `transcribe-core` (`packages/core`)                       | `CORE`      |
-| `transcribe-mlx` (`packages/mlx`)                         | `MLX`       |
+| `transcribe-coreml` (`packages/coreml`)                   | `COREML`    |
 | `transcribe-model-darwin` (`packages/model-darwin`)       | `DARWIN`    |
 | `transcribe-models` (`packages/models`, Python)           | `MODELS`    |
 
 Retired prefixes (never reused): `MODEL-MLX` (`transcribe-model-mlx`, renamed
-`transcribe-models`; its records are `MODELS-*` now).
+`transcribe-models`; its records are `MODELS-*` now), `MLX` (`transcribe-mlx`, deleted with
+MLX support; its records are indexed in REC-0017).
 
 A decision that two packages must both follow to stay compatible (for example the model package format, written by `transcribe-models` and read by `transcribe-model-darwin`) is a root `REC` decision.
 

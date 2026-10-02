@@ -13,8 +13,7 @@ mod common;
 use common::{SAMPLE_RATE, json, read_wav, root, tokens};
 use transcribe_core::{Audio, AudioError, Task, TranscribeOptions, Transcriber};
 use transcribe_model_darwin::{
-    Device, Package, PackageError, Parakeet, ParakeetError, ParakeetOptions,
-    package::Runtime,
+    Package, PackageError, Parakeet, ParakeetError, ParakeetOptions,
     parakeet::{Token, chunks},
 };
 
@@ -33,15 +32,10 @@ fn options(chunk_samples: Option<usize>) -> ParakeetOptions {
 fn reproduces_reference_transcripts() {
     for model in common::models(ARCHITECTURE) {
         let reference = json(&model.join("reference.json"));
-        let runtime = Package::open(&model).unwrap().runtime();
         let mut loaded: Option<(Option<usize>, Parakeet)> = None;
         for case in reference["cases"].as_array().unwrap() {
-            // MLX references come from the GPU graphs, Core ML ones from the package's models.
-            let device = match runtime {
-                Runtime::Mlx => "gpu",
-                Runtime::CoreMl => "coreml",
-            };
-            assert_eq!(case["device"], device);
+            // The package's Core ML models on its compute units.
+            assert_eq!(case["device"], "coreml");
             let audio = root().join(case["audio"].as_str().unwrap());
             if !audio.exists() {
                 eprintln!("skipping {}: missing", audio.display());
@@ -96,19 +90,7 @@ fn reproduces_reference_transcripts() {
 #[test]
 fn exported_packages_verify() {
     for model in common::models(ARCHITECTURE) {
-        let package = Package::open(&model).unwrap();
-        if package.runtime() == Runtime::CoreMl {
-            assert!(package.devices().is_empty());
-            package.verify_coreml().unwrap();
-            continue;
-        }
-        assert_eq!(
-            package.devices(),
-            [Device::Gpu],
-            "{}: GPU graphs only",
-            model.display()
-        );
-        package.verify(Device::Gpu).unwrap();
+        Package::open(&model).unwrap().verify().unwrap();
     }
 }
 
@@ -160,7 +142,8 @@ fn chunked_long_audio_keeps_every_word_once() {
             &TranscribeOptions::default(),
         )
         .unwrap();
-    let chunk = 30 * SAMPLE_RATE as usize;
+    // Whole: 30 s chunks (the longest audio length); chunked: 15 s.
+    let chunk = 15 * SAMPLE_RATE as usize;
     let mut chunked = Parakeet::load(&model, options(Some(chunk))).unwrap();
     let transcript = chunked
         .transcribe(

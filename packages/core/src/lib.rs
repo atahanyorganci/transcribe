@@ -1,7 +1,7 @@
 //! Speech-to-text task definition shared by every model implementation.
 //!
 //! A [`Transcriber`] turns mono PCM [`Audio`] into a [`Transcript`]. Implementations are
-//! platform- and model-specific (e.g. `transcribe-model-darwin` runs Whisper on MLX); apps
+//! platform- and model-specific (e.g. `transcribe-model-darwin` runs Whisper on Core ML); apps
 //! depend on this crate and pick an implementation at build time.
 
 use std::time::Duration;

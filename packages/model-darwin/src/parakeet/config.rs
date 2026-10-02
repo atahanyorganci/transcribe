@@ -1,10 +1,7 @@
 //! The `config.json` of a Parakeet TDT package, written by `transcribe-export parakeet`
-//! (`transcribe_models.export.parakeet`).
+//! (`transcribe_models.parakeet`).
 
 use serde::Deserialize;
-
-/// Graph signatures this crate runs.
-pub const GRAPH_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Config {
@@ -13,13 +10,8 @@ pub struct Config {
     pub hop_length: usize,
     /// Feature frames per encoder frame (8: 80 ms).
     pub subsampling: usize,
-    /// Compute dtype of the graphs; the prediction network's state is created in it.
-    pub dtype: String,
-    /// Version of the MLX graphs' signatures (MLX packages).
-    #[serde(default)]
-    pub graph_version: u32,
-    /// Version of the Core ML models' signatures (Core ML packages).
-    #[serde(default)]
+    /// Version of the Core ML models' signatures; this crate runs
+    /// [`super::COREML_VERSION`].
     pub coreml_version: u32,
     pub dims: Dims,
     /// Token id of blank (`dims.vocab_size`).
@@ -28,15 +20,8 @@ pub struct Config {
     pub durations: Vec<u32>,
     /// Emissions at one frame before decoding is forced forward.
     pub max_symbols: u32,
-    /// Greedy steps per `decoder` call (MLX packages).
-    #[serde(default)]
-    pub decode_steps: usize,
-    /// Encoder input lengths (samples) the graphs are traced for, ascending.
+    /// Encoder input lengths (samples) the package has, ascending (15 and 30 s).
     pub audio_buckets: Vec<usize>,
-    /// Buckets up to this length are warmed up when loading (`ParakeetOptions::warmup`);
-    /// longer ones compile on first use (MLX packages; Core ML ones warm up every bucket).
-    #[serde(default)]
-    pub warmup_samples: usize,
     /// Overlap (samples) between consecutive chunks of long audio.
     pub chunk_overlap: usize,
     /// ISO 639-1 codes the model was trained on.

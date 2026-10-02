@@ -1,9 +1,10 @@
 //! End-to-end tests against packages exported by `transcribe-export whisper` into the
 //! repository's `models/` (`packages/models`).
 //!
-//! Every `models/*/reference.json` is checked on every device the package has graphs for:
-//! the Rust decoder must reproduce the greedy transcript (token for token) that the exporter
-//! verified against `whisper.decode`. Tests are skipped when no model has been exported.
+//! Every tested package's `reference.json` is checked in each encoder mode it has: the Rust
+//! decoder must reproduce the Python decoder's transcripts token for token. Tests are
+//! skipped when no package is exported; `TRANSCRIBE_TEST_MODELS` selects packages (see
+//! `common`).
 
 #![cfg(target_os = "macos")]
 
@@ -11,9 +12,7 @@ mod common;
 
 use common::{SAMPLE_RATE, glob, json, read_wav, root, tokens};
 use transcribe_core::{Audio, AudioError, Task, TranscribeOptions, Transcriber};
-use transcribe_model_darwin::{
-    Device, Package, PackageError, Whisper, WhisperError, WhisperOptions, package::Runtime,
-};
+use transcribe_model_darwin::{Package, PackageError, Whisper, WhisperError, WhisperOptions};
 
 const ARCHITECTURE: &str = "whisper";
 
@@ -29,60 +28,48 @@ fn smallest_model() -> Option<std::path::PathBuf> {
 fn glob_patterns() {
     assert!(glob("whisper-tiny*", "whisper-tiny.en"));
     assert!(glob("*", "anything"));
-    assert!(glob("whisper-*-q8", "whisper-large-v3-q8"));
-    assert!(!glob("whisper-*-q8", "whisper-large-v3"));
+    assert!(glob("whisper-*-int8", "whisper-large-v3-coreml-int8"));
+    assert!(!glob("whisper-*-int8", "whisper-large-v3-coreml"));
     assert!(glob("whisper-base", "whisper-base"));
     assert!(!glob("whisper-base", "whisper-base.en"));
 }
 
-fn options(device: Device) -> WhisperOptions {
+fn options() -> WhisperOptions {
     WhisperOptions {
-        device,
-        compile: true,
         warmup: false,
         ..WhisperOptions::default()
     }
 }
 
 /// Every case of every tested package's `reference.json` (the Python decoder's transcripts
-/// of the same graphs, per device: compiled on the GPU, uncompiled on the CPU, as here):
-/// language, text, and each segment's times, text and tokens.
+/// with the same Core ML models): language, text, and each segment's times, text and
+/// tokens.
 #[test]
 fn reproduces_reference_transcripts() {
     for model in models() {
         let reference = json(&model.join("reference.json"));
-        let package = Package::open(&model).unwrap();
-        // Core ML packages run on the compute units they record (one "device").
-        let coreml = package.runtime() == Runtime::CoreMl;
-        let devices = if coreml {
-            vec![Device::Gpu]
-        } else {
-            package.devices()
-        };
-        assert!(
-            !devices.is_empty(),
-            "{}: no graphs for this MLX",
-            model.display()
-        );
-        for (device, short_windows) in devices.iter().flat_map(|&d| [(d, false), (d, true)]) {
+        for short_windows in [false, true] {
+            // References come from the package's Core ML models on its compute units.
+            let cases: Vec<&serde_json::Value> = reference["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| {
+                    assert_eq!(c["device"], "coreml");
+                    c["short_windows"].as_bool().unwrap_or(false) == short_windows
+                })
+                .collect();
+            if cases.is_empty() {
+                continue; // no short-window cases: the package has 30 s windows only
+            }
             let mut whisper = Whisper::load(
                 &model,
                 WhisperOptions {
                     short_windows,
-                    ..options(device)
+                    ..options()
                 },
             )
             .unwrap();
-            let device_name = if coreml {
-                "coreml".to_owned()
-            } else {
-                format!("{device:?}").to_lowercase()
-            };
-            let cases = reference["cases"].as_array().unwrap();
-            let cases = cases.iter().filter(|c| {
-                c["device"] == device_name.as_str()
-                    && c["short_windows"].as_bool().unwrap_or(false) == short_windows
-            });
             for case in cases {
                 let audio = root().join(case["audio"].as_str().unwrap());
                 if !audio.exists() {
@@ -99,7 +86,7 @@ fn reproduces_reference_transcripts() {
                     .transcribe(Audio::new(&samples, SAMPLE_RATE), &options)
                     .unwrap();
                 let name = format!(
-                    "{} on {device:?}, {} (timestamps: {timestamps}, short windows: {short_windows})",
+                    "{}, {} (timestamps: {timestamps}, short windows: {short_windows})",
                     model.display(),
                     audio.display()
                 );
@@ -137,12 +124,7 @@ fn exported_packages_verify() {
     for model in models() {
         let package = Package::open(&model).unwrap();
         assert_eq!(package.manifest().architecture, "whisper");
-        if package.runtime() == Runtime::CoreMl {
-            package.verify_coreml().unwrap();
-        }
-        for device in package.devices() {
-            package.verify(device).unwrap();
-        }
+        package.verify().unwrap();
     }
 }
 
@@ -161,7 +143,7 @@ fn long_audio_is_split_into_windows() {
         .chain(&clip)
         .copied()
         .collect();
-    let mut whisper = Whisper::load(&model, options(Device::Gpu)).unwrap();
+    let mut whisper = Whisper::load(&model, options()).unwrap();
     let fixed = TranscribeOptions {
         timestamps: false,
         ..TranscribeOptions::default()
@@ -194,7 +176,7 @@ fn timestamped_segments_are_ordered() {
     let clip = read_wav(&root().join("testdata/jfk.wav"));
     let samples: Vec<f32> = std::iter::repeat_n(&clip, 4).flatten().copied().collect();
     let duration = samples.len() as f64 / f64::from(SAMPLE_RATE);
-    let mut whisper = Whisper::load(&model, options(Device::Gpu)).unwrap();
+    let mut whisper = Whisper::load(&model, options()).unwrap();
     let transcript = whisper
         .transcribe(
             Audio::new(&samples, SAMPLE_RATE),
@@ -225,7 +207,7 @@ fn rejects_invalid_requests() {
     let Some(model) = smallest_model() else {
         return;
     };
-    let mut whisper = Whisper::load(&model, options(Device::Gpu)).unwrap();
+    let mut whisper = Whisper::load(&model, options()).unwrap();
     let samples = vec![0.0; 16_000];
 
     let err = whisper

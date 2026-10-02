@@ -14,7 +14,7 @@ superseded-by: []
 
 After a large-v3 transcription MLX kept 0.6–1.2 GiB of freed buffers for reuse, and while
 encoding it held several layers' temporaries until their command buffer completed
-([MLX-L-0003](../../../mlx/docs/lessons/MLX-L-0003-command-buffers.md)). Both settings are
+([MLX-L-0003](https://github.com/atahanyorganci/transcribe/blob/152116769ad9842e1757dc4cabb0f49331e54065/packages/mlx/docs/lessons/MLX-L-0003-command-buffers.md)). Both settings are
 process-wide. What should `Whisper` do by default?
 
 ## Options

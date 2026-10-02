@@ -1,20 +1,18 @@
-//! The Core ML side of [`super::Parakeet`]: packages exported by `transcribe-export parakeet
-//! --coreml` (`transcribe_models.coreml.parakeet`), with three models:
+//! The Core ML side of [`super::Parakeet`]: the package's three models.
 //!
-//! - `frontend` (CPU, float32), one function per audio bucket (`audio_<samples>`):
+//! - `frontend` (CPU, float32), one function per audio length (`audio_<samples>`):
 //!   `(audio [n], length [1]) -> (mel [1, n_mels, n / 160 + 1], mel_length [1])`;
 //! - `encoder` (Neural Engine, float16), the same functions:
 //!   `(mel, mel_length) -> (enc [1, frames, joint_hidden] f32, enc_length [1])`;
 //! - `decoder`: one greedy TDT step, `(enc [1, joint_hidden], label [1], h, c) -> (token
 //!   [1], duration [1], h_out, c_out)`; the host runs the loop.
 //!
-//! Decoding follows the same rules as the MLX decoder graph (one step per call instead of
-//! [`super::Config::decode_steps`]); `transcribe_models.coreml.parakeet.Parakeet`
-//! (Python) is its twin.
+//! `transcribe_models.parakeet.Parakeet` (Python) is its twin (decoding in
+//! `transcribe_models.decode.parakeet`).
 
 use std::time::Instant;
 
-use transcribe_coreml::{ComputeUnits, Model, ModelOptions, MultiArray};
+use transcribe_coreml::{Model as CoreMlModel, MultiArray};
 
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::package::Package;
@@ -26,41 +24,20 @@ pub(super) fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
 }
 
-/// Loads model `name` of `package` (function `function`), on `units` or the package's
-/// compute units.
-pub(crate) fn load_model(
-    package: &Package,
-    name: &str,
-    function: Option<String>,
-    units: Option<ComputeUnits>,
-) -> Result<Model, crate::PackageError> {
-    let (entry, path) = package.coreml_model(name)?;
-    let compute_units = units
-        .or_else(|| ComputeUnits::parse(&entry.compute_units))
-        .unwrap_or_default();
-    Ok(Model::load(
-        path,
-        &ModelOptions {
-            compute_units,
-            function,
-        },
-    )?)
-}
-
 /// One audio bucket: its length (samples) and models.
 struct Bucket {
     samples: usize,
-    frontend: Model,
-    encoder: Model,
+    frontend: CoreMlModel,
+    encoder: CoreMlModel,
 }
 
-pub(super) struct CoreMlModel {
+pub(super) struct Model {
     config: Config,
     buckets: Vec<Bucket>,
-    decoder: Model,
+    decoder: CoreMlModel,
 }
 
-impl CoreMlModel {
+impl Model {
     pub(super) fn load(
         package: &Package,
         config: Config,
@@ -80,13 +57,13 @@ impl CoreMlModel {
                 let function = Some(function_name(samples));
                 Ok(Bucket {
                     samples,
-                    frontend: load_model(package, "frontend", function.clone(), units)?,
-                    encoder: load_model(package, "encoder", function, units)?,
+                    frontend: package.load_model("frontend", function.clone(), units)?,
+                    encoder: package.load_model("encoder", function, units)?,
                 })
             })
             .collect::<Result<Vec<_>, ParakeetError>>()?;
         let model = Self {
-            decoder: load_model(package, "decoder", None, units)?,
+            decoder: package.load_model("decoder", None, units)?,
             buckets,
             config,
         };
@@ -136,13 +113,11 @@ impl CoreMlModel {
             tokens,
             encode,
             decode: start.elapsed(),
-            encoder_peak: 0,
-            decoder_peak: 0,
         })
     }
 
-    /// Greedy TDT decoding of one chunk, one decoder call per step: the rules of the MLX
-    /// decoder graph (`models.parakeet.decode_steps`).
+    /// Greedy TDT decoding of one chunk, one decoder call per step: NeMo's label looping
+    /// (batch 1), as `packages/model-darwin/docs/spec/parakeet-decoding.md` specifies.
     fn decode(&self, enc: &[f32], frames: usize) -> Result<Vec<(u32, u32, u32)>, ParakeetError> {
         let d = &self.config.dims;
         let hidden = d.joint_hidden;

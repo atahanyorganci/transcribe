@@ -10,10 +10,10 @@ has no dependencies besides `thiserror`.
 ### `Transcriber`
 
 Offline speech-to-text over a whole buffer of audio. It abstracts over the model family
-(Whisper today; transducers later), the runtime (MLX; Core ML later) and the device.
+(Whisper, the Parakeet transducers), the runtime (Core ML on Apple silicon) and the device.
 
 - **`info() -> &ModelInfo`:** what the loaded model accepts:
-  - `name`, e.g. `whisper-large-v3-turbo-q8`;
+  - `name`, e.g. `whisper-large-v3-turbo-coreml`;
   - `sample_rate`: the only rate `transcribe` accepts;
   - `languages`: ISO 639-1 codes, one entry for monolingual models;
   - `translate`: whether `Task::Translate` is supported.

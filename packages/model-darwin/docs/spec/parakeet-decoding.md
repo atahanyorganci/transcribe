@@ -1,12 +1,11 @@
 # Parakeet decoding
 
-How `transcribe_model_darwin::Parakeet` turns audio into a transcript with the graphs of a
-[Parakeet TDT package](../../../../docs/spec/parakeet-package.md). The Python decoder in
-`transcribe_models.decode.parakeet` implements the same rules, and the Rust tests
-reproduce its transcripts token for token
+How `transcribe_model_darwin::Parakeet` turns audio into a transcript with the Core ML
+models of a [Parakeet TDT package](../../../../docs/spec/parakeet-package.md). The Python
+decoder in `transcribe_models.parakeet` (the loop in `transcribe_models.decode.parakeet`)
+implements the same rules, and the Rust tests reproduce its transcripts token for token
 ([REC-0004](../../../../docs/decisions/REC-0004-reference-chain.md)): change both together.
-Audio of at most one chunk decodes exactly like NVIDIA NeMo's `transcribe` (greedy, batch 1)
-([REC-0013](../../../../docs/decisions/REC-0013-parakeet-graphs.md)).
+The rules are NVIDIA NeMo's greedy TDT decoding (`transcribe`, batch 1).
 
 ## Requests
 
@@ -19,7 +18,7 @@ Audio of at most one chunk decodes exactly like NVIDIA NeMo's `transcribe` (gree
 
 ## Chunks
 
-Audio longer than the chunk length (the largest bucket: 120 s on MLX, 30 s on Core ML; or
+Audio longer than the chunk length (the largest bucket, 30 s; or
 `ParakeetOptions::chunk_samples`, at most that) is cut into overlapping chunks. Cuts fall at
 quiet points, because Parakeet transcribes a window that starts or ends inside a word badly
 ([DARWIN-L-0002](../lessons/DARWIN-L-0002-parakeet-window-edges.md)):
@@ -40,34 +39,22 @@ quiet points, because Parakeet transcribes a window that starts or ends inside a
 
 ## One chunk
 
-1. **Encode.** The chunk is zero-padded to the shortest bucket that holds it and encoded
-   with its length; the output is evaluated before decoding.
-2. **Decode.** From frame 0, blank label, zero LSTM state: calls of the `decoder` graph,
-   each `decode_steps` greedy steps, until the returned frame reaches the chunk's encoder
-   length. Each call is scheduled (`async_eval`) before the previous call's tokens are
-   read, so the host and the device work at the same time. One step:
+1. **Encode.** The chunk is zero-padded to the shortest bucket that holds it (15 or 30 s),
+   and the `frontend` and `encoder` functions of that bucket run with the chunk's length.
+2. **Decode.** From frame 0, blank label, zero LSTM state, one `decoder` call per greedy
+   step until the frame reaches the chunk's encoder length. The host passes the current
+   frame's encoder row, the last emitted label and the LSTM state; the call returns the
+   step's token and duration and the new LSTM state:
    - the prediction network runs on the last emitted label and state, and the joint on
      the current frame; the best token (blank included) and the best duration are chosen
      independently;
    - a blank with duration 0 advances one frame;
-   - a non-blank token is emitted at the current frame with its duration, and becomes the
-     prediction network's input and state;
+   - a non-blank token is emitted at the current frame with its duration, and its label
+     and the call's LSTM state become the next call's inputs;
    - the frame advances by the duration;
    - after `max_symbols` emissions in a row at one frame without advancing, the frame
      advances by one.
 3. Tokens keep their chunk-relative frame and duration.
-
-## Core ML packages
-
-Encoding runs the `frontend` and `encoder` functions of the shortest bucket (15 or 30 s)
-that holds the chunk. Decoding applies the same rules, one `decoder` call per step: the call
-returns the step's token and duration for the current frame (the host passes that frame's
-encoder row, the last emitted label and the LSTM state); a blank with duration 0 advances
-one frame; an emission takes the call's new LSTM state and label; `max_symbols` forces the
-frame forward as above. `transcribe_models.coreml.parakeet.Parakeet` (Python) is the twin;
-the Rust tests reproduce its transcripts token for token. The Neural Engine computes in
-float16, so transcripts are not NeMo's token for token (LibriSpeech-20: 1.80 % WER, NeMo's
-float32 1.80 %).
 
 ## Merging chunks
 
@@ -92,15 +79,15 @@ between chunks.
 - **Without timestamps:** one segment per chunk, from its keep range's start to its end (the
   audio's end at most), with the chunk's kept tokens.
 
-## Statistics and memory
+## Statistics
 
-`Parakeet::stats()`: chunks (`windows`), encoder time, decoding time, tokens, and with
-`track_memory` the peak MLX memory while encoding and while decoding.
+`Parakeet::stats()`: chunks (`windows`), encoder time, decoding time and tokens.
 
 ## Known differences from NeMo
 
-- Audio longer than one chunk (120 s on MLX, 30 s on Core ML): NeMo attends over the whole
-  recording (memory grows with its square); here chunks are decoded independently and
-  merged by words, which can change punctuation or capitalization next to the cuts.
-- Nothing else measured: on LibriSpeech-20 and the 62 s clip, float32 packages give NeMo's
-  tokens, frames, durations, text and segment times.
+- Audio longer than one chunk (30 s): NeMo attends over the whole recording (memory grows
+  with its square); here chunks are decoded independently and merged by words, which can
+  change punctuation or capitalization next to the cuts.
+- The encoder and decoder compute in float16 on the Neural Engine with 6-bit encoder
+  weights, so tokens are not NeMo's float32 tokens one for one. LibriSpeech-20 WER on an
+  Apple M4: v2 1.60 % (NeMo 1.40 %), v3 1.00 % (NeMo 1.80 %).

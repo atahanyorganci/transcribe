@@ -5,32 +5,23 @@ use std::path::Path;
 use transcribe_core::{Audio, ModelInfo, TranscribeOptions, Transcriber, Transcript};
 
 use crate::{
-    ComputeUnits, DEFAULT_CACHE_LIMIT, Device, Package, PackageError, Parakeet, ParakeetError,
-    ParakeetOptions, Stats, Whisper, WhisperError, WhisperOptions, package::Runtime, parakeet,
-    whisper,
+    ComputeUnits, Package, PackageError, Parakeet, ParakeetError, ParakeetOptions, Stats, Whisper,
+    WhisperError, WhisperOptions, parakeet, whisper,
 };
 
 /// Options shared by every architecture; each model maps them to its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadOptions {
-    /// Parakeet runs on the GPU only.
-    pub device: Device,
-    pub compile: bool,
+    /// Run every model once while loading.
     pub warmup: bool,
-    pub track_memory: bool,
-    pub cache_limit: Option<usize>,
-    /// Core ML packages: run every model on these compute units instead of the package's.
+    /// Run every model on these compute units instead of the ones the package records.
     pub compute_units: Option<ComputeUnits>,
 }
 
 impl Default for LoadOptions {
     fn default() -> Self {
         Self {
-            device: Device::Gpu,
-            compile: true,
             warmup: true,
-            track_memory: false,
-            cache_limit: Some(DEFAULT_CACHE_LIMIT),
             compute_units: None,
         }
     }
@@ -46,8 +37,6 @@ pub enum AnyError {
     Parakeet(#[from] ParakeetError),
     #[error("architecture `{0}` is not supported by this crate")]
     Architecture(String),
-    #[error("{0} runs on the GPU only")]
-    Device(String),
 }
 
 /// A loaded model of any architecture this crate supports.
@@ -65,27 +54,15 @@ impl AnyModel {
             whisper::ARCHITECTURE => Ok(Self::Whisper(Whisper::from_package(
                 package,
                 WhisperOptions {
-                    device: options.device,
-                    compile: options.compile,
                     warmup: options.warmup,
-                    track_memory: options.track_memory,
-                    cache_limit: options.cache_limit,
                     compute_units: options.compute_units,
                     ..WhisperOptions::default()
                 },
             )?)),
-            parakeet::ARCHITECTURE
-                if options.device != Device::Gpu && package.runtime() == Runtime::Mlx =>
-            {
-                Err(AnyError::Device(package.manifest().name.clone()))
-            }
             parakeet::ARCHITECTURE => Ok(Self::Parakeet(Parakeet::from_package(
                 package,
                 ParakeetOptions {
-                    compile: options.compile,
                     warmup: options.warmup,
-                    track_memory: options.track_memory,
-                    cache_limit: options.cache_limit,
                     compute_units: options.compute_units,
                     ..ParakeetOptions::default()
                 },
@@ -106,14 +83,6 @@ impl AnyModel {
         match self {
             Self::Whisper(m) => m.stats(),
             Self::Parakeet(m) => m.stats(),
-        }
-    }
-
-    /// Returns the buffers MLX keeps for reuse (process-wide) to the system.
-    pub fn release_memory(&self) -> Result<(), AnyError> {
-        match self {
-            Self::Whisper(m) => Ok(m.release_memory()?),
-            Self::Parakeet(m) => Ok(m.release_memory()?),
         }
     }
 }

@@ -2,17 +2,17 @@
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example transcribe -- \
-//!     models/whisper-tiny.en testdata/jfk.wav
+//!     models/whisper-tiny.en-coreml testdata/jfk.wav
 //! ```
 //!
 //! Options: `--language <code>`, `--translate`, `--no-timestamps` (fixed 30 s windows),
-//! `--cpu`, `--no-compile`.
+//! `--units cpu|gpu|ane|all` (compute units for every model instead of the package's).
 //! Convert other audio with `ffmpeg -i input -ar 16000 -ac 1 output.wav`.
 
 use std::{error::Error, path::PathBuf, time::Instant};
 
 use transcribe_core::{Audio, Task, TranscribeOptions, Transcriber};
-use transcribe_model_darwin::{AnyModel, Device, LoadOptions};
+use transcribe_model_darwin::{AnyModel, ComputeUnits, LoadOptions};
 
 fn read_wav(path: &PathBuf) -> Result<(Vec<f32>, u32), Box<dyn Error>> {
     let mut reader = hound::WavReader::open(path)?;
@@ -36,14 +36,8 @@ fn read_wav(path: &PathBuf) -> Result<(Vec<f32>, u32), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // SAFETY: first thing in `main`, before any other thread exists.
-    unsafe {
-        transcribe_mlx::runtime::limit_command_buffers(
-            transcribe_mlx::runtime::RECOMMENDED_MAX_MB_PER_BUFFER,
-        )?
-    };
     let mut args = std::env::args().skip(1);
-    let usage = "usage: transcribe <model-dir> <audio.wav> [--language <code>] [--translate] [--no-timestamps] [--cpu] [--no-compile]";
+    let usage = "usage: transcribe <model-dir> <audio.wav> [--language <code>] [--translate] [--no-timestamps] [--units cpu|gpu|ane|all]";
     let model = PathBuf::from(args.next().ok_or(usage)?);
     let audio_path = PathBuf::from(args.next().ok_or(usage)?);
     let mut options = TranscribeOptions::default();
@@ -53,8 +47,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--language" => options.language = Some(args.next().ok_or(usage)?),
             "--translate" => options.task = Task::Translate,
             "--no-timestamps" => options.timestamps = false,
-            "--cpu" => load_options.device = Device::Cpu,
-            "--no-compile" => load_options.compile = false,
+            "--units" => {
+                load_options.compute_units = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(ComputeUnits::parse)
+                        .ok_or(usage)?,
+                )
+            }
             _ => return Err(usage.into()),
         }
     }
@@ -78,9 +78,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     eprintln!(
-        "{} on {:?} | language {} | load {:.0} ms | transcribe {:.0} ms for {:.1} s of audio ({:.0}× real time)",
+        "{} on {} | language {} | load {:.0} ms | transcribe {:.0} ms for {:.1} s of audio ({:.0}× real time)",
         model.info().name,
-        load_options.device,
+        load_options
+            .compute_units
+            .map_or("the package's compute units", ComputeUnits::name),
         transcript.language.as_deref().unwrap_or("?"),
         load.as_secs_f64() * 1e3,
         elapsed.as_secs_f64() * 1e3,

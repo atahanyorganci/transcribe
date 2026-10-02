@@ -1,7 +1,7 @@
-"""Power and energy per transcription of model packages (MLX or Core ML), from
-`powermetrics` while the Rust `bench` example transcribes a clip in a loop.
+"""Power and energy per transcription of model packages, from `powermetrics` while the
+Rust `bench` example transcribes a clip in a loop.
 
-    uv run transcribe-power models/parakeet-tdt-0.6b-v3-coreml models/parakeet-tdt-0.6b-v3-q8 \\
+    uv run transcribe-power models/parakeet-tdt-0.6b-v3-coreml models/whisper-large-v3-coreml \\
         [--audio testdata/jfk.wav,testdata/librispeech-long.wav] [--loop 40] [--samples 25]
 
 Needs passwordless `sudo` for `/usr/bin/powermetrics` and a release build of the example

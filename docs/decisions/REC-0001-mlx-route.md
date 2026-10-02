@@ -44,8 +44,8 @@ models and is kept open in [REC-0011](REC-0011-coreml-route.md).
 
 - Apple silicon and macOS only: MLX has no Intel or other-OS backend.
 - The Rust side links a prebuilt MLX and the vendored mlx-c
-  ([MLX-0002](../../packages/mlx/docs/decisions/MLX-0002-prebuilt-mlx.md)), and runs all MLX
-  work on one thread ([MLX-0001](../../packages/mlx/docs/decisions/MLX-0001-mlx-thread.md)).
+  ([MLX-0002](https://github.com/atahanyorganci/transcribe/blob/152116769ad9842e1757dc4cabb0f49331e54065/packages/mlx/docs/decisions/MLX-0002-prebuilt-mlx.md)), and runs all MLX
+  work on one thread ([MLX-0001](https://github.com/atahanyorganci/transcribe/blob/152116769ad9842e1757dc4cabb0f49331e54065/packages/mlx/docs/decisions/MLX-0001-mlx-thread.md)).
 - `.mlxfn` files are specific to the MLX minor version and the device
   ([REC-L-0001](../lessons/REC-L-0001-mlxfn-version.md)), which shapes the package format
   ([REC-0002](REC-0002-model-package.md)). The Python exporter pins the MLX version the

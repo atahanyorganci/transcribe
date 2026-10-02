@@ -13,8 +13,7 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// packages of each architecture, since large models take seconds and gigabytes to load;
 /// `TRANSCRIBE_TEST_MODELS='*'` tests all.
 pub const TEST_MODELS: &str = "TRANSCRIBE_TEST_MODELS";
-pub const DEFAULT_TEST_MODELS: &str =
-    "whisper-tiny*,parakeet-tdt-0.6b-v2-q8,parakeet-tdt-0.6b-v3-coreml";
+pub const DEFAULT_TEST_MODELS: &str = "whisper-tiny.en-coreml,parakeet-tdt-0.6b-v3-coreml";
 
 /// The repository root, which holds `models/` and `testdata/` (shared with the exporter).
 pub fn root() -> PathBuf {
@@ -68,19 +67,9 @@ pub fn models(architecture: &str) -> Vec<PathBuf> {
     models
 }
 
-/// Bytes of a package's weights (MLX) or Core ML models.
+/// Bytes of every file of a package.
 pub fn size(package: &Package) -> u64 {
-    let manifest = package.manifest();
-    match (&manifest.weights, &manifest.coreml) {
-        (Some(weights), _) => weights.files.iter().map(|f| f.bytes).sum(),
-        (None, Some(coreml)) => coreml
-            .models
-            .values()
-            .flat_map(|m| &m.files)
-            .map(|f| f.bytes)
-            .sum(),
-        (None, None) => 0,
-    }
+    package.files().iter().map(|f| f.bytes).sum()
 }
 
 /// The tested package of `architecture` with the smallest weights, for tests that need any

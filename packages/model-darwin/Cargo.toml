@@ -1,6 +1,6 @@
 [package]
 name = "transcribe-model-darwin"
-description = "Speech-to-text models for Apple silicon, running exported packages on MLX (transcribe-mlx) or Core ML (transcribe-coreml)."
+description = "Speech-to-text models for Apple silicon, running exported packages on Core ML (transcribe-coreml)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,6 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 transcribe-core = { workspace = true }
 transcribe-coreml = { workspace = true }
-transcribe-mlx = { workspace = true }
 
 [dev-dependencies]
 hound = { workspace = true }

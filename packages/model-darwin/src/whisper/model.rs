@@ -1,28 +1,27 @@
-//! The Core ML side of [`super::Whisper`]: packages exported by `transcribe-export whisper
-//! --coreml` (`transcribe_models.coreml.whisper`), with three models:
+//! The Core ML side of [`super::Whisper`]: the package's three models.
 //!
 //! - `frontend` (CPU, float32), one function per encoder window (`audio_<samples>`):
 //!   `audio [n] -> mel [1, n_mels, n / 160]`;
 //! - `encoder` (Neural Engine, float16), the same functions: `mel -> (cross_k, cross_v)`
 //!   `[n_text_layer, n / 320, n_text_state]` float16;
-//! - `decoder` (Neural Engine, float16, int8 weights), stateful: one token per call,
+//! - `decoder` (Neural Engine, float16), stateful: one token per call,
 //!   `(token [1, 1], offset [1], cross_mask [1, 1, 1, n_audio_ctx] f16) -> logits [1, n_vocab]
 //!   f16`. Its states are the self-attention caches (`k_cache`, `v_cache`, written at
 //!   `offset`) and the cross-attention keys and values (`cross_k`, `cross_v`, `n_audio_ctx`
-//!   frames), which the host fills from the encoder for each window; frames
-//!   past the window are masked by `cross_mask`.
+//!   frames), which [`Model`] fills from the encoder for each window; frames past the window
+//!   are masked by `cross_mask`.
 //!
 //! Prompts are decoded one token at a time, and Whisper's suppression and timestamp rules
-//! run on the host ([`sample`], the rules of the MLX `sampler` graph). The Python twin is
-//! `transcribe_models.coreml.whisper.Whisper`.
+//! run on the host ([`sample`]). The Python twin is `transcribe_models.whisper.Whisper`
+//! (decoding in `transcribe_models.decode.whisper`).
 
 use std::time::{Duration, Instant};
 
 use transcribe_core::Task;
-use transcribe_coreml::{F16, Model, MultiArray, State};
+use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
-use crate::{package::Package, parakeet::coreml::load_model};
+use crate::package::Package;
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -38,14 +37,14 @@ fn function_name(samples: usize) -> String {
 /// One encoder window length (samples) and its models.
 struct Bucket {
     samples: usize,
-    frontend: Model,
-    encoder: Model,
+    frontend: CoreMlModel,
+    encoder: CoreMlModel,
 }
 
-pub(super) struct CoreMlModel {
+pub(super) struct Model {
     config: Config,
     buckets: Vec<Bucket>,
-    decoder: Model,
+    decoder: CoreMlModel,
     state: State,
     /// `[n_vocab]` logit bias: `-inf` for suppressed tokens, 0 elsewhere.
     suppress: Vec<f64>,
@@ -93,8 +92,8 @@ fn logsumexp(values: impl Iterator<Item = f64> + Clone) -> f64 {
 
 /// Greedy choice of the next token and its log-probability, as `whisper.decode` with
 /// temperature 0: `logits` plus `bias` (`SuppressTokens`, and `SuppressBlank` on the first
-/// step), and with `timestamps` the rules of `ApplyTimestampRules` (those of the MLX
-/// `sampler` graph, computed here in `f64`): `<|notimestamps|>` is suppressed; timestamps
+/// step), and with `timestamps` the rules of `ApplyTimestampRules` (computed in `f64`, as
+/// the Python twin does): `<|notimestamps|>` is suppressed; timestamps
 /// come in pairs; they never decrease; the first token is a timestamp of at most 1 s; and
 /// if the timestamps together are likelier than the best text token, a timestamp is forced.
 /// The first highest score wins ties.
@@ -157,7 +156,7 @@ pub fn sample(
     )
 }
 
-impl CoreMlModel {
+impl Model {
     pub(super) fn load(
         package: &Package,
         config: Config,
@@ -181,12 +180,12 @@ impl CoreMlModel {
                 let function = Some(function_name(samples));
                 Ok(Bucket {
                     samples,
-                    frontend: load_model(package, "frontend", function.clone(), units)?,
-                    encoder: load_model(package, "encoder", function, units)?,
+                    frontend: package.load_model("frontend", function.clone(), units)?,
+                    encoder: package.load_model("encoder", function, units)?,
                 })
             })
             .collect::<Result<Vec<_>, WhisperError>>()?;
-        let decoder = load_model(package, "decoder", None, units)?;
+        let decoder = package.load_model("decoder", None, units)?;
         let state = decoder.new_state();
         let n_vocab = config.dims.n_vocab;
         let bias = |tokens: &[&[u32]]| {
@@ -263,7 +262,7 @@ impl CoreMlModel {
         Ok(out.get("logits")?.to_f32()?)
     }
 
-    /// Encodes and decodes one window (see [`super::Model::window`]).
+    /// Encodes and decodes one window.
     pub(super) fn window(&mut self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
         let start = Instant::now();
         self.encode(&request.samples)?;
@@ -307,8 +306,6 @@ impl CoreMlModel {
         let mut offset = prompt.len();
         let max_tokens = max_tokens.min(self.config.dims.n_text_ctx.saturating_sub(offset));
         let mut output = WindowOutput {
-            encoder_peak_memory: 0,
-            decoder_peak_memory: 0,
             language,
             tokens: Vec::new(),
             sum_logprob: 0.0,

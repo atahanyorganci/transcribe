@@ -30,7 +30,7 @@ devices get graphs?
   exactness checks against NeMo ([REC-0013](REC-0013-parakeet-graphs.md)), not shipped.
 - GPU graphs only: requested for this implementation, and MLX's quantized CPU kernels are
   about 40× slower on encoder-shaped inputs
-  ([MLX-L-0005](../../packages/mlx/docs/lessons/MLX-L-0005-quantized-cpu.md)).
+  ([MLX-L-0005](https://github.com/atahanyorganci/transcribe/blob/152116769ad9842e1757dc4cabb0f49331e54065/packages/mlx/docs/lessons/MLX-L-0005-quantized-cpu.md)).
 
 ## Consequences
 
