@@ -7,8 +7,10 @@ which `transcribe-model-darwin` runs from Rust. The package's contract is in
 
 ```
 src/transcribe_models/
-├── whisper.py, parakeet.py   PyTorch ports, Core ML conversion, export, Python twins
-├── decode/                   decoding on the host (windows, sampler, chunks, TDT loop)
+├── whisper.py, parakeet.py,  PyTorch ports, Core ML conversion, export, Python twins
+│   nemotron.py
+├── decode/                   decoding on the host (windows, sampler, chunks, TDT and RNN-T loops)
+├── licenses/                 license texts packages must ship (OpenMDW-1.1)
 ├── reference/                openai-whisper and NeMo, checkpoints, test audio
 ├── package.py                package format: writer, loader, weight compression
 ├── eval/                     `transcribe-eval`: datasets, word error rate
@@ -23,6 +25,7 @@ From the repository root:
 uv sync                                         # .venv with all extras and dev tools
 uv run transcribe-export whisper tiny.en        # -> models/whisper-tiny.en
 uv run transcribe-export parakeet tdt-0.6b-v3   # -> models/parakeet-tdt-0.6b-v3
+uv run transcribe-export nemotron 3.5-asr-0.6b  # -> models/nemotron-3.5-asr-0.6b
 uv run pytest
 ```
 

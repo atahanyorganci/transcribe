@@ -42,6 +42,10 @@ state dict, and compares against `preprocessor`, `encoder`, `joint.project_encod
   either is checked by re-running the exports' verification.
 - Verification follows NeMo's batch-1 `transcribe`: its default decoding strategy
   (`greedy_batch`, label looping, `max_symbols` 10) is what the decoder mirrors.
+- 2026-10-02: NeMo 3.0.0 is also the reference for Nemotron 3.5 ASR (saved by NeMo
+  2.8.0rc0; [REC-0019](../../../../docs/decisions/REC-0019-nemotron-offline.md)). After
+  `transcribe`, the model must be put back in eval mode
+  ([MODELS-L-0005](../lessons/MODELS-L-0005-nemo-transcribe-train.md)).
 
 ## Evidence
 

@@ -1,4 +1,5 @@
-"""Word error rate with Whisper's text normalization, and bootstrap confidence intervals."""
+"""Word error rate with Whisper's text normalization (character error rate for languages
+written without spaces between words), and bootstrap confidence intervals."""
 
 from __future__ import annotations
 
@@ -39,11 +40,19 @@ class Errors:
         )
 
 
-def errors(reference: str, hypothesis: str) -> Errors:
-    """Word errors of one normalized pair."""
+# Scored by characters, as their benchmarks are (FLEURS CER): written without spaces.
+CHARACTER_LANGUAGES = {"ja", "zh", "ko"}
+
+
+def errors(reference: str, hypothesis: str, language: str = "en") -> Errors:
+    """Word errors of one normalized pair; character errors (spaces dropped) for
+    `CHARACTER_LANGUAGES`."""
     import jiwer
 
-    ref, hyp = reference.split(), hypothesis.split()
+    if language in CHARACTER_LANGUAGES:
+        ref, hyp = list("".join(reference.split())), list("".join(hypothesis.split()))
+    else:
+        ref, hyp = reference.split(), hypothesis.split()
     if not ref:
         return Errors(0, 0, 0, len(hyp))
     if not hyp:

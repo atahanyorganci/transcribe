@@ -13,9 +13,10 @@ uv workspace.
   `FORMAT` (3) raise `ValueError` ([model-package.md](../../../docs/spec/model-package.md)).
   Imports no coremltools.
 - **`transcribe_models.package`:** writing and running packages.
-  - `write(out, name=, architecture=, license=, source=, config=, vocabulary=, models=)`:
-    compiles each `Model(name, package, compute_units, functions, compression)`
-    (`.mlpackage`) into a format 3 package and returns its manifest.
+  - `write(out, name=, architecture=, license=, source=, config=, vocabulary=, models=,
+    notices=())`: compiles each `Model(name, package, compute_units, functions,
+    compression)` (`.mlpackage`) into a format 3 package, copies the notices (e.g. a license
+    that must ship with the weights) and returns its manifest.
   - `save_multifunction(packages, out)`: one multifunction model from single-function
     ones, shared weights stored once.
   - `compress(package, out, compression, palettes)` with `COMPRESSION` (`pal6`, `int8`,
@@ -23,22 +24,29 @@ uv workspace.
   - `load(dir, name, function, compute_units)`: a `Runner` whose `predict` keeps every
     input alive and copies the outputs ([MODELS-L-0002](lessons/MODELS-L-0002-coremltools-inputs.md));
     `size(manifest)`, the bytes of a package's models.
-- **`transcribe_models.whisper`, `transcribe_models.parakeet`:** per architecture, the
-  PyTorch modules converted, `export(name, root, compression)`, `write_references(out)`,
-  and `Whisper(dir, short_windows=True)` / `Parakeet(dir)`: the Python twins of the Rust
-  decoders on the package's Core ML models ([export.md](spec/export.md)).
-- **`transcribe_models.decode.whisper`, `transcribe_models.decode.parakeet`:** decoding on
-  the host, shared by the twins and specified by
-  [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md) and
-  [parakeet-decoding.md](../../model-darwin/docs/spec/parakeet-decoding.md): windows,
+- **`transcribe_models.whisper`, `transcribe_models.parakeet`, `transcribe_models.nemotron`:**
+  per architecture, the PyTorch modules converted, `export(name, root, compression)`,
+  `write_references(out)`, and `Whisper(dir, short_windows=True)` / `Parakeet(dir)` /
+  `Nemotron(dir)`: the Python twins of the Rust decoders on the package's Core ML models
+  ([export.md](spec/export.md)). `nemotron.TorchNemotron` runs the same decoding with the
+  float32 ports, to check them against NeMo.
+- **`transcribe_models.decode.whisper`, `transcribe_models.decode.parakeet`,
+  `transcribe_models.decode.nemotron`:** decoding on the host, shared by the twins and
+  specified by [whisper-decoding.md](../../model-darwin/docs/spec/whisper-decoding.md),
+  [parakeet-decoding.md](../../model-darwin/docs/spec/parakeet-decoding.md) and
+  [nemotron-decoding.md](../../model-darwin/docs/spec/nemotron-decoding.md): windows,
   prompts, the sampler (`sample`, `SamplerState`) and segments; chunks at quiet points
-  (`chunks`, `quietest`), the greedy TDT loop, words and token times. A subclass supplies
-  `encode` and `step`.
+  (`chunks`, `quietest`), the greedy TDT loop, words and token times; the encoder windows
+  (`windows`, `subsampled`), the block RNN-T loop and language tags. A subclass supplies
+  the model calls (`encode` and `step`, or `encode_window` and `block`).
 - **`transcribe_models.reference`:** the test audio (`reference_audio`, `read_wav`,
   `REFERENCE_AUDIO`, `LONG_AUDIO`), the export gate (`SANITY_WER`), and per architecture
   the reference implementation and checkpoint: `reference.whisper` (`load`,
   `decoding_config`), `reference.parakeet` (`load`, `CHECKPOINTS`, `LANGUAGES`, `Dims`,
-  `dims_of`, `vocabulary_file`, `punctuation`, `nemo_hypothesis`).
+  `dims_of`, `vocabulary_file`, `punctuation`, `nemo_hypothesis`), `reference.nemotron`
+  (the same, plus `ATT_CONTEXT`, `prompts`, `nemo_language`, `language_tags`, `LICENSE`,
+  `license_text`). After NeMo's `transcribe`, the model is put back in eval mode
+  ([MODELS-L-0005](lessons/MODELS-L-0005-nemo-transcribe-train.md)).
 - **`transcribe_models.eval`:** datasets, WER and runners
   ([evaluation.md](spec/evaluation.md)).
 - **`transcribe_models.paths`:** `repo_root()` (the directory whose `pyproject.toml`
@@ -60,6 +68,8 @@ repository. Every run is sized to finish within 10 minutes on the development ma
   `medium.en`, `large-v3-turbo`, `large-v3`) → `models/whisper-<checkpoint><suffix>`.
 - `transcribe-export parakeet <checkpoint>... [--compression …] [--out DIR]`: NVIDIA
   Parakeet TDT (`tdt-0.6b-v2`, `tdt-0.6b-v3`) → `models/parakeet-<checkpoint><suffix>`.
+- `transcribe-export nemotron 3.5-asr-0.6b [--compression …] [--out DIR]`: NVIDIA
+  Nemotron 3.5 ASR, offline → `models/nemotron-3.5-asr-0.6b<suffix>`.
 - Each export converts the checkpoint, checks it against the reference and writes
   `reference.json` ([export.md](spec/export.md)). `--compression`: 6-bit palettes by
   default; `int8` and `fp16` packages (suffixes `-int8`, `-fp16`) are not covered by the
@@ -67,17 +77,17 @@ repository. Every run is sized to finish within 10 minutes on the development ma
 - `transcribe-export references <package>...`: rewrites `reference.json` from a package's
   models, without the checkpoint.
 - Dependencies: coremltools 9.0 and PyTorch; the `whisper` extra (openai-whisper) and the
-  `parakeet` extra (NVIDIA NeMo, [MODELS-0002](decisions/MODELS-0002-nemo-reference.md))
-  for checkpoints, tokenizer assets and the references.
+  `parakeet` extra (NVIDIA NeMo, [MODELS-0002](decisions/MODELS-0002-nemo-reference.md);
+  Parakeet and Nemotron) for checkpoints, tokenizer assets and the references.
 
 ### `transcribe-eval`
 
-`transcribe-eval <package>... [--set librispeech-20|librispeech-long|fleurs-de|fleurs-es|fleurs-fr]
+`transcribe-eval <package>... [--set librispeech-20|librispeech-long|fleurs-de|fleurs-es|fleurs-fr|fleurs-ja]
 [--language CODE|auto] [--timestamps] [--short-windows] [--reference] [--reference-device D]
-[--baseline NAME] [--limit N] [--reports DIR]`: WER, error counts, real-time factor and
-tokens per second for each package, and differences against a baseline run with a 95 %
-interval; `--reference` runs openai-whisper or NeMo ([evaluation.md](spec/evaluation.md),
-[MODELS-0001](decisions/MODELS-0001-eval-method.md)). Dependencies: the `eval` extra
+[--baseline NAME] [--limit N] [--reports DIR]`: WER (CER for ja, zh and ko), error counts,
+real-time factor and tokens per second for each package, and differences against a
+baseline run with a 95 % interval; `--reference` runs openai-whisper or NeMo
+([evaluation.md](spec/evaluation.md), [MODELS-0001](decisions/MODELS-0001-eval-method.md)). Dependencies: the `eval` extra
 (jiwer, soundfile, openai-whisper); datasets download to `testdata/` on first use.
 
 ### `transcribe-power`
@@ -92,6 +102,8 @@ transcription, mean power per unit, joules per transcription, in total and above
 
 `uv run pytest` (from the repository root): the package writer, loader and compression on
 tiny Core ML models, the host sampler against openai-whisper's logit filters, the host
-greedy TDT loop against NeMo's label looping, the splitting, chunking and timestamp rules,
+greedy TDT and block RNN-T loops against NeMo's label looping, Nemotron's window plan
+against NeMo's encoded length, prompts and language tags, the splitting, chunking and
+timestamp rules,
 WER and normalization, and an evaluation smoke test when `whisper-tiny.en` and
 LibriSpeech are present.

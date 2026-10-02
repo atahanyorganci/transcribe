@@ -113,4 +113,5 @@ def nemo_hypothesis(nemo, audio: np.ndarray):
     """NeMo's transcription of `audio` (batch 1, greedy, its default decoding): text,
     tokens, frames and durations."""
     hyp = nemo.transcribe([audio], batch_size=1, return_hypotheses=True, timestamps=True, verbose=False)[0]
+    nemo.eval()  # `transcribe` leaves the encoder in training mode (lesson MODELS-L-0005)
     return hyp.text, hyp.y_sequence.tolist(), list(hyp.timestamp["timestep"]), list(hyp.token_duration)

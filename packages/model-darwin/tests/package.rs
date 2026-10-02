@@ -61,6 +61,7 @@ fn package() -> (TempDir, Value) {
     }
     std::fs::write(root.join("config.json"), r#"{"width": 4}"#).unwrap();
     std::fs::write(root.join("vocab.test"), "hello").unwrap();
+    std::fs::write(root.join("LICENSE"), "terms").unwrap();
     let mut vocabulary = entry(root, "vocab.test");
     vocabulary["kind"] = json!("test");
     let manifest = json!({
@@ -73,6 +74,7 @@ fn package() -> (TempDir, Value) {
         "vocabulary": vocabulary,
         "coremltools": "9.0",
         "minimum_macos": "15.0",
+        "notices": [entry(root, "LICENSE")],
         "models": {
             "scale": {
                 "path": "coreml/scale.mlmodelc",
@@ -105,7 +107,9 @@ fn lists_verifies_and_loads_models() {
     let package = Package::open(dir.path()).unwrap();
     assert_eq!(package.manifest().name, "scale");
     package.verify().unwrap();
-    assert_eq!(package.files().len(), 5);
+    // Config, vocabulary, the model's three files and the notice.
+    assert_eq!(package.files().len(), 6);
+    assert_eq!(package.manifest().notices[0].path, "LICENSE");
 
     #[derive(serde::Deserialize)]
     struct Config {
@@ -158,6 +162,14 @@ fn detects_damaged_files() {
         Err(PackageError::HashMismatch { .. })
     ));
     std::fs::write(dir.path().join("vocab.test"), "hello").unwrap();
+    package.verify().unwrap();
+    // Notices are verified too.
+    std::fs::write(dir.path().join("LICENSE"), "TERMS").unwrap();
+    assert!(matches!(
+        package.verify(),
+        Err(PackageError::HashMismatch { .. })
+    ));
+    std::fs::write(dir.path().join("LICENSE"), "terms").unwrap();
     package.verify().unwrap();
 
     // A changed model file.

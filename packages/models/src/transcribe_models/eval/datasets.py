@@ -141,7 +141,7 @@ def librispeech_long(min_seconds: float = 60.0) -> LongForm:
 
 
 FLEURS_URL = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/{config}/{file}"
-FLEURS_CONFIGS = {"de": "de_de", "es": "es_419", "fr": "fr_fr"}
+FLEURS_CONFIGS = {"de": "de_de", "es": "es_419", "fr": "fr_fr", "ja": "ja_jp"}
 
 
 def fleurs(language: str, n: int = 10, seed: int = 0) -> list[Utterance]:
@@ -177,3 +177,8 @@ SETS: dict[str, Callable[[], list[Utterance]]] = {
     "librispeech-long": lambda: [librispeech_long().utterance],
     **{f"fleurs-{language}": (lambda language=language: fleurs(language)) for language in FLEURS_CONFIGS},
 }
+
+
+def language_of(set_name: str) -> str:
+    """The spoken language of a set (LibriSpeech is English), for scoring."""
+    return set_name.removeprefix("fleurs-") if set_name.startswith("fleurs-") else "en"

@@ -79,6 +79,7 @@ not part of the package.
 | `models.*.functions` | Functions of a multifunction model (one per input shape, weights stored once), the default first; empty for a single function. |
 | `models.*.compression` | Weight compression, e.g. `int8 linear symmetric per-channel`, or `null`. |
 | `models.*.files` | Every file of the directory, each inside `path`. |
+| `notices` | Optional: files whose terms require a copy with the weights (e.g. a license), at the package root. Verified with the other files ([REC-0019](../decisions/REC-0019-nemotron-offline.md)). |
 
 Every file entry has:
 
@@ -115,3 +116,5 @@ Each architecture defines its config, vocabulary kind, model names and signature
   decoder).
 - [`parakeet-tdt`](parakeet-package.md): NVIDIA Parakeet TDT (front end, encoder and
   one-step decoder).
+- [`nemotron-rnnt`](nemotron-package.md): NVIDIA Nemotron ASR offline (front end,
+  cache-aware windowed encoder and block RNN-T decoder).

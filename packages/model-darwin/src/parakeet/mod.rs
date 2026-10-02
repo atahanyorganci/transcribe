@@ -29,13 +29,11 @@ pub use self::{
 use crate::{
     ComputeUnits, Stats,
     package::{Package, PackageError},
+    transducer,
 };
 
 /// `architecture` of Parakeet TDT packages.
 pub const ARCHITECTURE: &str = "parakeet-tdt";
-
-/// Characters ending a sentence: a segment ends at a word ending with one of them.
-const SENTENCE_END: [char; 3] = ['.', '!', '?'];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParakeetError {
@@ -358,28 +356,8 @@ impl Transcriber for Parakeet {
         let rate = f64::from(self.config.sample_rate);
         let mut segments = Vec::new();
         if options.timestamps {
-            let times = self.token_times(&tokens);
-            let mut first = 0;
-            for k in 0..tokens.len() {
-                let text = self.vocab.decode(&[tokens[k].id]);
-                let ends_word = tokens
-                    .get(k + 1)
-                    .is_none_or(|next| self.vocab.starts_word(next.id));
-                let sentence = text.ends_with(SENTENCE_END) && ends_word;
-                if sentence || k + 1 == tokens.len() {
-                    let ids: Vec<u32> = tokens[first..=k].iter().map(|t| t.id).collect();
-                    let text = self.vocab.decode(&ids).trim().to_owned();
-                    if !text.is_empty() {
-                        segments.push(Segment {
-                            start: Duration::from_secs_f64(times[first].0),
-                            end: Duration::from_secs_f64(times[k].1),
-                            text,
-                            tokens: ids,
-                        });
-                    }
-                    first = k + 1;
-                }
-            }
+            let ids: Vec<u32> = tokens.iter().map(|t| t.id).collect();
+            segments = transducer::sentences(&self.vocab, &ids, &self.token_times(&tokens));
         } else {
             let all = chunks(samples, self.chunk_samples, self.config.chunk_overlap);
             for (index, chunk) in all.iter().enumerate() {

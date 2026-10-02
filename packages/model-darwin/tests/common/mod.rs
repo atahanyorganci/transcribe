@@ -13,7 +13,7 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// packages of each architecture, since large models take seconds and gigabytes to load;
 /// `TRANSCRIBE_TEST_MODELS='*'` tests all.
 pub const TEST_MODELS: &str = "TRANSCRIBE_TEST_MODELS";
-pub const DEFAULT_TEST_MODELS: &str = "whisper-tiny.en,parakeet-tdt-0.6b-v3";
+pub const DEFAULT_TEST_MODELS: &str = "whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b";
 
 /// The repository root, which holds `models/` and `testdata/` (shared with the exporter).
 pub fn root() -> PathBuf {

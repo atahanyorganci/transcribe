@@ -2,6 +2,7 @@
 
     transcribe-export whisper base.en large-v3 [--compression pal6|int8|fp16] [--out models]
     transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 [--compression pal6|int8|fp16]
+    transcribe-export nemotron 3.5-asr-0.6b [--compression pal6|int8|fp16]
     transcribe-export references models/<package>...
 
 Architecture modules are imported on demand, so their heavy dependencies (PyTorch,
@@ -30,13 +31,20 @@ def _export_parakeet(args: argparse.Namespace) -> None:
         parakeet.export(name, args.out, args.compression)
 
 
+def _export_nemotron(args: argparse.Namespace) -> None:
+    from transcribe_models import nemotron
+
+    for name in args.models:
+        nemotron.export(name, args.out, args.compression)
+
+
 def _write_references(args: argparse.Namespace) -> None:
     import importlib
     import time
 
     from transcribe_models import manifest as manifests
 
-    modules = {"whisper": "whisper", "parakeet-tdt": "parakeet"}
+    modules = {"whisper": "whisper", "parakeet-tdt": "parakeet", "nemotron-rnnt": "nemotron"}
     for directory in args.packages:
         architecture = manifests.read(directory)["architecture"]
         if architecture not in modules:
@@ -59,7 +67,11 @@ def main(argv: list[str] | None = None) -> None:
     parakeet.add_argument("models", nargs="+", choices=["tdt-0.6b-v2", "tdt-0.6b-v3"], help="checkpoint names")
     parakeet.set_defaults(run=_export_parakeet)
 
-    for subparser in (whisper, parakeet):
+    nemotron = architectures.add_parser("nemotron", help="NVIDIA Nemotron ASR checkpoints (offline)")
+    nemotron.add_argument("models", nargs="+", choices=["3.5-asr-0.6b"], help="checkpoint names")
+    nemotron.set_defaults(run=_export_nemotron)
+
+    for subparser in (whisper, parakeet, nemotron):
         subparser.add_argument(
             "--out", type=Path, default=paths.models_dir(), help="output directory (default: <repo>/models)"
         )
@@ -67,9 +79,9 @@ def main(argv: list[str] | None = None) -> None:
             "--compression",
             choices=["pal6", "int8", "fp16"],
             default="pal6",
-            help="weights of Whisper's encoder and decoder or Parakeet's encoder: 6-bit k-means palettes "
-            "(default), int8 per channel, or float16; the last two add a -int8/-fp16 suffix and are not "
-            "covered by the tests",
+            help="weights of Whisper's encoder and decoder or Parakeet's and Nemotron's encoder: 6-bit k-means "
+            "palettes (default), int8 per channel, or float16; the last two add a -int8/-fp16 suffix and are "
+            "not covered by the tests",
         )
 
     references = architectures.add_parser(

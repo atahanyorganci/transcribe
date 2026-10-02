@@ -134,9 +134,11 @@ def write(
     config: dict,
     vocabulary: tuple[str, Path],
     models: list[Model],
+    notices: list[Path] = (),
 ) -> dict:
     """Writes the package to `out` (replaced if present), compiling every model, and returns
-    its manifest."""
+    its manifest. `notices` (e.g. a license whose terms require a copy with the weights) are
+    copied to the package root and listed."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -157,6 +159,10 @@ def write(
             "compression": model.compression,
             "files": [file_entry(out, p) for p in sorted(compiled.rglob("*")) if p.is_file()],
         }
+    notice_entries = []
+    for notice in notices:
+        shutil.copyfile(notice, out / notice.name)
+        notice_entries.append(file_entry(out, out / notice.name))
     manifest = {
         "format": FORMAT,
         "name": name,
@@ -169,6 +175,8 @@ def write(
         "minimum_macos": MINIMUM_MACOS,
         "models": entries,
     }
+    if notice_entries:
+        manifest["notices"] = notice_entries
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 

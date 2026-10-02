@@ -38,6 +38,7 @@ def written(tmp_path: Path) -> tuple[Path, dict]:
     multi = package.save_multifunction(functions, tmp_path / "scale.mlpackage")
     single = affine(1.0, tmp_path / "identity.mlpackage")
     (tmp_path / "vocab.txt").write_text("hello\n")
+    (tmp_path / "LICENSE").write_text("terms\n")
     out = tmp_path / "pkg"
     manifest = package.write(
         out,
@@ -51,6 +52,7 @@ def written(tmp_path: Path) -> tuple[Path, dict]:
             package.Model("scale", multi, "cpu", list(functions)),
             package.Model("identity", single, "all", compression="test compression"),
         ],
+        notices=[tmp_path / "LICENSE"],
     )
     return out, manifest
 
@@ -70,7 +72,10 @@ def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
         "coremltools",
         "minimum_macos",
         "models",
+        "notices",
     }
+    assert [n["path"] for n in manifest["notices"]] == ["LICENSE"]
+    assert (out / "LICENSE").read_text() == "terms\n"
     assert manifests.read(out) == manifest
     assert json.loads((out / "config.json").read_text()) == {"width": N}
     models = manifest["models"]

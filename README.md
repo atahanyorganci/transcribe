@@ -1,8 +1,8 @@
 # transcribe
 
 Speech-to-text for Rust applications. Models: OpenAI Whisper (`tiny.en` … `large-v3-turbo`,
-`large-v3`) and NVIDIA Parakeet TDT 0.6B v2/v3, on Apple silicon through Core ML (mostly on
-the Neural Engine). Models are ported and exported in Python, then run natively from Rust
+`large-v3`), NVIDIA Parakeet TDT 0.6B v2/v3 and NVIDIA Nemotron 3.5 ASR (offline), on Apple
+silicon through Core ML (mostly on the Neural Engine). Models are ported and exported in Python, then run natively from Rust
 behind a platform-independent trait.
 
 ## Layout
@@ -11,7 +11,7 @@ behind a platform-independent trait.
 | ------------------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` trait, `Audio`, `TranscribeOptions`, `Transcript`                     | [SPEC](packages/core/docs/SPEC.md)         |
 | [`packages/coreml`](packages/coreml)             | `transcribe-coreml` (Rust)       | Safe Rust bindings to Core ML (over `objc2-core-ml`): models, multi-arrays, states             | [SPEC](packages/coreml/docs/SPEC.md)       |
-| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet); loads model packages     | [SPEC](packages/model-darwin/docs/SPEC.md) |
+| [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet, Nemotron); loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
 | [`packages/models`](packages/models)             | `transcribe-models` (Python)     | PyTorch ports, Core ML export (`transcribe-export`), evaluation (`transcribe-eval`, `transcribe-power`) | [SPEC](packages/models/docs/SPEC.md)       |
 
 The repository is a Cargo workspace and a uv workspace (`pyproject.toml`, one `.venv` at the
@@ -27,7 +27,8 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
   together are in [`docs/spec/`](docs/spec): the
   [model package format](docs/spec/model-package.md),
   [Whisper packages](docs/spec/whisper-package.md) and
-  [Parakeet packages](docs/spec/parakeet-package.md).
+  [Parakeet packages](docs/spec/parakeet-package.md) and
+  [Nemotron packages](docs/spec/nemotron-package.md).
 - **Decisions:** choices with their options, consequences and the numbers behind them, in
   [`docs/decisions/`](docs/decisions) (`REC-`) and `packages/<name>/docs/decisions/`. Start
   with [REC-0017](docs/decisions/REC-0017-coreml-only.md) (Core ML on the Neural Engine, the only runtime)
@@ -48,15 +49,17 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
 uv sync
 uv run transcribe-export whisper tiny.en large-v3   # also: base(.en) small(.en) medium(.en) large-v3-turbo
 uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3   # -> parakeet-tdt-0.6b-v3 (6-bit weights)
+uv run transcribe-export nemotron 3.5-asr-0.6b   # -> nemotron-3.5-asr-0.6b (40 locales, language detection)
 uv run transcribe-export whisper large-v3 --compression int8   # -> whisper-large-v3-int8 (also fp16; untested)
 
 # Word error rate on LibriSpeech or FLEURS (downloaded to testdata/), optionally against the reference.
 uv run transcribe-eval models/whisper-small --reference --baseline openai/small
 uv run transcribe-eval models/parakeet-tdt-0.6b-v3 --reference --baseline nemo/parakeet-tdt-0.6b-v3
 uv run transcribe-eval models/whisper-large-v3 --set fleurs-de --language de
+uv run transcribe-eval models/nemotron-3.5-asr-0.6b --set fleurs-ja --language auto --reference   # CER for ja
 uv run transcribe-power models/parakeet-tdt-0.6b-v3   # joules per transcription (sudo powermetrics)
 
-cargo test --workspace                          # tests whisper-tiny.en, parakeet-tdt-0.6b-v3; TRANSCRIBE_TEST_MODELS='*' for all
+cargo test --workspace                          # tests whisper-tiny.en, parakeet-tdt-0.6b-v3, nemotron-3.5-asr-0.6b; TRANSCRIBE_TEST_MODELS='*' for all
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
   models/parakeet-tdt-0.6b-v3 testdata/jfk.wav  # any package
 cargo run --release -p transcribe-model-darwin --example bench -- models/parakeet-* models/whisper-*
@@ -79,7 +82,7 @@ transcripts the Rust tests must reproduce; it is not part of the package.
 use transcribe_core::{Audio, TranscribeOptions, Transcriber};
 use transcribe_model_darwin::{AnyModel, LoadOptions};
 
-// Any package; or Whisper::load / Parakeet::load with their own options.
+// Any package; or Whisper::load / Parakeet::load / Nemotron::load with their own options.
 let mut model = AnyModel::load("models/parakeet-tdt-0.6b-v3", LoadOptions::default())?;
 let transcript = model.transcribe(Audio::new(&samples_16k_mono, 16_000), &TranscribeOptions::default())?;
 println!("{}", transcript.text);
@@ -90,7 +93,8 @@ the options, threading and how to ship an app with downloaded models, see the
 [`transcribe-model-darwin` spec](packages/model-darwin/docs/SPEC.md).
 
 Model weights have their own licenses: Whisper MIT, Parakeet TDT CC-BY-4.0 (attribution:
-"NVIDIA Parakeet TDT 0.6B v2/v3"). A package's manifest records its license.
+"NVIDIA Parakeet TDT 0.6B v2/v3"), Nemotron 3.5 ASR OpenMDW-1.1 (the package ships the
+license text). A package's manifest records its license.
 
 ## License
 

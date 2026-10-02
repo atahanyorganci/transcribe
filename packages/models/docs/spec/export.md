@@ -1,9 +1,10 @@
 # Export
 
-How `transcribe-export whisper|parakeet` turns a checkpoint into a
+How `transcribe-export whisper|parakeet|nemotron` turns a checkpoint into a
 [model package](../../../../docs/spec/model-package.md) and checks it. The package
 contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
-[parakeet-package.md](../../../../docs/spec/parakeet-package.md).
+[parakeet-package.md](../../../../docs/spec/parakeet-package.md),
+[nemotron-package.md](../../../../docs/spec/nemotron-package.md).
 
 ## Checkpoints and references
 
@@ -19,12 +20,22 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   vocabulary from its `tokenizer.vocab` (SentencePiece pieces in id order), languages from
   the model cards, and the punctuation characters from the vocabulary as NeMo's
   `extract_punctuation_from_vocab` finds them.
+- **Nemotron 3.5 ASR:** `3.5-asr-0.6b`, the `.nemo` file of
+  `nvidia/nemotron-3.5-asr-streaming-0.6b` (OpenMDW-1.1), downloaded to
+  `~/.cache/transcribe/nemotron/` and loaded by NeMo in float32 on the CPU with dither off
+  and the 1.12 s lookahead (`reference.nemotron`,
+  [REC-0019](../../../../docs/decisions/REC-0019-nemotron-offline.md)). The vocabulary comes
+  from its `tokenizer.model`, the prompt dictionary from its config (plus bare codes for
+  locales without one), the language tags from the vocabulary; the package ships the
+  OpenMDW-1.1 text (`transcribe_models/licenses/`) as a notice.
 
 ## Conversion
 
 - **Source:** PyTorch modules that read the reference checkpoint's tensors:
   openai-whisper's own modules for Whisper's encoder and decoder blocks (attention in the
-  decoder written out), a port for Parakeet (`parakeet.Frontend`, `Encoder`, `Decoder`).
+  decoder written out), ports for Parakeet (`parakeet.Frontend`, `Encoder`, `Decoder`) and
+  Nemotron (`nemotron.Frontend`, `Encoder` for one window with its caches in and out,
+  `Decoder` over a block of frames).
   NeMo's modules don't convert: coremltools fails on their shape arithmetic.
 - **Tracing:** `torch.export` (static shapes) for stateless models, `torch.jit.trace` for
   the stateful Whisper decoder (coremltools converts states from TorchScript buffers).
@@ -33,7 +44,10 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   input length (`audio_<samples>`), combined into a multifunction model that stores shared
   weights once. Whisper has 10, 20 and 30 s functions for large-v3 and large-v3-turbo and
   30 s for the other checkpoints ([REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md));
-  Parakeet 15 and 30 s.
+  Parakeet 15 and 30 s; Nemotron windows of 98, 196 and 392 encoder frames
+  (`window_<N>`). Functions of a multifunction model have no states
+  ([MODELS-L-0006](../lessons/MODELS-L-0006-stateful-multifunction.md)): Nemotron's encoder
+  takes its caches as inputs and returns them.
 - **Precision and compute units:**
 
   | Model | Compute precision | Weights | Units |
@@ -41,10 +55,11 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   | Front ends (log-mel) | float32 | — | `cpu` (1 ms per 15 s) |
   | Encoders | float16 | `--compression` (default 6-bit palettes) | `ane` |
   | Parakeet decoder step | float16 | float16 | `ane` (0.44 ms from Python; the CPU in float32 takes 0.81 ms) |
+  | Nemotron decoder (joint over 8 frames) | float16 | float16 | `ane` |
   | Whisper decoder | float16 | `--compression` (default 6-bit palettes) | `ane` |
 
 - **Compression** (`--compression`, `package.compress`) of Whisper's encoder and decoder
-  and of Parakeet's encoder; weights below 2,048 values (norms, biases) stay float16. The
+  and of Parakeet's and Nemotron's encoders; weights below 2,048 values (norms, biases) stay float16. The
   default is `pal6`, which has no package name suffix; `int8` and `fp16` packages can be
   exported but no test covers them:
 
@@ -76,16 +91,19 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
    1e-3 and cross keys within 1e-4 (openai-whisper, run in a child process).
 2. The package, run by the Python twin on its recorded compute units, against the
    reference's transcripts by word error rate (at most 10 %; the Neural Engine computes in
-   float16, so token-for-token equality isn't expected): JFK, and for Parakeet the
-   long-form clip.
+   float16, so token-for-token equality isn't expected): JFK, and for Parakeet and Nemotron
+   the long-form clip. Nemotron's ports are checked window by window against NeMo's offline
+   encoding: encoder output within 1e-3 of its largest value and equal tokens and frames,
+   on JFK and the long-form clip.
 3. `reference.json`: the twin's transcripts, which the Rust decoder reproduces token for
    token. Whisper: JFK without and with timestamps in 30 s windows and, where the package
    has the short lengths, short windows; the long-form clip with timestamps in the last of
    those modes. Parakeet: JFK without and with timestamps; the long-form clip with and
-   without timestamps (chunked). `transcribe-export references` rewrites the file from the
-   package's models.
+   without timestamps (chunked). Nemotron: JFK in English without and with timestamps and
+   detected with timestamps; the long-form clip in English with timestamps and detected
+   without. `transcribe-export references` rewrites the file from the package's models.
 
-Every export finishes within 10 minutes on an M4 (Parakeet v3: 173 s; Whisper large-v3:
-385 s; medium and large-v3-turbo about 220 s; verification included). The first load of a
+Every export finishes within 10 minutes on an M4 (Parakeet v3: 173 s; Nemotron: 262 s;
+Whisper large-v3: 385 s; medium and large-v3-turbo about 220 s; verification included). The first load of a
 package's Neural Engine models compiles them (10–67 s),
 [REC-L-0004](../../../../docs/lessons/REC-L-0004-ane-compile-cache.md).

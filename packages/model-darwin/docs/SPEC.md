@@ -4,7 +4,8 @@
 (`transcribe-models`) as compiled Core ML models through `transcribe-coreml`, mostly on the
 Neural Engine ([REC-0017](../../../docs/decisions/REC-0017-coreml-only.md)). Today: OpenAI
 Whisper `tiny.en` to `large-v3-turbo` and `large-v3`, with timestamps; NVIDIA Parakeet TDT
-0.6B v2 and v3. The crate is empty on targets other than macOS.
+0.6B v2 and v3; NVIDIA Nemotron 3.5 ASR offline. The crate is empty on targets other than
+macOS.
 
 ## Layers
 
@@ -56,10 +57,32 @@ Implements `transcribe_core::Transcriber` for packages of architecture `parakeet
 - **Also:** `stats()`, `tokens(samples)` (tokens with frames and durations), `words`,
   `token_times`, `config()`, `vocab()`.
 
+### `Nemotron`
+
+Implements `transcribe_core::Transcriber` for packages of architecture `nemotron-rnnt`
+([nemotron-package.md](../../../docs/spec/nemotron-package.md),
+[REC-0019](../../../docs/decisions/REC-0019-nemotron-offline.md)).
+
+- **Construction:** `Nemotron::load(dir, NemotronOptions)` or `Nemotron::from_package`.
+  Loading checks the architecture and Core ML version (1), loads the models and, with
+  `warmup`, runs every window size once.
+- **`NemotronOptions`:** `warmup` (default `true`), `compute_units` (`None`).
+- **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is a code of
+  `ModelInfo::languages` or a locale of the package's prompts (`de-DE`), and `None` lets the
+  model detect it (`Transcript::language` is then the detected one). Audio of any length
+  is encoded in windows that carry the encoder's caches, so it decodes like NeMo's
+  whole-utterance transcription; `Translate` is an error:
+  [nemotron-decoding.md](spec/nemotron-decoding.md).
+- **Errors (`NemotronError`):** `CoreMl`, `Audio`, `Package`, `Vocab`, `Unsupported`,
+  `UnsupportedLanguage(code)`, `TranslateUnsupported`.
+- **Also:** `stats()`, `tokens(samples, language)` (tokens with frames, language tags
+  included), `detected`, `token_times`, `config()` (with the window plan,
+  `Config::windows`), `vocab()`.
+
 ### `AnyModel`
 
 `AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
-manifest's architecture (`Whisper` or `Parakeet`) and implements `Transcriber` with
+manifest's architecture (`Whisper`, `Parakeet` or `Nemotron`) and implements `Transcriber` with
 `AnyError`, plus `stats()`. `LoadOptions` (`warmup`, `compute_units`) maps to each model's
 options.
 
@@ -72,8 +95,8 @@ Reads the [model package format](../../../docs/spec/model-package.md).
   re-exported); touches no other file.
 - `model(name)`: a model's entry and its `.mlmodelc` path, sizes checked;
   `load_model(name, function, units)` loads it.
-- `files()` and `verify()`: every file of the package, and their sizes and SHA-256 hashes,
-  for after a download.
+- `files()` and `verify()`: every file of the package (notices included), and their sizes
+  and SHA-256 hashes, for after a download.
 - `config::<T>()`, `vocabulary(kind)`: the architecture's config and vocabulary.
 
 `ComputeUnits` is `transcribe_coreml::ComputeUnits`, re-exported.
@@ -106,8 +129,8 @@ and load them with `AnyModel::load` ([model-package.md](../../../docs/spec/model
 
 ### Tests
 
-`cargo test` runs the Whisper and Parakeet tests on the exported packages in `models/`
-selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
-`whisper-tiny.en,parakeet-tdt-0.6b-v3`; `*` for all) and skips them when
+`cargo test` runs the Whisper, Parakeet and Nemotron tests on the exported packages in
+`models/` selected by `TRANSCRIBE_TEST_MODELS` (comma-separated names or globs, default
+`whisper-tiny.en,parakeet-tdt-0.6b-v3,nemotron-3.5-asr-0.6b`; `*` for all) and skips them when
 none are exported ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)). Each
 package's `reference.json` must be reproduced token for token.

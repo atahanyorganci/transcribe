@@ -18,7 +18,7 @@ whisper = ["openai-whisper==20250625"]
 # `transcribe-eval`: word error rate on speech datasets. Whisper's text normalizers come from
 # openai-whisper.
 eval = ["jiwer>=4", "soundfile>=0.13", "openai-whisper==20250625"]
-# Parakeet checkpoints (.nemo) and the reference implementation.
+# Parakeet and Nemotron checkpoints (.nemo) and the reference implementation.
 parakeet = ["nemo_toolkit[asr]==3.0.0"]
 
 [project.scripts]

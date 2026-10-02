@@ -77,7 +77,7 @@ class Run:
 def _score(results: list[Result], language: str) -> None:
     normalize = wer.normalizer(language)
     for r in results:
-        r.errors = wer.errors(normalize(r.reference), normalize(r.hypothesis))
+        r.errors = wer.errors(normalize(r.reference), normalize(r.hypothesis), language)
 
 
 def architecture_of(directory: Path) -> str:
@@ -96,15 +96,24 @@ def run_package(
     language: str | None = "en",
     timestamps: bool = False,
     short_windows: bool = False,
+    scoring: str | None = None,
 ) -> Run:
     """Transcribes every utterance with the package's Core ML models, through the Python
     twin of the Rust decoder (on the package's compute units): Whisper in fixed 30 s windows,
-    or by long-form decoding with `timestamps`; Parakeet whole (chunked above 30 s;
-    `short_windows` doesn't apply)."""
-    if architecture_of(directory) == "parakeet-tdt":
+    or by long-form decoding with `timestamps`; Parakeet whole (chunked above 30 s);
+    Nemotron in encoder windows (`short_windows` applies to Whisper only). Scored in
+    `scoring` (default: `language`, else English)."""
+    architecture = architecture_of(directory)
+    if architecture == "parakeet-tdt":
         from transcribe_models.parakeet import Parakeet
 
         model = Parakeet(directory)
+        model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
+        short_windows = False
+    elif architecture == "nemotron-rnnt":
+        from transcribe_models.nemotron import Nemotron
+
+        model = Nemotron(directory)
         model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
         short_windows = False
     else:
@@ -122,40 +131,72 @@ def run_package(
         result = Result(u.id, u.text, transcript.text, len(audio) / SAMPLE_RATE, seconds, tokens)
         result.segments = [(s.start, s.end) for s in transcript.segments]
         results.append(result)
-    _score(results, language or "en")
+    _score(results, scoring or language or "en")
     name = model.name + (" (short windows)" if short_windows else "")
     return Run(name, "coreml", results, timestamps)
 
 
-def run_nemo(checkpoint: str, utterances: list[Utterance], timestamps: bool = False, language: str = "en") -> Run:
+def run_nemo(
+    checkpoint: str,
+    utterances: list[Utterance],
+    timestamps: bool = False,
+    language: str | None = "en",
+    scoring: str | None = None,
+) -> Run:
     """Transcribes every utterance with NVIDIA NeMo (float32, CPU, its default greedy
-    decoding, whole utterances); segments from its sentence timestamps."""
-    from transcribe_models.reference import parakeet
+    decoding, whole utterances); segments from its sentence timestamps. Nemotron runs offline
+    (`reference.nemotron.load`) prompted with `language` (`None`: detect); its language tags
+    are dropped."""
+    prompt = {}
+    if checkpoint.startswith("nemotron-"):
+        from transcribe_models.reference import nemotron
 
-    name = checkpoint.removeprefix("parakeet-")
-    nemo = parakeet.load(name)
+        name = next(k for k, url in nemotron.CHECKPOINTS.items() if Path(urlparse(url).path).stem == checkpoint)
+        nemo = nemotron.load(name)
+        prompt = {"target_lang": nemotron.nemo_language(nemo, language)}
+        clean = nemotron.TAG
+    else:
+        from transcribe_models.reference import parakeet
+
+        nemo = parakeet.load(checkpoint.removeprefix("parakeet-"))
+        clean = None
     results = []
     for u in utterances:
         audio = u.samples()
         start = time.perf_counter()
-        hyp = nemo.transcribe([audio], batch_size=1, return_hypotheses=True, timestamps=timestamps, verbose=False)[0]
+        hyp = nemo.transcribe(
+            [audio], batch_size=1, return_hypotheses=True, timestamps=timestamps, verbose=False, **prompt
+        )[0]
+        nemo.eval()  # `transcribe` leaves the encoder in training mode (lesson MODELS-L-0005)
         seconds = time.perf_counter() - start
-        result = Result(u.id, u.text, hyp.text, len(audio) / SAMPLE_RATE, seconds, len(hyp.y_sequence))
+        text = " ".join(clean.sub(" ", hyp.text).split()) if clean else hyp.text
+        result = Result(u.id, u.text, text, len(audio) / SAMPLE_RATE, seconds, len(hyp.y_sequence))
         if timestamps:
-            result.segments = [(s["start"], s["end"]) for s in hyp.timestamp["segment"]]
+            segments = hyp.timestamp["segment"]
+            result.segments = [
+                (s["start"], s["end"]) for s in segments if not (clean and clean.fullmatch(s["segment"]))
+            ]
         results.append(result)
-    _score(results, language)
+    _score(results, scoring or language or "en")
     return Run(f"nemo/{checkpoint}", "cpu", results, timestamps)
 
 
 def run_reference(
-    checkpoint: str, utterances: list[Utterance], device: str = "cpu", language: str = "en", timestamps: bool = False
+    checkpoint: str,
+    utterances: list[Utterance],
+    device: str = "cpu",
+    language: str | None = "en",
+    timestamps: bool = False,
+    scoring: str | None = None,
 ) -> Run:
-    """The reference implementation for a package's checkpoint: NeMo for Parakeet,
-    openai-whisper for Whisper (below)."""
-    if checkpoint.startswith("parakeet-"):
-        return run_nemo(checkpoint, utterances, timestamps, language)
-    return run_whisper(checkpoint, utterances, device, language, timestamps)
+    """The reference implementation for a package's checkpoint: NeMo for Parakeet and
+    Nemotron, openai-whisper for Whisper (below)."""
+    if checkpoint.startswith(("parakeet-", "nemotron-")):
+        return run_nemo(checkpoint, utterances, timestamps, language, scoring)
+    run = run_whisper(checkpoint, utterances, device, language or "en", timestamps)
+    if scoring and scoring != (language or "en"):
+        _score(run.results, scoring)
+    return run
 
 
 def run_whisper(

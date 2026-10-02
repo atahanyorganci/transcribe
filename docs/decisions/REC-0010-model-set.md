@@ -204,3 +204,7 @@ Decoding strategy decides most of the work; models in the same family share a de
   Engine. Whisper `tiny` (multilingual) is not exported: at 6 bits it failed the coverage
   gate. On an Apple M4 the v3 package (475 MiB) transcribes 11 s in 46 ms and 62 s in
   0.45 s, against 0.36 s and 1.84 s for Whisper large-v3-turbo (583 MiB).
+- 2026-10-02: Nemotron 3.5 ASR offline ([REC-0019](REC-0019-nemotron-offline.md)): a
+  cache-carrying windowed encoder on the Neural Engine and block greedy RNN-T decoding,
+  502 MiB, 28 languages ready for transcription with detection. On an Apple M4 it
+  transcribes 11 s in 64 ms and 62 s in 0.49 s, within 0–2 pp of NeMo's float32 WER.

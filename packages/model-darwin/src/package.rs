@@ -84,6 +84,10 @@ pub struct Manifest {
     pub minimum_macos: String,
     /// Model name (defined by the architecture) -> compiled model.
     pub models: BTreeMap<String, ModelEntry>,
+    /// Files whose terms require a copy with the weights (e.g. a license), at the package
+    /// root.
+    #[serde(default)]
+    pub notices: Vec<FileEntry>,
 }
 
 /// A compiled Core ML model (`.mlmodelc` directory) of a package.
@@ -219,11 +223,12 @@ impl Package {
         )?)
     }
 
-    /// Every file of the package: config, vocabulary and the models' files.
+    /// Every file of the package: config, vocabulary, the models' files and the notices.
     pub fn files(&self) -> Vec<&FileEntry> {
         let m = &self.manifest;
         let mut files = vec![&m.config, &m.vocabulary.file];
         files.extend(m.models.values().flat_map(|model| &model.files));
+        files.extend(&m.notices);
         files
     }
 
@@ -324,6 +329,7 @@ fn validate(manifest: &Manifest) -> Result<(), PackageError> {
         }
         files.extend(&model.files);
     }
+    files.extend(&manifest.notices);
     let mut seen = std::collections::BTreeSet::new();
     for file in files {
         let path = Path::new(&file.path);

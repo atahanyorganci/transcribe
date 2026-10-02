@@ -15,7 +15,7 @@ including the openai-whisper reference on the CPU for the largest model, finishe
   joined in reading order with 0.3 s of silence between utterances
   (`testdata/librispeech-long.wav`, 62 s, 9 utterances; positions in
   `librispeech-long.json`). Three decoding windows, for long-form decoding.
-- **`fleurs-de`, `fleurs-es`, `fleurs-fr`:** 10 utterances each of Google's FLEURS test split
+- **`fleurs-de`, `fleurs-es`, `fleurs-fr`, `fleurs-ja`:** 10 utterances each of Google's FLEURS test split
   (read Wikipedia sentences, 5–25 s, CC-BY-4.0), drawn with `random.Random(0)` from the
   split's distinct files; references are the raw transcriptions. Only the drawn files are
   kept from the streamed archive (`testdata/fleurs/<config>/`). Run with `--language de`
@@ -24,27 +24,33 @@ including the openai-whisper reference on the CPU for the largest model, finishe
 ## Runs
 
 - **Packages** are decoded with the Python twin of the Rust decoder for their
-  architecture (`whisper.Whisper`, `parakeet.Parakeet`) on the package's Core ML models and
+  architecture (`whisper.Whisper`, `parakeet.Parakeet`, `nemotron.Nemotron`) on the
+  package's Core ML models and
   compute units, after one warm-up. Whisper: without `--timestamps` in fixed 30 s windows,
   with it by long-form decoding; `--short-windows` adds a second run of each Whisper package
   with short encoder windows (only large-v3 and large-v3-turbo have them). Parakeet: always
-  whole utterances (chunks above 30 s); `--timestamps` gives sentence segments.
-- **`--reference`** runs NVIDIA NeMo for Parakeet checkpoints (`nemo/<checkpoint>`: float32,
-  CPU, `transcribe` with its default greedy decoding, sentence timestamps with
-  `--timestamps`), and openai-whisper for Whisper checkpoints (from the manifest's `source`)
+  whole utterances (chunks above 30 s); `--timestamps` gives sentence segments. Nemotron:
+  encoder windows, prompted with `--language` (`auto`: detected).
+- **`--reference`** runs NVIDIA NeMo for Parakeet and Nemotron checkpoints
+  (`nemo/<checkpoint>`: float32, CPU, `transcribe` with its default greedy decoding,
+  sentence timestamps with `--timestamps`; Nemotron offline with the 1.12 s lookahead,
+  prompted with the language, its language tags dropped), and openai-whisper for Whisper checkpoints (from the manifest's `source`)
   in float32 and greedy:
   - without timestamps, `whisper.decode` in the same fixed 30 s windows;
   - with `--timestamps`, `whisper.transcribe` with temperature 0, no conditioning on
     previous text and the default no-speech skip; segments with empty text or zero
     duration are dropped, as in our decoder.
-- `--language auto` lets the models detect the language; the default is `en`.
+- `--language auto` lets the models detect the language; the default is `en`. Runs are
+  scored in the set's language (English for LibriSpeech), whatever the models were asked
+  for.
 
 ## Scores
 
 - **Normalization:** openai-whisper's `EnglishTextNormalizer` for English (spelling,
   numbers, contractions), `BasicTextNormalizer` otherwise, on both reference and hypothesis.
 - **WER:** substitutions, deletions and insertions per utterance from `jiwer`; corpus WER is
-  total errors over total reference words.
+  total errors over total reference words. Japanese, Chinese and Korean are scored by
+  characters (CER, spaces dropped), as their benchmarks are.
 - **Differences:** `--baseline NAME` reports each run's corpus WER minus the baseline's,
   with a 95 % bootstrap interval (1,000 resamples of utterances with replacement, seed 0).
 - **Timestamps:** with `--timestamps`, the segment count and the median distance from each

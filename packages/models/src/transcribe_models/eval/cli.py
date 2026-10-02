@@ -75,22 +75,23 @@ def main(argv: list[str] | None = None) -> None:
 
     utterances = datasets.SETS[args.set]()[: args.limit]
     language = None if args.language == "auto" else args.language
+    scoring = datasets.language_of(args.set)
     audio = sum(len(u.samples()) for u in utterances) / datasets.SAMPLE_RATE
     print(f"{args.set}: {len(utterances)} utterances, {audio / 60:.1f} min of audio")
 
     runs: list[runner.Run] = []
     for directory in args.packages:
         print(f"  {directory.name} …", flush=True)
-        runs.append(runner.run_package(directory, utterances, language, args.timestamps))
+        runs.append(runner.run_package(directory, utterances, language, args.timestamps, scoring=scoring))
         if args.short_windows and runner.architecture_of(directory) == "whisper":
             print(f"  {directory.name} (short windows) …", flush=True)
-            runs.append(runner.run_package(directory, utterances, language, args.timestamps, True))
+            runs.append(runner.run_package(directory, utterances, language, args.timestamps, True, scoring))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
-            source = "nemo" if checkpoint.startswith("parakeet-") else "openai"
+            source = "nemo" if checkpoint.startswith(("parakeet-", "nemotron-")) else "openai"
             print(f"  {source}/{checkpoint} …", flush=True)
             runs.append(
-                runner.run_reference(checkpoint, utterances, args.reference_device, language or "en", args.timestamps)
+                runner.run_reference(checkpoint, utterances, args.reference_device, language, args.timestamps, scoring)
             )
     mode = "-timestamps" if args.timestamps else ""
     for run in runs:
