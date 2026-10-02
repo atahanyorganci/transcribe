@@ -3,7 +3,7 @@
 The contract between `transcribe_models.whisper` (writer, `transcribe-export whisper`) and
 `transcribe_model_darwin::Whisper` (reader) on top of the
 [model package format](model-package.md): three Core ML models
-([REC-0011](../decisions/REC-0011-coreml-route.md)). The decoding the readers implement is
+([REC-0017](../decisions/REC-0017-coreml-only.md)). The decoding the readers implement is
 in [`whisper-decoding.md`](../../packages/model-darwin/docs/spec/whisper-decoding.md);
 encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
 
@@ -42,7 +42,7 @@ encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
 - No sampler model: Whisper's rules run on the host
   ([whisper-decoding.md](../../packages/model-darwin/docs/spec/whisper-decoding.md#one-window)).
 - **Exporter tests:** the exporter writes a `reference.json` next to the package, which is
-  not part of it ([REC-0004](../decisions/REC-0004-reference-chain.md)). Its cases have
+  not part of it ([REC-0017](../decisions/REC-0017-coreml-only.md)). Its cases have
   `"device": "coreml"` (the package's compute units), for 30 s windows and, if the package
   has the short lengths, short windows: the reference clip without and with timestamps;
   the long-form clip with timestamps in the last of those modes. The Rust and Python

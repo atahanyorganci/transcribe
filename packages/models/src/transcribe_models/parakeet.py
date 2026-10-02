@@ -274,7 +274,7 @@ def convert(module: torch.nn.Module, example: tuple, inputs: list, outputs: list
 
 
 # Package name suffix per encoder compression (`package.COMPRESSION`); 6-bit
-# palettes are the default (REC-0011).
+# palettes are the default (REC-0017; measured in REC-0011).
 SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 

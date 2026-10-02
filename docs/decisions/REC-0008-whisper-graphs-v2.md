@@ -1,12 +1,12 @@
 ---
 id: REC-0008
-status: proposed
+status: superseded
 provenance:
   - commit 25d47a2 (transcribe-profile, per-phase memory in the benchmark)
   - commit 4259170 (perf: faster Whisper decoding and lower memory on the GPU, graph version 2)
   - PLAN-whisper-large-gpu.md, sections 2–4 (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0008: Whisper graph version 2: per-layer caches updated in place, one decoder call per prompt, fused projections

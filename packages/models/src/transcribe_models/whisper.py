@@ -200,7 +200,7 @@ def _exported(module: torch.nn.Module, example: tuple):
 # M4's Neural Engine a large-v3 step takes 34 ms in float16 and 22 ms with int8. Not offered:
 # 4-bit uniform palettes per 16 output channels (17.6 ms, but large-v3 transcribes JFK as
 # "andSSSS…"), and int4 per block of 32 inputs (the Neural Engine fails to compile it).
-# 6-bit palettes are the default (REC-0011): 20.7 ms per step.
+# 6-bit palettes are the default (REC-0017; measured in REC-0011): 20.7 ms per step.
 SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 

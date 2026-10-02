@@ -1,12 +1,12 @@
 ---
 id: REC-0001
-status: proposed
+status: superseded
 provenance:
     - commit 7da6d26 (feat: intial exploration; the benchmark harness, removed afterwards)
     - commit f294261 (feat: transcribe-core, transcribe-mlx and transcribe-model-darwin)
     - docs/benchmarks/2026-10-01-whisper-export-routes.md (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0001: Run models as MLX `.mlxfn` graphs through mlx-c

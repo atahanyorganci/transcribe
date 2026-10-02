@@ -2,7 +2,7 @@
 
 `Transcriber` implementations that run model packages exported from Python
 (`transcribe-models`) as compiled Core ML models through `transcribe-coreml`, mostly on the
-Neural Engine ([REC-0011](../../../docs/decisions/REC-0011-coreml-route.md)). Today: OpenAI
+Neural Engine ([REC-0017](../../../docs/decisions/REC-0017-coreml-only.md)). Today: OpenAI
 Whisper `tiny.en` to `large-v3-turbo` and `large-v3`, with timestamps; NVIDIA Parakeet TDT
 0.6B v2 and v3. The crate is empty on targets other than macOS.
 

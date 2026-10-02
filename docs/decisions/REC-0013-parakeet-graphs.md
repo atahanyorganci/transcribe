@@ -1,6 +1,6 @@
 ---
 id: REC-0013
-status: proposed
+status: superseded
 provenance:
   - commit 0f800bf (Parakeet TDT model, exporter and decoder)
   - commit 6e537e9 (Parakeet TDT transcriber)
@@ -8,7 +8,7 @@ provenance:
   - commit bd9f227 (decoding tested against NeMo's label looping)
   - issue #4
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0013: Run Parakeet TDT as length-masked, bucketed encoder graphs and an on-device greedy decoder, with long audio in chunks merged by words

@@ -1,6 +1,6 @@
 ---
 id: REC-0004
-status: proposed
+status: superseded
 provenance:
   - commit f294261 (first exporter verified against openai-whisper)
   - commit 8e10205 (Python twin of the Rust decoder; relative encoder tolerance)
@@ -8,7 +8,7 @@ provenance:
   - commit b049b73 (per-device references)
   - PLAN-whisper-parity.md, status section (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0004: Verify exports against PyTorch, and hold the Rust decoder to the Python decoder's transcripts of the same graphs

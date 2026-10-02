@@ -4,7 +4,7 @@ The contract between `transcribe_models.parakeet` (writer, `transcribe-export pa
 `transcribe_model_darwin::Parakeet` (reader) on top of the
 [model package format](model-package.md), for NVIDIA Parakeet TDT 0.6B v2 (English) and v3
 (25 European languages): three Core ML models
-([REC-0011](../decisions/REC-0011-coreml-route.md)). The decoding the readers implement is
+([REC-0017](../decisions/REC-0017-coreml-only.md)). The decoding the readers implement is
 in [`parakeet-decoding.md`](../../packages/model-darwin/docs/spec/parakeet-decoding.md).
 
 - **Vocabulary:** `sentencepiece`, one piece per line in id order (`\n`-terminated), from

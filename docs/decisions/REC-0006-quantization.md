@@ -1,12 +1,12 @@
 ---
 id: REC-0006
-status: proposed
+status: superseded
 provenance:
   - commit 8f8f50a (float16/bfloat16 and quantized Whisper packages)
   - commit 4259170 (quantized exports default to GPU graphs only)
   - PLAN-whisper-parity.md, phase C (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0006: Ship Whisper in float16, 8-bit (default) and 4-bit (small and larger), with GPU graphs only for quantized packages

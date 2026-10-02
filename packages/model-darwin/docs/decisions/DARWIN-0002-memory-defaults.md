@@ -1,11 +1,11 @@
 ---
 id: DARWIN-0002
-status: proposed
+status: superseded
 provenance:
   - commit 4259170 (cache_limit, release_memory, runtime::limit_command_buffers)
   - PLAN-whisper-large-gpu.md, W4 (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # DARWIN-0002: Cap MLX's buffer cache at 128 MiB when loading a Whisper, and make the command-buffer limit an opt-in call

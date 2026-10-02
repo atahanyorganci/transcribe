@@ -3,7 +3,7 @@ id: REC-L-0004
 status: active
 graduated-to: ""
 provenance:
-  - spikes/coreml-parakeet (issue #8), 2026-10-01
+  - spikes/coreml-parakeet (issue #8), 2026-10-01 (deleted in branch refactor/coreml-only; at commit 1521167)
   - branch feat/coreml (Core ML runtime), 2026-10-01: eviction measurements
 ---
 

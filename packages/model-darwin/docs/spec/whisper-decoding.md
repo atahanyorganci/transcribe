@@ -4,7 +4,7 @@ How `transcribe_model_darwin::Whisper` turns audio into a transcript with the Co
 models of a [Whisper package](../../../../docs/spec/whisper-package.md). The Python decoder
 in `transcribe_models.whisper` (rules in `transcribe_models.decode.whisper`) implements the
 same rules step for step, and the Rust tests reproduce its transcripts token for token
-([REC-0004](../../../../docs/decisions/REC-0004-reference-chain.md)): change both together.
+([REC-0017](../../../../docs/decisions/REC-0017-coreml-only.md)): change both together.
 
 ## Requests
 

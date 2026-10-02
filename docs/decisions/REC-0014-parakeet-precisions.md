@@ -1,12 +1,12 @@
 ---
 id: REC-0014
-status: proposed
+status: superseded
 provenance:
   - user request, 2026-10-01: "Parakeet TDT v2 and v3 models in MLX exclusively on GPU"
   - commit 0f800bf (exporter precisions)
   - issue #4
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0014: Ship Parakeet TDT in float16, 8-bit (default) and 4-bit, with GPU graphs only

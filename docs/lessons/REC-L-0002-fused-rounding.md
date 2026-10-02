@@ -1,7 +1,7 @@
 ---
 id: REC-L-0002
-status: graduated
-graduated-to: packages/model-darwin/tests/whisper.rs (reproduces_reference_transcripts, per-device cases)
+status: archived
+graduated-to: ""
 provenance:
   - commit 3d789bf (the failing comparison)
   - commit b049b73 (per-device references)
@@ -29,9 +29,16 @@ from there. 4-bit weights make near-ties more frequent.
 Reference transcripts are produced the way the code under test runs the graphs: compiled
 on the GPU, uncompiled on the CPU, one set of cases per device.
 
-## Graduated
+## Archived
 
-The exporter writes per-device cases (`transcribe_models.export.whisper.reference_cases`,
-with `load_graphs(compile=…)`), and `reproduces_reference_transcripts` checks each device
-against its own cases, token for token, for every tested package. Specified in
-[whisper-export.md](../../packages/models/docs/spec/export.md#verification).
+MLX graphs are no longer used (branch `refactor/coreml-only`,
+[REC-0017](../decisions/REC-0017-coreml-only.md)). The rule's general form still holds and
+is how Core ML references are made: the Python twin runs the package's models on the
+compute units the package records, as the Rust tests do
+([export.md](../../packages/models/docs/spec/export.md#verification)).
+
+## Graduated (until archived)
+
+The exporter wrote per-device cases (`transcribe_models.export.whisper.reference_cases`,
+with `load_graphs(compile=…)`), and `reproduces_reference_transcripts` checked each device
+against its own cases, token for token, for every tested package.

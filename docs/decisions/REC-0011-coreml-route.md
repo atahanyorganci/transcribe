@@ -1,14 +1,14 @@
 ---
 id: REC-0011
-status: proposed
+status: superseded
 provenance:
   - PLAN-fluid-voice-models.md §4.4 (deleted in this branch; at commit 4c2e49b)
   - PLAN-whisper-large-gpu.md §7 (deleted in this branch; at commit 4c2e49b)
   - REC-0001 evidence (export-route benchmark)
-  - spikes/coreml-parakeet (issue #8): Parakeet TDT v3, Core ML Neural Engine vs MLX GPU
+  - spikes/coreml-parakeet (issue #8): Parakeet TDT v3, Core ML Neural Engine vs MLX GPU (deleted in branch refactor/coreml-only; at commit 1521167)
   - branch feat/coreml (commits 1f7e824, ed39837, 2828937, 1311010): transcribe-coreml, Core ML Parakeet v3 and Whisper large-v3
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0011: Should encoders and transducers run on Core ML and the Neural Engine instead of MLX on the GPU?
@@ -114,7 +114,7 @@ Apple M4 (10-core GPU), 16 GB: 6.3–7.5 ms per second of audio for the 8-bit v3
 faster than float16 (the encoder is compute-bound). The encoder is about 80 % of a
 transcription (62 s clip, v3 q8: 0.74 s in total).
 
-Spike, 2026-10-01 ([spikes/coreml-parakeet](../../spikes/coreml-parakeet/README.md)):
+Spike, 2026-10-01 ([spikes/coreml-parakeet](https://github.com/atahanyorganci/transcribe/tree/152116769ad9842e1757dc4cabb0f49331e54065/spikes/coreml-parakeet)):
 FluidAudio's Core ML conversion of Parakeet TDT v3 (float16, 6-bit palettized encoder, 437 MB;
 FluidAudio `09c23cc`, its default compute units) against `parakeet-tdt-0.6b-v3-*` on MLX,
 Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1, AC power:

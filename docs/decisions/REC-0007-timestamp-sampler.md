@@ -1,12 +1,12 @@
 ---
 id: REC-0007
-status: proposed
+status: superseded
 provenance:
   - commit 3d789bf (feat: Whisper timestamps and long-form decoding)
   - commit 495a5ad (transcribe-eval --timestamps)
   - PLAN-whisper-parity.md, phase D (deleted in this branch; at commit 4c2e49b)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # REC-0007: Apply Whisper's token rules on the device, in an exported sampler graph

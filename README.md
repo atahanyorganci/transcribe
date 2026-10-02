@@ -30,7 +30,7 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
   [Parakeet packages](docs/spec/parakeet-package.md).
 - **Decisions:** choices with their options, consequences and the numbers behind them, in
   [`docs/decisions/`](docs/decisions) (`REC-`) and `packages/<name>/docs/decisions/`. Start
-  with [REC-0011](docs/decisions/REC-0011-coreml-route.md) (Core ML on the Neural Engine)
+  with [REC-0017](docs/decisions/REC-0017-coreml-only.md) (Core ML on the Neural Engine, the only runtime)
   and [REC-0018](docs/decisions/REC-0018-package-format-3.md) (how models are distributed).
 - **Lessons:** surprises that cost time, and the test or spec line that now guards against
   them, in [`docs/lessons/`](docs/lessons) (`REC-L-`) and `packages/<name>/docs/lessons/`.

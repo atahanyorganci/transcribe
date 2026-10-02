@@ -29,9 +29,10 @@ machine is comparable to nothing, and a number taken next to other GPU work meas
 
 ## Rule
 
-Every timing table names the machine class (chip, GPU cores, memory). Ceilings are measured
-on the machine (`transcribe-profile`), not looked up. Benchmarks run with nothing else on
-the GPU and report the faster of at least two runs.
+Every timing table names the machine class (chip, GPU cores, Neural Engine cores, memory).
+Ceilings are measured on the machine (the MLX-era `transcribe-profile` did this for the
+GPU), not looked up. Benchmarks run with nothing else on the GPU or the Neural Engine and
+report the faster of at least two runs.
 
 ## Why it is not a test yet
 

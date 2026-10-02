@@ -4,7 +4,7 @@ How `transcribe_model_darwin::Parakeet` turns audio into a transcript with the C
 models of a [Parakeet TDT package](../../../../docs/spec/parakeet-package.md). The Python
 decoder in `transcribe_models.parakeet` (the loop in `transcribe_models.decode.parakeet`)
 implements the same rules, and the Rust tests reproduce its transcripts token for token
-([REC-0004](../../../../docs/decisions/REC-0004-reference-chain.md)): change both together.
+([REC-0017](../../../../docs/decisions/REC-0017-coreml-only.md)): change both together.
 The rules are NVIDIA NeMo's greedy TDT decoding (`transcribe`, batch 1).
 
 ## Requests

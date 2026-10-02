@@ -1,11 +1,11 @@
 ---
 id: DARWIN-0001
-status: proposed
+status: superseded
 provenance:
   - commit f294261 (WhisperOptions::compile is honoured on the GPU only)
   - REC-0001 evidence (export-route benchmark)
 supersedes: []
-superseded-by: []
+superseded-by: [REC-0017]
 ---
 
 # DARWIN-0001: Compile graphs on the GPU only
