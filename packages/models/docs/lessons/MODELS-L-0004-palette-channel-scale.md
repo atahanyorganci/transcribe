@@ -1,7 +1,7 @@
 ---
 id: MODELS-L-0004
 status: active
-graduated-to: "packages/models/docs/spec/coreml-export.md (Compression)"
+graduated-to: "packages/models/docs/spec/export.md (Conversion: compression)"
 provenance:
   - branch feat/coreml, weight compression of the Core ML exports (2026-10-01)
 ---

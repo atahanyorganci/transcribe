@@ -1,0 +1,91 @@
+# Export
+
+How `transcribe-export whisper|parakeet` turns a checkpoint into a
+[model package](../../../../docs/spec/model-package.md) and checks it. The package
+contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
+[parakeet-package.md](../../../../docs/spec/parakeet-package.md).
+
+## Checkpoints and references
+
+- **Whisper:** OpenAI's checkpoints by name (`tiny.en`, `base`, … `large-v3-turbo`,
+  `large-v3`), loaded by openai-whisper (the `whisper` extra) in float32 on the CPU. The
+  same model is the reference (`reference.whisper`).
+- **Parakeet TDT:** `tdt-0.6b-v2` (English) and `tdt-0.6b-v3` (25 European languages), the
+  `.nemo` files of `nvidia/parakeet-tdt-0.6b-v2` / `-v3` on Hugging Face (CC-BY-4.0),
+  downloaded to `~/.cache/transcribe/parakeet/` and loaded by NVIDIA NeMo (the `parakeet`
+  extra) in float32 on the CPU, the reference
+  ([MODELS-0002](../decisions/MODELS-0002-nemo-reference.md), `reference.parakeet`).
+  Durations and `max_symbols` come from the checkpoint's decoding configuration, the
+  vocabulary from its `tokenizer.vocab` (SentencePiece pieces in id order), languages from
+  the model cards, and the punctuation characters from the vocabulary as NeMo's
+  `extract_punctuation_from_vocab` finds them.
+
+## Conversion
+
+- **Source:** PyTorch modules that read the reference checkpoint's tensors:
+  openai-whisper's own modules for Whisper's encoder and decoder blocks (attention in the
+  decoder written out), a port for Parakeet (`parakeet.Frontend`, `Encoder`, `Decoder`).
+  NeMo's modules don't convert: coremltools fails on their shape arithmetic.
+- **Tracing:** `torch.export` (static shapes) for stateless models, `torch.jit.trace` for
+  the stateful Whisper decoder (coremltools converts states from TorchScript buffers).
+  Dimensions are Python constants, not tensor shapes, so traces carry no shape arithmetic.
+- **coremltools 9.0**, ML programs, `minimum_deployment_target` macOS 15. One function per
+  input length (`audio_<samples>`), combined into a multifunction model that stores shared
+  weights once. Whisper has 10, 20 and 30 s functions for large-v3 and large-v3-turbo and
+  30 s for the other checkpoints ([REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md));
+  Parakeet 15 and 30 s.
+- **Precision and compute units:**
+
+  | Model | Compute precision | Weights | Units |
+  |---|---|---|---|
+  | Front ends (log-mel) | float32 | — | `cpu` (1 ms per 15 s) |
+  | Encoders | float16 | `--compression` (default 6-bit palettes) | `ane` |
+  | Parakeet decoder step | float16 | float16 | `ane` (0.44 ms from Python; the CPU in float32 takes 0.81 ms) |
+  | Whisper decoder | float16 | `--compression` (default 6-bit palettes) | `ane` |
+
+- **Compression** (`--compression`, `package.compress`) of Whisper's encoder and decoder
+  and of Parakeet's encoder; weights below 2,048 values (norms, biases) stay float16. The
+  default is `pal6`, which has no package name suffix; `int8` and `fp16` packages can be
+  exported but no test covers them:
+
+  | Name | Weights | Suffix |
+  |---|---|---|
+  | `pal6` (default) | 6-bit palettes: per tensor, 64 float16 values from k-means, 6-bit indices | none |
+  | `int8` | int8, linear symmetric, one scale per output channel | `-int8` |
+  | `fp16` | float16 | `-fp16` |
+
+  The k-means is coremltools' own (kmeans1d over the tensor's distinct float16 values,
+  deterministic), called through a custom `lut_function` that caches results by tensor
+  contents (`package.KMeansPalettes`): coremltools can't palettize a multifunction model,
+  and per-tensor k-means doesn't use its worker processes, so each length's function is
+  compressed separately and the cache clusters the shared weights once. Identical
+  compressed weights are then stored once in the multifunction model. Per-channel scales
+  (more accurate palettes) are not used: they made the Parakeet encoder 14× slower on the
+  Neural Engine ([MODELS-L-0004](../lessons/MODELS-L-0004-palette-channel-scale.md)).
+
+- **Attention** is written out (matmul, softmax): the Neural Engine fails to compile
+  `scaled_dot_product_attention` with a mask that reads a model state
+  ([MODELS-L-0003](../lessons/MODELS-L-0003-ane-sdpa-state.md)). Masks add −10000.
+- **States** (Whisper decoder) are float16 buffers; the self-attention caches are written
+  by blending at `offset`, which compiles for the Neural Engine.
+
+## Verification
+
+1. The PyTorch modules against the reference in float32: Parakeet's features within 2e-3
+   and encoder output within 1e-3 of its largest value (NeMo); Whisper's log-mel within
+   1e-3 and cross keys within 1e-4 (openai-whisper, run in a child process).
+2. The package, run by the Python twin on its recorded compute units, against the
+   reference's transcripts by word error rate (at most 10 %; the Neural Engine computes in
+   float16, so token-for-token equality isn't expected): JFK, and for Parakeet the
+   long-form clip.
+3. `reference.json`: the twin's transcripts, which the Rust decoder reproduces token for
+   token. Whisper: JFK without and with timestamps in 30 s windows and, where the package
+   has the short lengths, short windows; the long-form clip with timestamps in the last of
+   those modes. Parakeet: JFK without and with timestamps; the long-form clip with and
+   without timestamps (chunked). `transcribe-export references` rewrites the file from the
+   package's models.
+
+Every export finishes within 10 minutes on an M4 (Parakeet v3: 173 s; Whisper large-v3:
+385 s; medium and large-v3-turbo about 220 s; verification included). The first load of a
+package's Neural Engine models compiles them (10–67 s),
+[REC-L-0004](../../../../docs/lessons/REC-L-0004-ane-compile-cache.md).

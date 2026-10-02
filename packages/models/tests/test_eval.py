@@ -40,7 +40,7 @@ def test_sample_is_seeded_and_sorted() -> None:
     assert [u.id for u in picked] == sorted(u.id for u in picked)
 
 
-TINY = paths.models_dir() / "whisper-tiny.en"
+TINY = paths.models_dir() / "whisper-tiny.en-coreml"
 LIBRISPEECH = datasets.testdata() / "librispeech" / "LibriSpeech" / "test-clean"
 
 
@@ -52,5 +52,5 @@ def test_eval_smoke(tmp_path, capsys) -> None:
     assert run.errors.wer < 0.2
     assert runner.checkpoint_of(TINY) == "tiny.en"
     cli.main([str(TINY), "--limit", "2", "--reports", str(tmp_path)])
-    assert "whisper-tiny.en" in capsys.readouterr().out
-    assert (tmp_path / "librispeech-20" / "whisper-tiny.en.json").exists()
+    assert "whisper-tiny.en-coreml" in capsys.readouterr().out
+    assert (tmp_path / "librispeech-20" / "whisper-tiny.en-coreml.json").exists()

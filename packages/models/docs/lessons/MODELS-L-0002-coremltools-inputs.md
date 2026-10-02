@@ -1,7 +1,7 @@
 ---
 id: MODELS-L-0002
 status: active
-graduated-to: "packages/models/src/transcribe_models/coreml/package.py (Runner)"
+graduated-to: "packages/models/src/transcribe_models/package.py (Runner)"
 provenance:
   - branch feat/coreml, commit 2828937 (Whisper on Core ML)
 ---
@@ -33,7 +33,7 @@ anywhere. (Inferred from the crash reports and the experiments above; not docume
 
 ## Rule
 
-Every Core ML prediction from Python goes through `coreml.package.Runner.predict`, which
+Every Core ML prediction from Python goes through `package.Runner.predict`, which
 keeps a reference to every input dictionary for the model's lifetime (and copies the
 outputs). Rust (`transcribe-coreml`) is unaffected: its multi-arrays are owned by
 Objective-C reference counting.

@@ -65,7 +65,7 @@ Pending the user's review: proposed, not accepted.
   token for token.
 - Core ML runs in float16 on the Neural Engine, so its transcripts aren't the reference's
   token for token. Its gate is word error rate against the reference
-  ([coreml-export.md](../../packages/models/docs/spec/coreml-export.md)), and its accuracy
+  ([export.md](../../packages/models/docs/spec/export.md)), and its accuracy
   is measured with `transcribe-eval` like quantized packages.
 - First loads compile for the Neural Engine: 19 s (Parakeet) and 55 s (Whisper large-v3) on
   an M4, cached per executable in a size-limited cache, so switching between large models

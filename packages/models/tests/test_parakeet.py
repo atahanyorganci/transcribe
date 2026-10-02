@@ -1,93 +1,88 @@
-"""Parakeet: the on-device greedy TDT steps against a literal translation of NeMo's label
-looping (batch 1) on random tiny models, and the host-side rules of the Python decoder
-(vocabulary, chunks, words, token times)."""
+"""Parakeet: the host's greedy TDT loop (`decode.parakeet.Parakeet.decode`) against a
+literal translation of NeMo's label looping (batch 1) on random tiny models, and the
+host-side rules of the Python decoder (vocabulary, chunks, words, token times)."""
 
 from __future__ import annotations
 
-import mlx.core as mx
 import numpy as np
 import pytest
 
-from transcribe_models.decode.parakeet import Parakeet, Token, Vocab, quietest
-from transcribe_models.models import parakeet as pm
+from transcribe_models.decode.parakeet import Chunk, Parakeet, Token, Vocab, quietest
 
-DIMS = pm.Dims(
-    n_mels=8,
-    d_model=8,
-    n_layers=1,
-    n_heads=2,
-    ff_dim=16,
-    conv_kernel=3,
-    subsampling_channels=4,
-    pred_hidden=6,
-    pred_layers=2,
-    joint_hidden=5,
-    vocab_size=6,
-    num_durations=3,
-)
+H, J, V, DURATIONS, LAYERS = 6, 5, 6, (0, 1, 2), 2  # pred_hidden, joint_hidden, vocab, durations
+BLANK = V
 
 
-def tiny_model(seed: int, max_symbols: int) -> pm.Model:
-    rng = np.random.default_rng(seed)
-    h, j, v = DIMS.pred_hidden, DIMS.joint_hidden, DIMS.vocab_size
-    w = {"decoder.prediction.embed.weight": rng.standard_normal((v + 1, h)).astype(np.float32)}
-    w["decoder.prediction.embed.weight"][v] = 0  # blank embeds to zeros
-    for layer in range(DIMS.pred_layers):
-        w[f"lstm.{layer}.weight"] = rng.standard_normal((4 * h, 2 * h)).astype(np.float32)
-        w[f"lstm.{layer}.bias"] = rng.standard_normal(4 * h).astype(np.float32)
-    w["joint.pred.weight"] = rng.standard_normal((j, h)).astype(np.float32)
-    w["joint.pred.bias"] = rng.standard_normal(j).astype(np.float32)
-    w["joint.joint_net.2.weight"] = rng.standard_normal((v + 1 + DIMS.num_durations, j)).astype(np.float32) * 2
-    w["joint.joint_net.2.bias"] = rng.standard_normal(v + 1 + DIMS.num_durations).astype(np.float32)
-    weights = {k: mx.array(a) for k, a in w.items()}
-    return pm.Model(DIMS, weights, durations=(0, 1, 2), max_symbols=max_symbols)
+def sigmoid(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-x))
 
 
-def nemo_label_looping(m: pm.Model, enc: np.ndarray, length: int) -> list[tuple[int, int, int]]:
+class TinyModel:
+    """A random prediction network (embedding, LSTM layers) and joint, in NumPy float64."""
+
+    def __init__(self, seed: int):
+        rng = np.random.default_rng(seed)
+        self.embed = rng.standard_normal((V + 1, H))
+        self.embed[BLANK] = 0  # blank embeds to zeros
+        self.lstm = [(rng.standard_normal((4 * H, 2 * H)), rng.standard_normal(4 * H)) for _ in range(LAYERS)]
+        self.pred = (rng.standard_normal((J, H)), rng.standard_normal(J))
+        self.joint = (rng.standard_normal((V + 1 + len(DURATIONS), J)) * 2, rng.standard_normal(V + 1 + len(DURATIONS)))
+
+    def predict(self, label: int, h: np.ndarray, c: np.ndarray):
+        """The prediction network on `label`: its output projected by the joint, and the
+        LSTM state after it."""
+        x, hs, cs = self.embed[label], [], []
+        for layer, (w, b) in enumerate(self.lstm):
+            i, f, g, o = np.split(w @ np.concatenate([x, h[layer]]) + b, 4)
+            c_new = sigmoid(f) * c[layer] + sigmoid(i) * np.tanh(g)
+            x = sigmoid(o) * np.tanh(c_new)
+            hs.append(x)
+            cs.append(c_new)
+        return self.pred[0] @ x + self.pred[1], np.stack(hs), np.stack(cs)
+
+    def joint_decision(self, frame: np.ndarray, g: np.ndarray) -> tuple[int, int]:
+        logits = self.joint[0] @ np.maximum(frame + g, 0) + self.joint[1]
+        return int(logits[: BLANK + 1].argmax()), DURATIONS[int(logits[BLANK + 1 :].argmax())]
+
+
+def nemo_label_looping(m: TinyModel, enc: np.ndarray, length: int, max_symbols: int) -> list[tuple[int, int, int]]:
     """NeMo `tdt_label_looping.torch_impl` for batch 1, statement for statement (without
     fusion models): `(token, frame, duration)` of every emitted token."""
-    p, blank, durations = m.weights, m.blank, m.durations
     hyps = []
     last_nb_timestamp, last_nb_timestamp_lasts = -1, 0
     last_timestamp = max(length - 1, 0)
     t = 0
     safe_t = min(t, last_timestamp)
     active = t < length
-    h = mx.zeros((DIMS.pred_layers, 1, DIMS.pred_hidden))
-    c = mx.zeros_like(h)
-    g, h, c = pm.predict(m, p, mx.array([blank]), h, c)
-
-    def joint(frame):
-        z = mx.maximum(mx.array(enc[frame : frame + 1]) + g, 0)
-        logits = np.array(pm._linear(m, p, "joint.joint_net.2", z)[0])
-        return int(logits[: blank + 1].argmax()), durations[int(logits[blank + 1 :].argmax())]
+    h = c = np.zeros((LAYERS, H))
+    g, h, c = m.predict(BLANK, h, c)
 
     while active:
         active_prev = active
-        label, duration = joint(safe_t)
-        if label == blank and duration == 0:
+        label, duration = m.joint_decision(enc[safe_t], g)
+        if label == BLANK and duration == 0:
             duration = 1
         t_label = t
         t += duration
         safe_t = min(t, last_timestamp)
         active = t < length
-        advance = active and label == blank
+        advance = active and label == BLANK
         while advance:
             t_label = t
-            label, duration = joint(safe_t)
-            if label == blank and duration == 0:
+            label, duration = m.joint_decision(enc[safe_t], g)
+            if label == BLANK and duration == 0:
                 duration = 1
             t += duration
             safe_t = min(t, last_timestamp)
             active = t < length
-            advance = active and label == blank
-        found = active_prev and label != blank
+            advance = active and label == BLANK
+        found = active_prev and label != BLANK
         if found:
             hyps.append((label, t_label, duration))
             last_nb_timestamp_lasts = last_nb_timestamp_lasts + 1 if last_nb_timestamp == t_label else 1
             last_nb_timestamp = t_label
-            g, h, c = pm.predict(m, p, mx.array([label]), h, c)
-        force = active and label != blank and last_nb_timestamp_lasts >= m.max_symbols and last_nb_timestamp == t
+            g, h, c = m.predict(label, h, c)
+        force = active and label != BLANK and last_nb_timestamp_lasts >= max_symbols and last_nb_timestamp == t
         if force:
             t += 1
             safe_t = min(t, last_timestamp)
@@ -95,35 +90,35 @@ def nemo_label_looping(m: pm.Model, enc: np.ndarray, length: int) -> list[tuple[
     return hyps
 
 
-def device_steps(m: pm.Model, enc: np.ndarray, length: int, steps: int) -> list[tuple[int, int, int]]:
-    """The exported decoder's loop, as `decode.parakeet.Parakeet.decode` runs it."""
-    state = list(pm.initial_state(m))
-    enc_a, length_a = mx.array(enc), mx.array([length], dtype=mx.int32)
-    out = []
-    for _ in range(1000):
-        tokens, frames, durations, *state = pm.decode_steps(m, m.weights, steps, enc_a, length_a, *state)
-        for tok, fr, du in zip(
-            np.array(tokens).tolist(), np.array(frames).tolist(), np.array(durations).tolist(), strict=True
-        ):
-            if tok >= 0:
-                out.append((tok, fr, du))
-        if int(state[0].item()) >= length:
-            return out
-    raise AssertionError("did not finish")
+class TinyParakeet(Parakeet):
+    """The host loop with a step of `TinyModel`, as the Core ML decoder computes one: the
+    prediction network on the label, then the joint on the frame."""
+
+    def __init__(self, model: TinyModel, max_symbols: int):
+        self.model, self.blank, self.max_symbols = model, BLANK, max_symbols
+        self.stats = type("Stats", (), {"decoder_calls": 0})()
+
+    def initial_state(self):
+        return np.zeros((LAYERS, H)), np.zeros((LAYERS, H))
+
+    def step(self, frame, label, state):
+        g, h, c = self.model.predict(label, *state)
+        token, duration = self.model.joint_decision(frame, g)
+        return token, duration, (h, c)
 
 
 @pytest.mark.parametrize("max_symbols", [1, 2, 10])
-def test_device_steps_equal_nemo_label_looping(max_symbols: int) -> None:
+def test_host_loop_equals_nemo_label_looping(max_symbols: int) -> None:
     emitted = zero_duration = 0
     for seed in range(40):
-        m = tiny_model(seed, max_symbols)
+        m = TinyModel(seed)
         rng = np.random.default_rng(1000 + seed)
         frames = int(rng.integers(1, 25))
         length = int(rng.integers(1, frames + 1))  # padded encoder output
-        enc = (rng.standard_normal((frames, DIMS.joint_hidden)) * 2).astype(np.float32)
-        expected = nemo_label_looping(m, enc, length)
-        for steps in (1, 3, 8):
-            assert device_steps(m, enc, length, steps) == expected, (seed, steps)
+        enc = rng.standard_normal((frames, J)) * 2
+        expected = nemo_label_looping(m, enc, length, max_symbols)
+        tokens = TinyParakeet(m, max_symbols).decode(Chunk(enc, length))
+        assert [(t.id, t.frame, t.duration) for t in tokens] == expected, seed
         emitted += len(expected)
         zero_duration += sum(1 for _, _, duration in expected if duration == 0)
     # The cases emit tokens without advancing, which the max_symbols rule governs.

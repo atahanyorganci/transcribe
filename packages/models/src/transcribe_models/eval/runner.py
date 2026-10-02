@@ -1,5 +1,6 @@
 """Transcribes an evaluation set with an exported package (through the Python twin of the
-Rust decoder) or with openai-whisper itself, and scores the transcripts."""
+Rust decoder) or with the reference implementation (openai-whisper, NeMo), and scores the
+transcripts."""
 
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ from urllib.parse import urlparse
 
 import numpy as np
 
-from transcribe_models.decode.whisper import Whisper
 from transcribe_models.eval import wer
 from transcribe_models.eval.datasets import SAMPLE_RATE, Utterance
 
@@ -93,40 +93,24 @@ def checkpoint_of(directory: Path) -> str:
 def run_package(
     directory: Path,
     utterances: list[Utterance],
-    device: str = "gpu",
     language: str | None = "en",
     timestamps: bool = False,
     short_windows: bool = False,
 ) -> Run:
-    """Transcribes every utterance with the package's graphs: Whisper (`decode.whisper`) in
-    fixed 30 s windows or by long-form decoding with `timestamps`; Parakeet
-    (`decode.parakeet`, GPU only; `short_windows` doesn't apply). Core ML packages run
-    through the twins in `coreml` on their recorded compute units (`device` is `coreml`)."""
-    from transcribe_models.coreml import package as coreml_package
+    """Transcribes every utterance with the package's Core ML models, through the Python
+    twin of the Rust decoder (on the package's compute units): Whisper in fixed 30 s windows,
+    or by long-form decoding with `timestamps`; Parakeet whole (chunked above 30 s;
+    `short_windows` doesn't apply)."""
+    if architecture_of(directory) == "parakeet-tdt":
+        from transcribe_models.parakeet import Parakeet
 
-    if coreml_package.is_coreml(directory):
-        device = "coreml"
-        if architecture_of(directory) == "parakeet-tdt":
-            from transcribe_models.coreml.parakeet import Parakeet as CoreMLParakeet
-
-            model = CoreMLParakeet(directory)
-            model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
-            short_windows = False
-        else:
-            from transcribe_models.coreml.whisper import Whisper as CoreMLWhisper
-
-            model = CoreMLWhisper(directory, short_windows=short_windows)
-            model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
-    elif architecture_of(directory) == "parakeet-tdt":
-        from transcribe_models.decode.parakeet import Parakeet
-
-        if device != "gpu":
-            raise ValueError(f"{Path(directory).name}: Parakeet packages run on the GPU only")
         model = Parakeet(directory)
         model.transcribe(np.zeros(SAMPLE_RATE, np.float32))  # warm-up
         short_windows = False
     else:
-        model = Whisper(directory, device, short_windows=short_windows)
+        from transcribe_models.whisper import Whisper
+
+        model = Whisper(directory, short_windows=short_windows)
         model.decode_window(np.zeros(SAMPLE_RATE, np.float32), "en")  # warm-up
     results = []
     for u in utterances:
@@ -140,16 +124,16 @@ def run_package(
         results.append(result)
     _score(results, language or "en")
     name = model.name + (" (short windows)" if short_windows else "")
-    return Run(name, device, results, timestamps)
+    return Run(name, "coreml", results, timestamps)
 
 
 def run_nemo(checkpoint: str, utterances: list[Utterance], timestamps: bool = False, language: str = "en") -> Run:
     """Transcribes every utterance with NVIDIA NeMo (float32, CPU, its default greedy
     decoding, whole utterances); segments from its sentence timestamps."""
-    from transcribe_models.export import parakeet
+    from transcribe_models.reference import parakeet
 
     name = checkpoint.removeprefix("parakeet-")
-    nemo = parakeet.load_reference(name)
+    nemo = parakeet.load(name)
     results = []
     for u in utterances:
         audio = u.samples()

@@ -1,4 +1,5 @@
-"""The package writer and reader on small synthetic packages."""
+"""The package writer and loader (`transcribe_models.package`) on tiny Core ML models built
+here with coremltools' MIL builder, and weight compression."""
 
 from __future__ import annotations
 
@@ -6,120 +7,125 @@ import hashlib
 import json
 from pathlib import Path
 
-import mlx.core as mx
+import coremltools as ct
+import numpy as np
 import pytest
+from coremltools.converters.mil import Builder as mb
+from coremltools.converters.mil.mil import types
 
 from transcribe_models import package, paths
 
+N = 64  # a 64 × 64 weight: above the 2,048 values compression skips
 
-def affine(x, **weights):
-    return (x * weights["w.scale"] + weights["w.shift"],)
+
+def affine(factor: float, out: Path) -> Path:
+    """`y = x @ W.T * factor` for `x` `[1, N]` float32, saved as an `.mlpackage`."""
+    weight = (np.arange(N * N, dtype=np.float32).reshape(N, N) % 17 - 8) / 8
+
+    @mb.program(input_specs=[mb.TensorSpec((1, N), dtype=types.fp32)], opset_version=ct.target.iOS18)
+    def prog(x):
+        return mb.mul(x=mb.linear(x=x, weight=weight), y=np.float32(factor), name="y")
+
+    model = ct.convert(prog, minimum_deployment_target=package.TARGET, compute_precision=ct.precision.FLOAT16)
+    model.save(str(out))
+    return out
 
 
 @pytest.fixture
-def weights() -> dict[str, mx.array]:
-    return {"w.scale": mx.array([2.0, 2.0, 2.0]), "w.shift": mx.array([1.0, 0.0, -1.0])}
+def written(tmp_path: Path) -> tuple[Path, dict]:
+    functions = {"double": affine(2.0, tmp_path / "double.mlpackage"), "negate": affine(-1.0, tmp_path / "n.mlpackage")}
+    multi = package.save_multifunction(functions, tmp_path / "scale.mlpackage")
+    single = affine(1.0, tmp_path / "identity.mlpackage")
+    (tmp_path / "vocab.txt").write_text("hello\n")
+    out = tmp_path / "pkg"
+    manifest = package.write(
+        out,
+        name="scale",
+        architecture="scale",
+        license="Apache-2.0",
+        source="tests",
+        config={"width": N},
+        vocabulary=("test", tmp_path / "vocab.txt"),
+        models=[
+            package.Model("scale", multi, "cpu", list(functions)),
+            package.Model("identity", single, "all", compression="test compression"),
+        ],
+    )
+    return out, manifest
 
 
-def write(out: Path, weights: dict, **overrides) -> dict:
-    vocab = out.parent / "vocab.txt"
-    vocab.write_text("hello")
-    kwargs = {
-        "name": "affine",
-        "architecture": "affine",
-        "license": "Apache-2.0",
-        "source": "tests",
-        "config": {"width": 3},
-        "vocabulary": ("test", vocab),
-        "weights": weights,
-        "graphs": [package.Graph("affine", affine, (mx.zeros((3,)),))],
-        "devices": ["gpu", "cpu"],
-    }
-    return package.write(out, **(kwargs | overrides))
-
-
-def test_writes_a_package_that_loads(tmp_path: Path, weights: dict) -> None:
-    out = tmp_path / "affine"
-    manifest = write(out, weights)
-
+def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
+    out, manifest = written
     assert manifest == json.loads((out / "manifest.json").read_text())
-    assert manifest["format"] == package.FORMAT == 2
-    assert json.loads((out / "config.json").read_text()) == {"width": 3}
-    assert manifest["vocabulary"]["kind"] == "test"
-    assert (out / manifest["vocabulary"]["path"]).read_text() == "hello"
-    assert manifest["weights"] | {"files": None} == {"dtype": "float32", "quantization": None, "files": None}
-
-    series = package.mlx_series()
-    assert [(g["device"], g["mlx"]) for g in manifest["graphs"]] == [("gpu", mx.__version__), ("cpu", mx.__version__)]
-    assert manifest["graphs"][0]["files"]["affine"]["path"] == f"graphs/mlx-{series}/gpu/affine.mlxfn"
-
-    entries = [manifest["config"], manifest["vocabulary"], *manifest["weights"]["files"]]
-    entries += [file for g in manifest["graphs"] for file in g["files"].values()]
-    for entry in entries:
-        data = (out / entry["path"]).read_bytes()
-        assert entry["bytes"] == len(data)
-        assert entry["sha256"] == hashlib.sha256(data).hexdigest()
-
-    assert package.load_weights(out).keys() == weights.keys()
-    for device in ("gpu", "cpu"):
-        (y,) = package.load_graphs(out, device)["affine"](mx.array([1.0, 2.0, 3.0]))
-        assert y.tolist() == [3.0, 4.0, 5.0]
+    assert manifest["format"] == package.FORMAT
+    assert json.loads((out / "config.json").read_text()) == {"width": N}
+    models = manifest["coreml"]["models"]
+    assert models["scale"]["functions"] == ["double", "negate"]
+    assert models["scale"]["compute_units"] == "cpu"
+    assert models["identity"]["compression"] == "test compression"
+    for model in models.values():
+        assert model["files"], model
+        for file in model["files"]:
+            path = out / file["path"]
+            assert file["path"].startswith(model["path"] + "/")
+            assert path.stat().st_size == file["bytes"]
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == file["sha256"]
+    x = np.ones((1, N), np.float32)
+    double = package.load(out, "scale", "double").predict({"x": x})["y"]
+    negate = package.load(out, "scale", "negate", compute_units="cpu").predict({"x": x})["y"]
+    np.testing.assert_allclose(double, -2 * negate, rtol=1e-3)
+    assert package.size(out) == sum(f["bytes"] for m in models.values() for f in m["files"])
 
 
-def test_graphs_hold_no_weights(tmp_path: Path) -> None:
-    big = {"w.scale": mx.ones((512, 512)), "w.shift": mx.zeros((512,))}
-    manifest = write(tmp_path / "affine", big, graphs=[package.Graph("affine", affine, (mx.zeros((512,)),))])
-    graph = manifest["graphs"][0]["files"]["affine"]
-    weights = manifest["weights"]["files"][0]
-    assert graph["bytes"] < 16 * 1024 < weights["bytes"]
-
-    # 2 MiB of data captured by the graph instead of passed as a weight. Evaluated: an
-    # unevaluated array is exported as the operations producing it.
-    captured = mx.ones((512, 1024))
-    mx.eval(captured)
-
-    def leaky(x, **weights):
-        return (x @ captured,)
-
-    with pytest.raises(ValueError, match="should be weights"):
-        write(tmp_path / "leaky", big, graphs=[package.Graph("leaky", leaky, (mx.zeros((512,)),))])
+def test_runner_keeps_inputs_and_copies_outputs(written: tuple[Path, dict]) -> None:
+    out, _ = written
+    runner = package.load(out, "identity")
+    first = runner.predict({"x": np.ones((1, N), np.float32)})["y"]
+    runner.predict({"x": np.zeros((1, N), np.float32)})
+    assert len(runner.inputs) == 2 and first.flags["OWNDATA"]
+    assert np.abs(first).sum() > 0
 
 
-def test_more_than_1024_weights(tmp_path: Path) -> None:
-    weights = {f"w.{i}": mx.array([float(i)]) for i in range(1100)}
-
-    def total(x, **weights):
-        return (x + sum(weights.values()),)
-
-    out = tmp_path / "many"
-    write(out, weights, graphs=[package.Graph("total", total, (mx.zeros((1,)),))], devices=["gpu"])
-    (y,) = package.load_graphs(out, "gpu")["total"](mx.array([1.0]))
-    assert y.item() == 1 + sum(range(1100))
-
-
-def test_shards_large_weights(tmp_path: Path) -> None:
-    weights = {f"layer.{i}.weight": mx.full((256,), float(i)) for i in range(4)}  # 1 KiB each
-    out = tmp_path / "sharded"
-    manifest = write(out, weights, graphs=[], max_shard_bytes=2048)
-    files = [f["path"] for f in manifest["weights"]["files"]]
-    assert files == [f"weights-0000{i}-of-00002.safetensors" for i in (1, 2)]
-    loaded = package.load_weights(out)
-    assert sorted(loaded) == sorted(weights)
-    assert loaded["layer.3.weight"].tolist() == [3.0] * 256
+def test_rejects_unknown_compute_units(tmp_path: Path) -> None:
+    (tmp_path / "vocab.txt").write_text("")
+    with pytest.raises(ValueError, match="compute units"):
+        package.write(
+            tmp_path / "pkg",
+            name="x",
+            architecture="x",
+            license="MIT",
+            source="tests",
+            config={},
+            vocabulary=("test", tmp_path / "vocab.txt"),
+            models=[package.Model("m", affine(1.0, tmp_path / "m.mlpackage"), "npu")],
+        )
 
 
-def test_rejects_invalid_inputs(tmp_path: Path, weights: dict) -> None:
-    with pytest.raises(ValueError, match="weight name"):
-        write(tmp_path / "a", {"bad name": mx.zeros((1,))}, graphs=[])
-    with pytest.raises(ValueError, match="unknown devices"):
-        write(tmp_path / "b", weights, devices=["ane"])
-    with pytest.raises(ValueError, match="one floating-point dtype"):
-        write(tmp_path / "c", {"a": mx.zeros((1,)), "b": mx.zeros((1,), dtype=mx.float16)}, graphs=[])
+@pytest.mark.parametrize("compression", ["int8", "pal6"])
+def test_compression_keeps_the_function_close(tmp_path: Path, compression: str) -> None:
+    x = np.random.default_rng(0).standard_normal((1, N)).astype(np.float32)
+    reference = ct.models.MLModel(str(affine(2.0, tmp_path / "ref.mlpackage"))).predict({"x": x})["y"]
+    source = affine(2.0, tmp_path / "src.mlpackage")
+    compressed = package.compress(source, tmp_path / "out.mlpackage", compression)
+    assert not source.exists(), "the uncompressed copy is deleted"
+    y = ct.models.MLModel(str(compressed)).predict({"x": x})["y"]
+    # The weight has 17 distinct values, so both compressions represent it almost exactly.
+    np.testing.assert_allclose(y, reference, atol=0.05 * np.abs(reference).max())
+    assert package.compress(compressed, tmp_path / "unused", "fp16") == compressed
+    with pytest.raises(ValueError, match="compression"):
+        package.compress(compressed, tmp_path / "x", "int4")
 
 
-def test_mlx_series() -> None:
-    assert package.mlx_series("0.32.3") == "0.32"
-    assert package.mlx_series("1.0") == "1.0"
+def test_palettes_are_clustered_once_per_weight() -> None:
+    palettes = package.KMeansPalettes(6)
+    weight = np.random.default_rng(1).standard_normal((N, N)).astype(np.float16)
+    lut, indices = palettes(weight)
+    # Below 10,000 values coremltools clusters with scikit-learn, which returns [64, 1].
+    assert lut.shape[0] == 64 and lut.dtype == np.float16 and indices.dtype == np.uint8
+    assert palettes(weight.copy())[0] is lut  # same contents: cached
+    assert len(palettes.cache) == 1
+    palettes(weight * 2)
+    assert len(palettes.cache) == 2
 
 
 def test_repo_root(tmp_path: Path) -> None:

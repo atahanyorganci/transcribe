@@ -1,4 +1,7 @@
-"""Parakeet TDT decoding over an exported package, mirroring
+"""Parakeet TDT decoding on the host, independent of how the models run: chunks cut at
+quiet points, NeMo's greedy TDT loop (label looping, batch 1), words, token times and
+segments. `Parakeet` leaves encoding a chunk and one decoder step to a subclass
+(`transcribe_models.parakeet.Parakeet`, on Core ML); it mirrors
 `transcribe_model_darwin::Parakeet` (`packages/model-darwin/src/parakeet`) step for step
 (`packages/model-darwin/docs/spec/parakeet-decoding.md`).
 
@@ -12,10 +15,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import mlx.core as mx
 import numpy as np
 
-from transcribe_models import package
 from transcribe_models.decode.whisper import Segment, Transcript
 
 UNK = "<unk>"
@@ -115,10 +116,10 @@ class Token:
 
 @dataclass
 class Chunk:
-    """Encoder output of one chunk of audio, still on the device."""
+    """Encoder output of one chunk: `[frames, joint_hidden]` float32 rows (padding rows
+    past `frames` included)."""
 
-    enc: mx.array
-    enc_length: mx.array
+    enc: np.ndarray
     frames: int
 
 
@@ -130,58 +131,65 @@ class Stats:
 
 
 class Parakeet:
-    """A Parakeet TDT package loaded on the GPU (graphs compiled, as the Rust runtime does)."""
+    """A Parakeet TDT package's decoding. Subclasses load the models and implement `encode`
+    (one chunk), `initial_state` and `step` (one greedy step)."""
 
-    def __init__(self, directory: Path, compile: bool = True):
+    def __init__(self, directory: Path):
         self.directory = Path(directory)
         manifest = json.loads((self.directory / "manifest.json").read_text())
         self.name = manifest["name"]
         self.config = json.loads((self.directory / manifest["config"]["path"]).read_text())
         self.vocab = Vocab(self.directory / manifest["vocabulary"]["path"])
-        graphs = package.load_graphs(self.directory, "gpu", compile)
-        self.encoder, self.decoder = graphs["encoder"], graphs["decoder"]
         c = self.config
         self.rate = c["sample_rate"]
         self.frame_samples = c["hop_length"] * c["subsampling"]
         self.buckets = c["audio_buckets"]
         self.blank = c["blank"]
+        self.max_symbols = c["max_symbols"]
         self.punctuation = set(c["punctuation"])
-        self.dtype = getattr(mx, c.get("dtype", "float32"))
         self.stats = Stats()
 
-    # Graph calls -----------------------------------------------------------------------
+    # Models ----------------------------------------------------------------------------
 
     def encode(self, samples: np.ndarray) -> Chunk:
         """Encodes at most the largest bucket of audio, zero-padded to the shortest bucket
         that holds it."""
-        n = next(b for b in self.buckets if b >= len(samples))
-        padded = np.zeros(n, np.float32)
-        padded[: len(samples)] = samples
-        enc, enc_length = self.encoder(mx.array(padded), mx.array([len(samples)], dtype=mx.int32))
-        mx.eval(enc, enc_length)
-        return Chunk(enc, enc_length, int(enc_length.item()))
+        raise NotImplementedError
 
-    def initial_state(self) -> list[mx.array]:
-        d = self.config["dims"]
-        shape = (d["pred_layers"], 1, d["pred_hidden"])
-        i32 = lambda v: mx.array([v], dtype=mx.int32)  # noqa: E731
-        return [i32(0), i32(self.blank), mx.zeros(shape, self.dtype), mx.zeros(shape, self.dtype), i32(0), i32(-1)]
+    def initial_state(self):
+        """The prediction network's state before the first step (opaque to the loop)."""
+        raise NotImplementedError
+
+    def step(self, frame: np.ndarray, label: int, state) -> tuple[int, int, object]:
+        """One greedy step: the prediction network on `label` with `state`, the joint on the
+        encoder row `frame`. Returns the best token (blank included), the best duration in
+        frames (chosen independently) and the prediction network's state after `label`."""
+        raise NotImplementedError
 
     def decode(self, chunk: Chunk) -> list[Token]:
-        """Greedy TDT decoding of one chunk: calls of `decode_steps` steps until the frame
-        reaches the chunk's end."""
-        state = self.initial_state()
+        """Greedy TDT decoding of one chunk, one `step` per frame visited (NeMo's label
+        looping, batch 1): a blank with duration 0 advances one frame; a non-blank token is
+        emitted at the current frame and its state is kept; the frame advances by the
+        duration; after `max_symbols` emissions at one frame without advancing, it advances
+        by one."""
+        label, state = self.blank, self.initial_state()
+        t, count, last_t = 0, 0, -1
         tokens = []
-        while True:
-            labels, frames, durations, *state = self.decoder(chunk.enc, chunk.enc_length, *state)
+        while t < chunk.frames:
+            token, duration, after = self.step(chunk.enc[t], label, state)
             self.stats.decoder_calls += 1
-            for label, frame, duration in zip(
-                np.array(labels).tolist(), np.array(frames).tolist(), np.array(durations).tolist(), strict=True
-            ):
-                if label >= 0:
-                    tokens.append(Token(label, frame, duration))
-            if int(state[0].item()) >= chunk.frames:
-                return tokens
+            if token == self.blank and duration == 0:
+                duration = 1
+            t_label = t
+            t += duration
+            if token != self.blank:
+                count = count + 1 if last_t == t_label else 1
+                last_t = t_label
+                if count >= self.max_symbols and last_t == t and t < chunk.frames:
+                    t += 1
+                label, state = token, after
+                tokens.append(Token(token, t_label, duration))
+        return tokens
 
     # Transcription ---------------------------------------------------------------------
 

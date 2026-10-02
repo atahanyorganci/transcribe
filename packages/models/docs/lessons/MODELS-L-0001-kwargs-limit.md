@@ -1,7 +1,7 @@
 ---
 id: MODELS-L-0001
-status: graduated
-graduated-to: packages/models/tests/test_package.py (test_more_than_1024_weights)
+status: archived
+graduated-to: ""
 provenance:
   - commit 7f8bc63 (fix(model-mlx): call graphs with an args tuple and a kwargs dict)
 ---
@@ -28,10 +28,15 @@ than 1024 keyword arguments. `mx.import_function` objects also accept the call f
 Exported graphs are called and traced with `(args, kwargs)` as two arguments, never with
 `**weights`.
 
-## Graduated
+## Archived
 
-`test_more_than_1024_weights` writes a package whose graph takes 1,100 weights, loads it and
-checks the result; `package.write` (tracing) and `package.load_graphs` (calling) use the
+MLX is no longer used: the MLX exporters and `test_more_than_1024_weights` were removed with
+it (branch `refactor/coreml-only`, decision REC-0017).
+
+## Graduated (until archived)
+
+`test_more_than_1024_weights` wrote a package whose graph takes 1,100 weights, loads it and
+checked the result; `package.write` (tracing) and `package.load_graphs` (calling) used the
 two-argument form.
 
 ---

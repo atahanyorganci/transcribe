@@ -1,54 +1,30 @@
-"""Writes and reads model packages (format 2), the distribution format of
-`transcribe-model-darwin`. The specification is `docs/spec/model-package.md`.
+"""Writes and loads model packages (`docs/spec/model-package.md`): a manifest, the
+architecture's config and vocabulary, and compiled Core ML models listed with every file.
 
-A package keeps four kinds of files apart, so each can be versioned, cached and downloaded
-on its own:
+    manifest.json
+    config.json
+    vocab.<kind>
+    coreml/<model>.mlmodelc/…        compiled models (weights embedded), all files listed
 
-    manifest.json                          entry point: identity, file sizes and SHA-256
-    config.json                            architecture hyperparameters, decoding rules
-    vocab.<kind>                           vocabulary (e.g. vocab.tiktoken)
-    weights.safetensors                    every tensor, once (sharded when large)
-    graphs/mlx-<major.minor>/<device>/<graph>.mlxfn
-                                           computation graphs without weights
-
-Graphs are exported with the weights as keyword arguments, so they hold no tensors (only
-small constants) and depend on the MLX version and device but not on the weight values.
+A model may be a multifunction model (one function per input shape, sharing weights).
+Each model records the compute units the exporter chose for it (`cpu`, `gpu`, `ane`,
+`all`); runtimes may override them.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 import shutil
-from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-import mlx.core as mx
+import coremltools as ct
+import coremltools.optimize.coreml as cto
+import numpy as np
 
+# Format of the packages written here (`docs/spec/model-package.md`).
 FORMAT = 2
-DEVICES = ("gpu", "cpu")
-# Keeps every file below GitHub's 2 GiB release-asset limit.
-MAX_SHARD_BYTES = 2_000_000_000
-# Graphs embed constants they capture; a trace bigger than this captured weights.
-MAX_GRAPH_BYTES = 1 << 20
-
-
-@dataclass
-class Graph:
-    """A function `fn(*args, **weights)` and example positional `args` to trace it with, or
-    a list of them to export several traces (e.g. token counts) into one file; an imported
-    graph picks the trace matching its arguments' shapes."""
-
-    name: str
-    fn: Callable
-    args: tuple | list[tuple]
-
-
-def mlx_series(version: str = mx.__version__) -> str:
-    """`0.32.3` -> `0.32`: graphs are compatible within a minor MLX release."""
-    return ".".join(version.split(".")[:2])
 
 
 def file_entry(root: Path, path: Path) -> dict:
@@ -59,29 +35,93 @@ def file_entry(root: Path, path: Path) -> dict:
     return {"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size, "sha256": digest.hexdigest()}
 
 
-def _shards(weights: dict[str, mx.array], max_bytes: int) -> list[dict[str, mx.array]]:
-    shards: list[dict[str, mx.array]] = [{}]
-    size = 0
-    for key in sorted(weights):
-        array = weights[key]
-        if shards[-1] and size + array.nbytes > max_bytes:
-            shards.append({})
-            size = 0
-        shards[-1][key] = array
-        size += array.nbytes
-    return shards
+# Stateful models (`MLState`) and multifunction models need macOS 15.
+MINIMUM_MACOS = "15.0"
+TARGET = ct.target.macOS15
+COMPUTE_UNITS = {
+    "cpu": ct.ComputeUnit.CPU_ONLY,
+    "gpu": ct.ComputeUnit.CPU_AND_GPU,
+    "ane": ct.ComputeUnit.CPU_AND_NE,
+    "all": ct.ComputeUnit.ALL,
+}
 
 
-def dtype_name(dtype: mx.Dtype) -> str:
-    """`mx.float16` -> `float16`, the spelling of `weights.dtype` in manifests."""
-    return str(dtype).removeprefix("mlx.core.")
+@dataclass
+class Model:
+    """A converted model (`.mlpackage`) to compile into the package."""
+
+    name: str
+    package: Path
+    compute_units: str
+    # Function names of a multifunction model, the default first; empty for one function.
+    functions: list[str] = field(default_factory=list)
+    # Weight compression, e.g. `int8 per-channel`; None for float16/float32 weights.
+    compression: str | None = None
 
 
-def _float_dtype(weights: dict[str, mx.array]) -> str:
-    dtypes = {dtype_name(a.dtype) for a in weights.values() if mx.issubdtype(a.dtype, mx.floating)}
-    if len(dtypes) != 1:
-        raise ValueError(f"weights must share one floating-point dtype, got {sorted(dtypes)}")
-    return dtypes.pop()
+# Weight compression of a converted model: name -> description recorded in the manifest.
+# The encoders are compute-bound on the Neural Engine, so compression shrinks them without
+# changing their speed; a Whisper decoder step reads all its weights, so it gets faster.
+COMPRESSION = {
+    "fp16": None,
+    "int8": "int8 linear symmetric per output channel",
+    "pal6": "6-bit k-means palettes per tensor",
+}
+
+
+class KMeansPalettes:
+    """`lut_function` for coremltools' custom palettization: its own 1-D k-means (kmeans1d,
+    deterministic, what `mode="kmeans"` runs per tensor), cached by tensor contents, so
+    the functions of a multifunction model, which share their weights, are clustered once
+    (coremltools can't palettize a multifunction model, and per-tensor k-means doesn't use
+    `num_kmeans_workers`)."""
+
+    def __init__(self, nbits: int):
+        self.nbits = nbits
+        self.cache: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+    def __call__(self, weight: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        from coremltools.models.neural_network.quantization_utils import _get_kmeans_lookup_table_and_weight
+
+        key = (weight.dtype.str, weight.shape, hashlib.sha256(weight.tobytes()).digest())
+        if key not in self.cache:
+            lut, indices = _get_kmeans_lookup_table_and_weight(self.nbits, weight)
+            self.cache[key] = (lut.astype(weight.dtype), indices.astype(np.uint8))
+        return self.cache[key]
+
+
+def compress(package: Path, out: Path, compression: str, palettes: KMeansPalettes | None = None) -> Path:
+    """`package` with its weights compressed (`COMPRESSION`), saved to `out` (and `package`
+    deleted); `package` itself for `fp16`. Weights of fewer than 2,048 values (norms, biases)
+    stay float16. Pass one `palettes` to every function of a multifunction model."""
+    if compression not in COMPRESSION:
+        raise ValueError(f"unknown compression {compression!r} (choose from {sorted(COMPRESSION)})")
+    if compression == "fp16":
+        return package
+    model = ct.models.MLModel(str(package), skip_model_load=True)
+    if compression == "int8":
+        config = cto.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8", granularity="per_channel")
+        compressed = cto.linear_quantize_weights(model, cto.OptimizationConfig(global_config=config))
+    else:
+        config = cto.OpPalettizerConfig(
+            mode="custom", lut_function=palettes or KMeansPalettes(6), granularity="per_tensor"
+        )
+        compressed = cto.palettize_weights(model, cto.OptimizationConfig(global_config=config))
+    compressed.save(str(out))
+    shutil.rmtree(package)  # large models: keep only one copy on disk
+    return out
+
+
+def save_multifunction(packages: dict[str, Path], out: Path) -> Path:
+    """Combines single-function `.mlpackage`s into one multifunction `out` (functions named
+    by the keys, the first is the default); identical weights are stored once."""
+    descriptor = ct.utils.MultiFunctionDescriptor()
+    for name, path in packages.items():
+        descriptor.add_function(str(path), src_function_name="main", target_function_name=name)
+    descriptor.default_function_name = next(iter(packages))
+    shutil.rmtree(out, ignore_errors=True)
+    ct.utils.save_multifunction(descriptor, str(out))
+    return out
 
 
 def write(
@@ -93,61 +133,30 @@ def write(
     source: str,
     config: dict,
     vocabulary: tuple[str, Path],
-    weights: dict[str, mx.array],
-    graphs: list[Graph],
-    devices: list[str],
-    dtype: str | None = None,
-    quantization: dict | None = None,
-    max_shard_bytes: int = MAX_SHARD_BYTES,
+    models: list[Model],
 ) -> dict:
-    """Writes the package to `out` (replaced if present) and returns its manifest.
-
-    `dtype` is the compute dtype of the model's parameters (default: the one floating-point
-    dtype all weights share; give it explicitly when some tensors, such as a float32 front
-    end, differ). `quantization` is `{bits, group_size, mode}` for quantized weights."""
-    if unknown := set(devices) - set(DEVICES):
-        raise ValueError(f"unknown devices {unknown}")
-    for key in weights:
-        if not re.fullmatch(r"[A-Za-z0-9_.\-]+", key):
-            raise ValueError(f"weight name {key!r}: use letters, digits, `_`, `.` and `-`")
+    """Writes the package to `out` (replaced if present), compiling every model, and returns
+    its manifest."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    mx.eval(weights)
-
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
     kind, vocab_source = vocabulary
     vocab_path = out / f"vocab.{kind}"
     shutil.copyfile(vocab_source, vocab_path)
-
-    shards = _shards(weights, max_shard_bytes)
-    weight_files = []
-    for index, shard in enumerate(shards, 1):
-        file = "weights.safetensors" if len(shards) == 1 else f"weights-{index:05d}-of-{len(shards):05d}.safetensors"
-        mx.save_safetensors(str(out / file), shard, metadata={"format": "mlx"})
-        weight_files.append(file_entry(out, out / file))
-
-    exports = []
-    for device in devices:
-        mx.set_default_device(mx.gpu if device == "gpu" else mx.cpu)
-        directory = out / "graphs" / f"mlx-{mlx_series()}" / device
-        directory.mkdir(parents=True)
-        files = {}
-        for graph in graphs:
-            path = directory / f"{graph.name}.mlxfn"
-            traces = graph.args if isinstance(graph.args, list) else [graph.args]
-            with mx.exporter(str(path), graph.fn) as exporter:
-                for args in traces:
-                    # `(args, kwargs)`: Python calls take at most 1024 keyword arguments.
-                    exporter(args, weights)
-            if path.stat().st_size > MAX_GRAPH_BYTES * len(traces):
-                raise ValueError(
-                    f"{path} is {path.stat().st_size} bytes for {len(traces)} trace(s): the graph captured arrays "
-                    "that should be weights"
-                )
-            files[graph.name] = file_entry(out, path)
-        exports.append({"mlx": mx.__version__, "device": device, "files": files})
-    mx.set_default_device(mx.gpu)
-
+    entries = {}
+    for model in models:
+        if model.compute_units not in COMPUTE_UNITS:
+            raise ValueError(f"{model.name}: unknown compute units {model.compute_units!r}")
+        compiled = out / "coreml" / f"{model.name}.mlmodelc"
+        compiled.parent.mkdir(exist_ok=True)
+        ct.models.utils.compile_model(str(model.package), str(compiled))
+        entries[model.name] = {
+            "path": compiled.relative_to(out).as_posix(),
+            "compute_units": model.compute_units,
+            "functions": model.functions,
+            "compression": model.compression,
+            "files": [file_entry(out, p) for p in sorted(compiled.rglob("*")) if p.is_file()],
+        }
     manifest = {
         "format": FORMAT,
         "name": name,
@@ -156,36 +165,46 @@ def write(
         "source": source,
         "config": file_entry(out, out / "config.json"),
         "vocabulary": {"kind": kind, **file_entry(out, vocab_path)},
-        "weights": {"dtype": dtype or _float_dtype(weights), "quantization": quantization, "files": weight_files},
-        "graphs": exports,
+        "weights": None,
+        "graphs": [],
+        "coreml": {"coremltools": ct.__version__, "minimum_macos": MINIMUM_MACOS, "models": entries},
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
 
-def load_weights(out: Path) -> dict[str, mx.array]:
-    manifest = json.loads((out / "manifest.json").read_text())
-    weights = {}
-    for file in manifest["weights"]["files"]:
-        weights.update(mx.load(str(out / file["path"])))
-    return weights
+def size(directory: Path) -> int:
+    """Bytes of every file of the package's Core ML models."""
+    manifest = json.loads((Path(directory) / "manifest.json").read_text())
+    return sum(f["bytes"] for m in manifest["coreml"]["models"].values() for f in m["files"])
 
 
-def load_graphs(out: Path, device: str, compile: bool = False) -> dict[str, Callable]:
-    """The package's graphs for `device`, each bound to the weights: `fn(*args) -> outputs`.
+class Runner:
+    """A compiled model and its predictions, with every input kept alive.
 
-    `compile` fuses kernels like `transcribe_model_darwin` does on the GPU (the weights are
-    then constants of the compiled function). Fused kernels round slightly differently, so
-    near-ties can flip between compiled and uncompiled graphs."""
-    manifest = json.loads((out / "manifest.json").read_text())
-    weights = load_weights(out)
-    mx.eval(weights)
-    export = next(g for g in manifest["graphs"] if g["device"] == device and mlx_series(g["mlx"]) == mlx_series())
-    graphs = {}
-    for name, file in export["files"].items():
-        imported = mx.import_function(str(out / file["path"]))
-        # `f(args, kwargs)` rather than `f(*args, **kwargs)`: Python calls take at most 1024
-        # keyword arguments, and large-v3 has more weights.
-        graph = lambda *args, imported=imported: imported(args, weights)  # noqa: E731
-        graphs[name] = mx.compile(graph) if compile else graph
-    return graphs
+    coremltools hands NumPy inputs to Core ML without copying them, and Core ML may release
+    them after `predict` returns; the release then frees the NumPy array's memory under
+    Python's allocator unsafely, and later allocations crash (segmentation faults in NumPy,
+    lesson `MODELS-L-0002`). Holding a reference to every input (inputs are small, bar
+    one audio window per encoder call) avoids it."""
+
+    def __init__(self, model: ct.models.CompiledMLModel):
+        self.model = model
+        self.inputs: list[dict] = []
+
+    def predict(self, inputs: dict, state=None) -> dict:
+        self.inputs.append(inputs)
+        out = self.model.predict(inputs) if state is None else self.model.predict(inputs, state=state)
+        return {name: np.array(value, copy=True) for name, value in out.items()}
+
+    def make_state(self):
+        return self.model.make_state()
+
+
+def load(directory: Path, name: str, function: str | None = None, compute_units: str | None = None) -> Runner:
+    """Model `name` of the package (function `function` of a multifunction model), on its
+    recorded compute units unless `compute_units` is given."""
+    manifest = json.loads((Path(directory) / "manifest.json").read_text())
+    entry = manifest["coreml"]["models"][name]
+    units = COMPUTE_UNITS[compute_units or entry["compute_units"]]
+    return Runner(ct.models.CompiledMLModel(str(Path(directory) / entry["path"]), units, function_name=function))

@@ -1,7 +1,7 @@
 """`transcribe-eval`: word error rate and speed of model packages on an evaluation set.
 
-    transcribe-eval models/whisper-small models/whisper-small-q8 --set librispeech-20 \\
-        --reference --baseline whisper-small
+    transcribe-eval models/whisper-small models/whisper-small-int8 --set librispeech-20 \\
+        --reference --baseline openai/small
 
 Packages are decoded with the Python twins of the Rust decoders. `--reference` also runs the
 reference implementation for each package's checkpoint, float32 and greedy: openai-whisper
@@ -51,7 +51,6 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="transcribe-eval", description=__doc__.split("\n")[0])
     parser.add_argument("packages", nargs="*", type=Path, help="package directories")
     parser.add_argument("--set", default="librispeech-20", choices=sorted(datasets.SETS))
-    parser.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     parser.add_argument("--language", default="en", help="spoken language, or `auto` to detect it")
     parser.add_argument(
         "--timestamps", action="store_true", help="long-form decoding with timestamps (whisper.transcribe)"
@@ -59,9 +58,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--short-windows",
         action="store_true",
-        help="also run each package encoding short windows at 10/20 s instead of 30 s",
+        help="also run each Whisper package encoding short windows at 10/20 s, where it has those lengths",
     )
-    parser.add_argument("--reference", action="store_true", help="also run openai-whisper for each checkpoint")
+    parser.add_argument(
+        "--reference", action="store_true", help="also run the reference (openai-whisper or NeMo) for each checkpoint"
+    )
     parser.add_argument("--reference-device", default="cpu", help="PyTorch device for --reference")
     parser.add_argument(
         "--baseline", help="run name to compare against (package name, openai/<checkpoint> or nemo/<checkpoint>)"
@@ -78,15 +79,12 @@ def main(argv: list[str] | None = None) -> None:
     print(f"{args.set}: {len(utterances)} utterances, {audio / 60:.1f} min of audio")
 
     runs: list[runner.Run] = []
-    from transcribe_models.coreml import package as coreml_package
-
     for directory in args.packages:
-        device = "coreml" if coreml_package.is_coreml(directory) else args.device
-        print(f"  {directory.name} on {device} …", flush=True)
-        runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps))
+        print(f"  {directory.name} …", flush=True)
+        runs.append(runner.run_package(directory, utterances, language, args.timestamps))
         if args.short_windows and runner.architecture_of(directory) == "whisper":
-            print(f"  {directory.name} (short windows) on {device} …", flush=True)
-            runs.append(runner.run_package(directory, utterances, args.device, language, args.timestamps, True))
+            print(f"  {directory.name} (short windows) …", flush=True)
+            runs.append(runner.run_package(directory, utterances, language, args.timestamps, True))
     if args.reference:
         for checkpoint in dict.fromkeys(runner.checkpoint_of(d) for d in args.packages):
             source = "nemo" if checkpoint.startswith("parakeet-") else "openai"

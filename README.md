@@ -45,18 +45,16 @@ wheel, `nix/mlx.nix`) as `$MLX_DIR`, which `transcribe-mlx` compiles mlx-c again
 Python side pins the same MLX (`packages/models/pyproject.toml`).
 
 ```sh
-# Export model packages (checkpoints -> weights + MLX graphs) into models/, verified against
-# the reference implementation (openai-whisper, NVIDIA NeMo) token for token.
+# Export model packages (checkpoints -> Core ML models) into models/, checked against the
+# reference implementation (openai-whisper, NVIDIA NeMo).
 uv sync
-uv run transcribe-export whisper tiny.en tiny   # also: base small medium large-v3-turbo large-v3
-uv run transcribe-export whisper large-v3-turbo --bits 8   # -> whisper-large-v3-turbo-q8 (also --dtype float16, --bits 4)
-uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3 --bits 8   # -> parakeet-tdt-0.6b-v3-q8 (GPU only)
-uv run transcribe-export parakeet tdt-0.6b-v3 --coreml   # -> parakeet-tdt-0.6b-v3-coreml (Neural Engine, 6-bit weights)
-uv run transcribe-export whisper large-v3 --coreml --compression int8   # -> whisper-large-v3-coreml-int8 (also fp16; default 6-bit)
+uv run transcribe-export whisper tiny.en large-v3   # also: base(.en) small(.en) medium(.en) large-v3-turbo
+uv run transcribe-export parakeet tdt-0.6b-v2 tdt-0.6b-v3   # -> parakeet-tdt-0.6b-v3-coreml (6-bit weights)
+uv run transcribe-export whisper large-v3 --compression int8   # -> whisper-large-v3-coreml-int8 (also fp16; untested)
 
 # Word error rate on LibriSpeech (downloaded to testdata/), optionally against the reference.
-uv run transcribe-eval models/whisper-small models/whisper-small-q8 --baseline whisper-small [--reference]
-uv run transcribe-eval models/parakeet-tdt-0.6b-v3-q8 --reference --baseline nemo/parakeet-tdt-0.6b-v3
+uv run transcribe-eval models/whisper-small-coreml --reference --baseline openai/small
+uv run transcribe-eval models/parakeet-tdt-0.6b-v3-coreml --reference --baseline nemo/parakeet-tdt-0.6b-v3
 uv run transcribe-eval models/whisper-large-v3-coreml --set fleurs-de --language de
 uv run transcribe-power models/parakeet-tdt-0.6b-v3-coreml models/parakeet-tdt-0.6b-v3-q8   # joules per transcription (sudo powermetrics)
 

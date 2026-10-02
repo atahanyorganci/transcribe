@@ -1,10 +1,10 @@
-# uv workspace of the Python side: model implementations and exporters (packages/models).
+# uv workspace of the Python side: model ports, exporters and evaluation (packages/models).
 # The root is not a package; `uv sync` installs the members and the dev tools into .venv/.
 [project]
 name = "transcribe"
 version = "0.0.1"
 requires-python = ">=3.13,<3.14"
-dependencies = ["transcribe-models[whisper,eval,parakeet,coreml]"]
+dependencies = ["transcribe-models[whisper,eval,parakeet]"]
 
 [dependency-groups]
 dev = [

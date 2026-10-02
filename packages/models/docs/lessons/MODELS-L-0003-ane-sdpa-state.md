@@ -1,7 +1,7 @@
 ---
 id: MODELS-L-0003
 status: active
-graduated-to: "packages/models/src/transcribe_models/coreml/whisper.py (_attention)"
+graduated-to: "packages/models/src/transcribe_models/whisper.py (_attention)"
 provenance:
   - branch feat/coreml, commit 2828937 (Whisper on Core ML)
 ---
@@ -28,7 +28,7 @@ from a state.
 
 ## Rule
 
-Core ML exports write attention out (`coreml.whisper._attention`) instead of calling
+Core ML exports write attention out (`whisper._attention`) instead of calling
 `scaled_dot_product_attention` with a mask.
 
 ## Why it is not a test yet

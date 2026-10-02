@@ -1,7 +1,11 @@
-"""Whisper decoding over an exported package, mirroring `transcribe_model_darwin::Whisper`
-(`packages/model-darwin/src/whisper`) step for step.
+"""Whisper decoding on the host, independent of how the models run: windows, prompts,
+language detection, Whisper's sampling rules, and long-form segments. `Whisper` leaves
+encoding a window and one decoder step to a subclass (`transcribe_models.whisper.Whisper`,
+on Core ML); it mirrors `transcribe_model_darwin::Whisper`
+(`packages/model-darwin/src/whisper`) step for step, as specified in
+`packages/model-darwin/docs/spec/whisper-decoding.md`.
 
-The Rust tests reproduce the transcripts this module produces (`reference.json`), so any
+The Rust tests reproduce the transcripts this decoder produces (`reference.json`), so any
 change to the decoding rules must be made in both places.
 """
 
@@ -9,13 +13,11 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import mlx.core as mx
 import numpy as np
-
-from transcribe_models import package
 
 
 @dataclass
@@ -113,29 +115,93 @@ class Vocab:
         return data.decode("utf-8", errors="replace")
 
 
-class Whisper:
-    """A Whisper package loaded for one device. Graphs are compiled on the GPU, as
-    `transcribe_model_darwin::Whisper` does by default, so both decode identically."""
+# `max_initial_timestamp` (1.0 s) in timestamp steps of 0.02 s.
+MAX_INITIAL_TIMESTAMP = 50
 
-    def __init__(self, directory: Path, device: str = "gpu", compile: bool | None = None, short_windows: bool = True):
+
+def _logsumexp(x: np.ndarray) -> float:
+    m = float(np.max(x))
+    if m == -math.inf:
+        return -math.inf
+    return m + math.log(float(np.sum(np.exp(x - m))))
+
+
+@dataclass
+class SamplerState:
+    """Tokens sampled, the last and penultimate (-1 if none), the last timestamp (-1)."""
+
+    n: int = 0
+    last: int = -1
+    penultimate: int = -1
+    last_timestamp: int = -1
+
+    def after(self, token: int, timestamp_begin: int) -> SamplerState:
+        """The state after sampling `token`."""
+        last_timestamp = token if token >= timestamp_begin else self.last_timestamp
+        return SamplerState(self.n + 1, token, self.last, last_timestamp)
+
+
+def sample(
+    tokens: dict,
+    logits: np.ndarray,
+    bias: np.ndarray,
+    timestamps: bool,
+    s: SamplerState,
+    max_initial_timestamp: int = MAX_INITIAL_TIMESTAMP,
+) -> tuple[int, float]:
+    """Greedy choice of the next token and its log-probability, as `whisper.decode` with
+    temperature 0, computed in float64: `logits` plus `bias` (`SuppressTokens`, and
+    `SuppressBlank` on the first step) and with `timestamps` the rules of
+    `ApplyTimestampRules`: `<|notimestamps|>` is suppressed; timestamps come in pairs (after
+    one, a timestamp or EOT must follow; after two, or a lone first one, text or EOT);
+    timestamps never decrease (and a segment cannot end where it started); the first token
+    is a timestamp of at most `max_initial_timestamp`; and if the timestamp tokens together
+    are likelier than the best text token, a timestamp is forced. The first highest score
+    wins ties; the log-probability is taken after the rules, as `GreedyDecoder` sums it."""
+    tb, eot = tokens["timestamp_begin"], tokens["eot"]
+    scores = logits.astype(np.float64) + bias
+    if timestamps:
+        ids = np.arange(len(scores))
+        is_timestamp = ids >= tb
+        last_was = s.n >= 1 and s.last >= tb
+        penultimate_was = s.n < 2 or s.penultimate >= tb
+        masked = ids == tokens["no_timestamps"]
+        if last_was and penultimate_was:
+            masked |= is_timestamp
+        if last_was and not penultimate_was:
+            masked |= ids < eot
+        if s.last_timestamp >= 0:
+            lower = s.last_timestamp if last_was and not penultimate_was else s.last_timestamp + 1
+            masked |= is_timestamp & (ids < lower)
+        if s.n == 0:
+            masked |= ~is_timestamp | (ids > tb + max_initial_timestamp)
+        scores[masked] = -np.inf
+        logprobs = scores - _logsumexp(scores)
+        if _logsumexp(logprobs[tb:]) > np.max(logprobs[:tb]):
+            scores[:tb] = -np.inf
+    token = int(np.argmax(scores))
+    return token, float(scores[token] - _logsumexp(scores))
+
+
+class Whisper:
+    """A Whisper package's decoding. Subclasses load the models and implement `encode` (one
+    window) and `step` (one token)."""
+
+    def __init__(self, directory: Path, short_windows: bool = True):
         self.directory = Path(directory)
         manifest = json.loads((self.directory / "manifest.json").read_text())
         self.name = manifest["name"]
         self.config = json.loads((self.directory / manifest["config"]["path"]).read_text())
         self.vocab = Vocab(self.directory / manifest["vocabulary"]["path"])
-        self.device = device
-        # Encode short windows at the shortest traced length that holds them, not 30 s.
-        self.short_windows = short_windows
-        graphs = package.load_graphs(self.directory, device, device == "gpu" if compile is None else compile)
-        self.encoder, self.decoder, self.sampler = graphs["encoder"], graphs["decoder"], graphs["sampler"]
         self.dims = self.config["dims"]
         self.tokens = self.config["tokens"]
-        vocab = self.dims["n_vocab"]
-        suppress = np.zeros(vocab, np.float32)
-        suppress[self.config["suppress_tokens"]] = -np.inf
-        first = suppress.copy()
-        first[self.config["suppress_blank"]] = -np.inf
-        self.suppress, self.suppress_first = mx.array(suppress), mx.array(first)
+        # Encode short windows at the shortest length the package has that holds them.
+        self.short_windows = short_windows
+        self.buckets = self.config["audio_buckets"] if short_windows else [self.config["chunk_samples"]]
+        self.suppress = np.zeros(self.dims["n_vocab"])
+        self.suppress[self.config["suppress_tokens"]] = -np.inf
+        self.suppress_first = self.suppress.copy()
+        self.suppress_first[self.config["suppress_blank"]] = -np.inf
 
     @property
     def multilingual(self) -> bool:
@@ -144,45 +210,22 @@ class Whisper:
     def languages(self) -> list[str]:
         return sorted(self.config["languages"]) if self.multilingual else ["en"]
 
-    # Graph calls -----------------------------------------------------------------------
+    # Models ----------------------------------------------------------------------------
 
-    def encode(self, window: np.ndarray) -> tuple[mx.array, mx.array]:
-        """Encodes one window, zero-padded to `chunk_samples`, or with `short_windows` to the
-        shortest `audio_buckets` length that holds it."""
-        n = self.config["chunk_samples"]
-        if self.short_windows:
-            n = min((b for b in self.config.get("audio_buckets", [n]) if b >= len(window)), default=n)
-        padded = np.zeros(n, np.float32)
-        padded[: len(window)] = window[:n]
-        return tuple(self.encoder(mx.array(padded)))
+    def encode(self, window: np.ndarray):
+        """Encodes one window (zero-padded to the shortest of `self.buckets` that holds it,
+        30 s at most); returns what `step` needs to attend to it."""
+        raise NotImplementedError
 
-    def empty_cache(self) -> list[mx.array]:
-        """Zeroed self-attention caches, one key and one value array per layer."""
-        d = self.dims
-        dtype = getattr(mx, self.config.get("dtype", "float32"))
-        return [mx.zeros((1, d["n_text_ctx"], d["n_text_state"]), dtype=dtype) for _ in range(2 * d["n_text_layer"])]
-
-    def run(self, tokens: list[int], offset: int, cache: list, cross) -> tuple[mx.array, list]:
-        """Decodes `tokens` (one, or up to `prompt_tokens` padded to that many) at `offset`;
-        returns logits `[T, n_vocab]` for the padded tokens and the updated caches. The
-        caller should drop its references to `cache` so MLX can update it in place."""
-        n = 1 if len(tokens) == 1 else self.config["prompt_tokens"]
-        padded = tokens + [tokens[-1]] * (n - len(tokens))
-        logits, *cache = self.decoder(
-            mx.array([padded], dtype=mx.int32), mx.array([offset], dtype=mx.int32), *cross, *cache
-        )
-        return logits[0], cache
-
-    def step(self, token: int, offset: int, cache: list, cross) -> tuple[mx.array, list]:
-        """One decoder step; returns `[n_vocab]` logits and the updated caches."""
-        logits, cache = self.run([token], offset, cache, cross)
-        return logits[0], cache
+    def step(self, token: int, offset: int, cross) -> np.ndarray:
+        """Decodes `token` at `offset` against the encoded window `cross`; returns the
+        logits, `[n_vocab]` float32."""
+        raise NotImplementedError
 
     # Decoding --------------------------------------------------------------------------
 
-    def best_language(self, logits: mx.array) -> str:
+    def best_language(self, logits: np.ndarray) -> str:
         """Most likely language token in `logits` after `<|startoftranscript|>`."""
-        logits = np.array(logits)
         languages = self.config["languages"]
         # Like Rust's `Iterator::max_by` over the sorted codes: the last maximum wins ties.
         best = None
@@ -190,10 +233,6 @@ class Whisper:
             if best is None or logits[languages[code]] >= logits[languages[best]]:
                 best = code
         return best
-
-    def detect_language(self, cross) -> str:
-        logits, _ = self.run([self.tokens["sot"]], 0, self.empty_cache(), cross)
-        return self.best_language(logits[0])
 
     def prompt(self, language: str, task: str = "transcribe", timestamps: bool = False) -> list[int]:
         t = self.tokens
@@ -211,43 +250,38 @@ class Whisper:
         timestamps: bool = False,
         margins: bool = False,
     ) -> Window:
-        """Prompts and decodes one window greedily with Whisper's rules (`SuppressTokens`,
-        `SuppressBlank`, and `ApplyTimestampRules` if `timestamps`), through the `sampler`
-        graph. The prompt is decoded in one call; if `language` is None, the
-        `<|startoftranscript|>` logits pick it first (two calls)."""
+        """Prompts token by token (on a multilingual model without a `language`, the
+        `<|startoftranscript|>` logits pick it), then decodes greedily with `sample`
+        (`SuppressTokens`, `SuppressBlank`, and `ApplyTimestampRules` if `timestamps`)."""
         sot = self.tokens["sot"]
-        cache = self.empty_cache()
+        first = self.step(sot, 0, cross)
         if language is None and self.multilingual:
-            logits, cache = self.run([sot], 0, cache, cross)
-            first = logits[0]
             language = self.best_language(first)
-            prompt = self.prompt(language, task, timestamps)
-            logits, cache = self.run(prompt[1:], 1, cache, cross)
-            logits = logits[len(prompt) - 2]
-        else:
-            language = language or "en"
-            prompt = self.prompt(language, task, timestamps)
-            all_logits, cache = self.run(prompt, 0, cache, cross)
-            first, logits = all_logits[0], all_logits[len(prompt) - 1]
+        language = language or "en"
+        prompt = self.prompt(language, task, timestamps)
+        logits = first
+        for offset, token in enumerate(prompt[1:], 1):
+            logits = self.step(token, offset, cross)
         window = Window(language=language, tokens=[])
-        window.no_speech_prob = float(mx.softmax(first)[self.tokens["no_speech"]].item())
+        e = np.exp(first.astype(np.float64) - first.max())
+        window.no_speech_prob = float(e[self.tokens["no_speech"]] / e.sum())
         offset = len(prompt)
         max_tokens = min(max_tokens, self.dims["n_text_ctx"] - offset)
-        state = [mx.array([v], dtype=mx.int32) for v in (0, -1, -1, -1)]
-        flag = mx.array([timestamps])
+        state = SamplerState()
         while len(window.tokens) < max_tokens:
             bias = self.suppress_first if not window.tokens else self.suppress
-            token, logprob, *next_state = self.sampler(logits.reshape(1, 1, -1), bias, flag, *state)
-            token = int(token.item())
-            window.sum_logprob += float(logprob.item())
+            token, logprob = sample(self.tokens, logits, bias, timestamps, state)
+            window.sum_logprob += logprob
             if margins:
-                top2 = mx.topk(logits + bias, 2)
-                window.margins.append(float(mx.max(top2) - mx.min(top2)))
+                top2 = np.sort(logits.astype(np.float64) + bias)[-2:]
+                window.margins.append(float(top2[1] - top2[0]))
             if token == self.tokens["eot"]:
                 break
             window.tokens.append(token)
-            state = next_state
-            logits, cache = self.step(token, offset, cache, cross)
+            state = state.after(token, self.tokens["timestamp_begin"])
+            if len(window.tokens) == max_tokens:
+                break
+            logits = self.step(token, offset, cross)
             offset += 1
         return window
 
