@@ -43,9 +43,11 @@ Optional, not targeted: Qwen3-ASR, CTC vocabulary boosting, Whisper large-v1/v2,
 
 - New decode loops (transducer greedy loop, streaming encoder cache), tokenizers
   (SentencePiece, byte-level BPE) and a streaming API in `transcribe-core`.
-- The runtime for transducers is open: MLX or Core ML on the Neural Engine
-  ([REC-0011](REC-0011-coreml-route.md)).
-- An object-safe loader that picks the implementation from a package's `architecture`.
+- The runtime for transducers was open: MLX or Core ML on the Neural Engine
+  ([REC-0011](REC-0011-coreml-route.md)). Settled by [REC-0017](REC-0017-coreml-only.md):
+  Core ML for every model.
+- An object-safe loader that picks the implementation from a package's `architecture`
+  (done as `AnyModel`).
 - Licenses per model: Whisper MIT; Parakeet CC-BY-4.0 (attribution required); Nemotron,
   Cohere Transcribe and Qwen3-ASR unverified. FluidVoice is GPL-3.0 since 2026-02-23 and
   this repository is Apache-2.0: FluidVoice is a reference for model choice and API design
@@ -196,4 +198,9 @@ Decoding strategy decides most of the work; models in the same family share a de
   On an Apple M4 the 8-bit v3 package (656 MiB) transcribes 11 s in 0.12 s and 62 s in
   0.74 s, against 0.57 s and 2.41 s for Whisper large-v3-turbo-q8; FluidVoice's Core ML v3
   is 461 MiB.
-
+- 2026-10-02: Core ML is the only runtime ([REC-0017](REC-0017-coreml-only.md)): Whisper
+  `tiny.en`, `base(.en)`, `small(.en)`, `medium(.en)`, `large-v3-turbo` and `large-v3`, and
+  Parakeet TDT 0.6B v2 and v3, as Core ML packages with 6-bit weights, mostly on the Neural
+  Engine. Whisper `tiny` (multilingual) is not exported: at 6 bits it failed the coverage
+  gate. On an Apple M4 the v3 package (475 MiB) transcribes 11 s in 46 ms and 62 s in
+  0.45 s, against 0.36 s and 1.84 s for Whisper large-v3-turbo (583 MiB).
