@@ -71,8 +71,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--loop", type=float, default=40.0, help="seconds of transcription per row")
     parser.add_argument("--samples", type=int, default=25, help="power samples (s) per row, below --loop")
     parser.add_argument("--no-boost", action="store_true", help="without the busy CPU core (DARWIN-0003)")
+    parser.add_argument("--bench", type=Path, help="the bench binary (default: target/release/examples/bench)")
     args = parser.parse_args(argv)
-    bench = paths.repo_root() / "target/release/examples/bench"
+    bench = args.bench or paths.repo_root() / "target/release/examples/bench"
     idle = powermetrics(15)
     print("Idle: " + ", ".join(f"{k} {idle[k]:.0f} mW" for k in ("cpu", "gpu", "ane", "combined")) + "\n")
     columns = "ms per transcription | CPU mW | GPU mW | ANE mW | combined mW | J per transcription | J above idle"
