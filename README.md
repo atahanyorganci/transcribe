@@ -13,7 +13,7 @@ behind a platform-independent trait.
 | [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` and `StreamingTranscriber` traits, `Audio`, `TranscribeOptions`, `Transcript`, the re-transcription stream | [SPEC](packages/core/docs/SPEC.md)         |
 | [`packages/coreml`](packages/coreml)             | `transcribe-coreml` (Rust)       | Safe Rust bindings to Core ML (over `objc2-core-ml`): models, multi-arrays, states             | [SPEC](packages/coreml/docs/SPEC.md)       |
 | [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet, Nemotron, Cohere); loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
-| [`packages/models`](packages/models)             | `transcribe-models` (Python)     | PyTorch ports, Core ML export (`transcribe-export`), evaluation (`transcribe-eval`, `transcribe-power`) | [SPEC](packages/models/docs/SPEC.md)       |
+| [`packages/models`](packages/models)             | `transcribe-models` (Python)     | PyTorch ports, Core ML export (`transcribe-export`), evaluation (`transcribe-eval`, `transcribe-power`), publishing (`transcribe-publish`) | [SPEC](packages/models/docs/SPEC.md)       |
 
 The repository is a Cargo workspace and a uv workspace (`pyproject.toml`, one `.venv` at the
 root). Exported packages go to `models/` and test audio to `testdata/` at the root; both are
@@ -30,11 +30,13 @@ Documentation follows the skills in [`.agents/skills`](.agents/skills):
   [Whisper packages](docs/spec/whisper-package.md) and
   [Parakeet packages](docs/spec/parakeet-package.md),
   [Nemotron packages](docs/spec/nemotron-package.md) and
-  [Cohere packages](docs/spec/cohere-package.md).
+  [Cohere packages](docs/spec/cohere-package.md), and the [catalog](docs/spec/catalog.md)
+  of published packages.
 - **Decisions:** choices with their options, consequences and the numbers behind them, in
   [`docs/decisions/`](docs/decisions) (`REC-`) and `packages/<name>/docs/decisions/`. Start
   with [REC-0017](docs/decisions/REC-0017-coreml-only.md) (Core ML on the Neural Engine, the only runtime)
-  and [REC-0018](docs/decisions/REC-0018-package-format-3.md) (how models are distributed).
+  and [REC-0018](docs/decisions/REC-0018-package-format-3.md) (the package format) and
+  [REC-0022](docs/decisions/REC-0022-hugging-face.md) (publishing on Hugging Face).
 - **Lessons:** surprises that cost time, and the test or spec line that now guards against
   them, in [`docs/lessons/`](docs/lessons) (`REC-L-`) and `packages/<name>/docs/lessons/`.
 - **Work in progress:** GitHub issues for work items; `WORKLOG.md` (not committed) for the
@@ -65,6 +67,12 @@ uv run transcribe-eval models/nemotron-3.5-asr-0.6b --latency 0.32 --reference  
 uv run transcribe-eval models/cohere-transcribe-03-2026 --reference --baseline transformers/cohere-transcribe-03-2026
 uv run transcribe-power models/parakeet-tdt-0.6b-v3   # joules per transcription (sudo powermetrics)
 
+# Publish packages exported at a clean commit on Hugging Face (yorganci/<model>-<6bit|int8>-coreml)
+# and pin them in catalog.json; then download them as an app would.
+uv run transcribe-publish upload models/whisper-large-v3 --dry-run   # checks, writes the card
+uv run transcribe-publish upload models/* [--private]
+uv run transcribe-publish check [whisper-large-v3]
+
 cargo test --workspace                          # tests whisper-tiny.en, parakeet-tdt-0.6b-v3, nemotron-3.5-asr-0.6b,
                                                 # parakeet-realtime-eou-120m; TRANSCRIBE_TEST_MODELS='*' for all
 cargo run --release -p transcribe-model-darwin --example transcribe -- \
@@ -81,8 +89,8 @@ cargo deny check licenses
 ```
 
 An export (`models/whisper-<name>/`) is a [model package](docs/spec/model-package.md):
-`manifest.json`, `config.json`, `vocab.tiktoken`, and the compiled Core ML models
-(`coreml/*.mlmodelc`) with their weights. The exporter also writes `reference.json`, the
+`manifest.json`, `config.json`, `vocab.tiktoken`, the compiled Core ML models
+(`coreml/*.mlmodelc`) with their weights, and the weights' `LICENSE` and `NOTICE`. The exporter also writes `reference.json`, the
 transcripts the Rust tests must reproduce; it is not part of the package.
 
 ## Using it
@@ -114,13 +122,16 @@ for chunk in microphone {                   // 16 kHz mono, any length
 let transcript = stream.finish()?;
 ```
 
+Published packages are on Hugging Face under [`yorganci`](https://huggingface.co/yorganci), one
+repository per package, pinned in [`catalog.json`](catalog.json) ([catalog](docs/spec/catalog.md)).
 For the options, threading and how to ship an app with downloaded models, see the
 [`transcribe-model-darwin` spec](packages/model-darwin/docs/SPEC.md).
 
 Model weights have their own licenses: Whisper MIT, Parakeet TDT CC-BY-4.0 (attribution:
-"NVIDIA Parakeet TDT 0.6B v2/v3"), Nemotron 3.5 ASR OpenMDW-1.1 (the package ships the
-license text), Parakeet realtime EOU the NVIDIA Open Model License (the package ships the
-license text and NVIDIA's notice), Cohere Transcribe Apache-2.0. A package's manifest records its license.
+"NVIDIA Parakeet TDT 0.6B v2/v3"), Nemotron 3.5 ASR OpenMDW-1.1, Parakeet realtime EOU the
+NVIDIA Open Model License, Cohere Transcribe Apache-2.0. A package's manifest records its
+license, and every package ships the license text (`LICENSE`) and a `NOTICE` with the
+attribution and the changes made to the weights.
 
 ## License
 

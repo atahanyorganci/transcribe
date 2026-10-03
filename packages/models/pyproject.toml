@@ -20,11 +20,14 @@ whisper = ["openai-whisper==20250625"]
 eval = ["jiwer>=4", "soundfile>=0.13", "openai-whisper==20250625"]
 # Parakeet and Nemotron checkpoints (.nemo) and the reference implementation.
 parakeet = ["nemo_toolkit[asr]==3.0.0"]
+# `transcribe-publish`: Hugging Face repositories, uploads and model cards.
+publish = ["huggingface_hub>=1.33"]
 
 [project.scripts]
 transcribe-export = "transcribe_models.cli:main"
 transcribe-eval = "transcribe_models.eval.cli:main"
 transcribe-power = "transcribe_models.power:main"
+transcribe-publish = "transcribe_models.publish:main"
 
 [build-system]
 requires = ["uv_build>=0.12.11,<0.13"]

@@ -1,10 +1,11 @@
 ---
 id: REC-0018
-status: proposed
+status: accepted
 provenance:
   - branch refactor/coreml-only (format 3, package names without `-coreml`)
   - commits f751f4b and 468bc14 (MLX removed from Python, Rust and Nix)
   - REC-0002 (model package format 2), REC-0015 (Core ML models in format 2)
+  - accepted by the user, 2026-10-03 (branch feat/publish), before the first publication (REC-0022)
 supersedes: [REC-0002, REC-0015]
 superseded-by: []
 ---

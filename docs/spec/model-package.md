@@ -26,6 +26,8 @@ whisper-large-v3/
 ├── manifest.json
 ├── config.json
 ├── vocab.tiktoken
+├── LICENSE                   (the weights' license text)
+├── NOTICE                    (attribution, source, changes)
 └── coreml/
     ├── frontend.mlmodelc/…   (model.mil, coremldata.bin, weights/weight.bin, …)
     ├── encoder.mlmodelc/…
@@ -45,6 +47,7 @@ not part of the package.
   "architecture": "whisper",
   "license": "MIT",
   "source": "https://openaipublic.azureedge.net/main/whisper/models/…/large-v3.pt",
+  "exporter": { "name": "transcribe-models", "version": "0.0.1", "commit": "bb74c86…" },
   "config": { "path": "config.json", "bytes": 1562, "sha256": "7cd3…" },
   "vocabulary": { "kind": "tiktoken", "path": "vocab.tiktoken", "bytes": 835554, "sha256": "306c…" },
   "coremltools": "9.0",
@@ -58,19 +61,21 @@ not part of the package.
       "files": [{ "path": "coreml/encoder.mlmodelc/model.mil", "bytes": 1234, "sha256": "…" }, "…"]
     },
     "…": "…"
-  }
+  },
+  "notices": [{ "path": "LICENSE", "bytes": 1063, "sha256": "…" }, { "path": "NOTICE", "…": "…" }]
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `format` | `3`. Readers reject other values (format 2 packages must be re-exported). Incompatible changes increase it. Readers ignore unknown fields, so optional fields can be added without a new format. |
-| `name` | Package name: `whisper-<checkpoint>` or `parakeet-<checkpoint>`, with `-int8` or `-fp16` for non-default weight compression, e.g. `whisper-large-v3`. |
+| `name` | Package name: the family and checkpoint (`whisper-large-v3`, `parakeet-tdt-0.6b-v3`, `nemotron-3.5-asr-0.6b`, `parakeet-realtime-eou-120m`, `cohere-transcribe-03-2026`), with `-pal6`, `-int8` or `-fp16` for a non-default weight compression. |
 | `architecture` | Selects the loader. It defines the contents of `config.json`, the vocabulary kind, the model names and their signatures. |
 | `license` | SPDX license expression of the weights. |
 | `source` | Where the weights come from (a checkpoint URL or name). |
 | `config` | The configuration file. |
-| `vocabulary` | The vocabulary file and its `kind` (`tiktoken` for Whisper, `sentencepiece` for Parakeet). |
+| `exporter` | Optional: what wrote the package, `{name, version, commit}`; `commit` is the repository's commit (`-dirty` with uncommitted changes, `null` outside a checkout), so a package can be rebuilt byte for byte ([export.md](../../packages/models/docs/spec/export.md)). |
+| `vocabulary` | The vocabulary file and its `kind` (`tiktoken` for Whisper, `sentencepiece` for the others). |
 | `coremltools` | Version that converted the models. |
 | `minimum_macos` | Oldest macOS that runs them: `15.0` (stateful and multifunction models). |
 | `models` | Model name (defined by the architecture) → a compiled model (`.mlmodelc` directory); at least one. |
@@ -79,7 +84,7 @@ not part of the package.
 | `models.*.functions` | Functions of a multifunction model (one per input shape, weights stored once), the default first; empty for a single function. |
 | `models.*.compression` | Weight compression, e.g. `int8 linear symmetric per-channel`, or `null`. |
 | `models.*.files` | Every file of the directory, each inside `path`. |
-| `notices` | Optional: files whose terms require a copy with the weights (e.g. a license), at the package root. Verified with the other files ([REC-0019](../decisions/REC-0019-nemotron-offline.md)). |
+| `notices` | Optional for readers: files whose terms require a copy with the weights, at the package root, verified with the other files ([REC-0019](../decisions/REC-0019-nemotron-offline.md)). `transcribe-models` writes two in every package: `LICENSE`, the weights' license text, and `NOTICE`, the attribution the license asks for, the source and how the package changed the weights; packages without them aren't published ([REC-0022](../decisions/REC-0022-hugging-face.md)). |
 
 Every file entry has:
 
@@ -100,13 +105,20 @@ executable, in a cache of limited size
 
 ## Distribution
 
-Typical flow for an app that downloads models:
+Published packages are Hugging Face repositories, one per package, under `yorganci`
+([REC-0022](../decisions/REC-0022-hugging-face.md)); the catalog (`catalog.json`,
+[catalog.md](catalog.md)) lists each with the commit it is pinned to and its manifest's
+hash. Typical flow for an app that downloads models:
 
-1. Fetch `manifest.json` (from a catalog, a Hugging Face repository, or a release).
-2. Download every file it lists. Write each to a temporary name, check its size and
+1. Fetch `manifest.json` from the catalog entry's `url` (`https://huggingface.co/<repo>/
+   resolve/<commit>/`) and check it against the entry's `manifest` hash.
+2. Download every file it lists from the same prefix, following redirects (the Hub
+   answers with redirects to its CDN). Write each to a temporary name, check its size and
    SHA-256, then rename it into place. `Package::verify()` re-checks an installed package.
 3. Load with an architecture loader such as `Whisper::load` (or `AnyModel::load`). This
    checks the size of every file it uses.
+
+`transcribe-publish check` does steps 1 and 2 in Python.
 
 ## Architectures
 

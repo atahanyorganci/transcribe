@@ -2434,7 +2434,7 @@ name = "transcribe"
 version = "0.0.1"
 source = { virtual = "." }
 dependencies = [
-    { name = "transcribe-models", extra = ["eval", "parakeet", "whisper"] },
+    { name = "transcribe-models", extra = ["eval", "parakeet", "publish", "whisper"] },
 ]
 
 [package.dev-dependencies]
@@ -2444,7 +2444,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "transcribe-models", extras = ["whisper", "eval", "parakeet"], editable = "packages/models" }]
+requires-dist = [{ name = "transcribe-models", extras = ["whisper", "eval", "parakeet", "publish"], editable = "packages/models" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2471,6 +2471,9 @@ eval = [
 parakeet = [
     { name = "nemo-toolkit", extra = ["asr"] },
 ]
+publish = [
+    { name = "huggingface-hub" },
+]
 whisper = [
     { name = "openai-whisper" },
 ]
@@ -2478,6 +2481,7 @@ whisper = [
 [package.metadata]
 requires-dist = [
     { name = "coremltools", specifier = "==9.0" },
+    { name = "huggingface-hub", marker = "extra == 'publish'", specifier = ">=1.33" },
     { name = "jiwer", marker = "extra == 'eval'", specifier = ">=4" },
     { name = "nemo-toolkit", extras = ["asr"], marker = "extra == 'parakeet'", specifier = "==3.0.0" },
     { name = "numpy", specifier = ">=2" },
@@ -2486,7 +2490,7 @@ requires-dist = [
     { name = "soundfile", marker = "extra == 'eval'", specifier = ">=0.13" },
     { name = "torch", specifier = ">=2.7" },
 ]
-provides-extras = ["whisper", "eval", "parakeet"]
+provides-extras = ["whisper", "eval", "parakeet", "publish"]
 
 [[package]]
 name = "transformers"

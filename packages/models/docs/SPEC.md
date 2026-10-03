@@ -11,12 +11,16 @@ uv workspace.
 
 - **`transcribe_models.manifest`:** `read(dir)`, a package's manifest; formats other than
   `FORMAT` (3) raise `ValueError` ([model-package.md](../../../docs/spec/model-package.md)).
-  Imports no coremltools.
+  `files(manifest)`, every file entry (config, vocabulary, models, notices);
+  `verify(dir)`, the manifest after checking every file's path, size and SHA-256 (as
+  `Package::verify`); `sha256(path)`. Imports no coremltools.
 - **`transcribe_models.package`:** writing and running packages.
-  - `write(out, name=, architecture=, license=, source=, config=, vocabulary=, models=,
-    notices=())`: compiles each `Model(name, package, compute_units, functions,
-    compression)` (`.mlpackage`) into a format 3 package, copies the notices (e.g. a license
-    that must ship with the weights) and returns its manifest.
+  - `write(out, name=, architecture=, terms=, source=, config=, vocabulary=, models=)`:
+    compiles each `Model(name, package, compute_units, functions, compression)`
+    (`.mlpackage`) into a format 3 package, writes the license text and `NOTICE` of
+    `Terms(license, text, attribution)` (`notice`), records the exporter (`exporter()`:
+    version and commit) and returns its manifest. License texts are in `LICENSES`
+    (`transcribe_models/licenses/`, copied from their publishers).
   - `save_multifunction(packages, out)`: one multifunction model from single-function
     ones, shared weights stored once.
   - `compress(package, out, compression, palettes)` with `COMPRESSION` (`pal6`, `int8`,
@@ -51,14 +55,20 @@ uv workspace.
   `decoding_config`), `reference.parakeet` (`load`, `CHECKPOINTS`, `LANGUAGES`, `Dims`,
   `dims_of`, `vocabulary_file`, `punctuation`, `nemo_hypothesis`), `reference.nemotron`
   (the same for the cache-aware checkpoints, `CHECKPOINTS` of `Checkpoint`s with their
-  package, license, notices, attention contexts, languages and default compression; plus
-  `load(name, right)`, `set_context`, `prompts`, `nemo_language`, `language_tags`,
-  `eou_token`, `notice_text`), `reference.cohere` (transformers: `load`, `generate`, `REPO`, `Dims`,
+  package, license and its text and attribution, attention contexts, languages and default
+  compression; plus `load(name, right)`, `set_context`, `prompts`, `nemo_language`,
+  `language_tags`, `eou_token`), `reference.cohere` (transformers: `load`, `generate`, `REPO`, `Dims`,
   `dims_of`, `prompts`, `pieces`, `vocabulary_file`, `mel_filters`). After NeMo's
   `transcribe`, the model is put back in eval mode
   ([MODELS-L-0005](lessons/MODELS-L-0005-nemo-transcribe-train.md)).
 - **`transcribe_models.eval`:** datasets, WER and runners
   ([evaluation.md](spec/evaluation.md)).
+- **`transcribe_models.publish`:** publishing on Hugging Face
+  ([REC-0022](../../../docs/decisions/REC-0022-hugging-face.md)): `repository(manifest,
+  namespace)` (`<namespace>/<source model>-<6bit|int8|fp16>-coreml`, from `BASE_MODELS`
+  and `LABELS`), `publishable(dir)`, `card(dir, manifest, repo, reports)`, `upload(dir, api,
+  private=)` (a catalog entry), `update_catalog(path, entry)`, `check(entry, out, token)`
+  ([catalog.md](../../../docs/spec/catalog.md)).
 - **`transcribe_models.paths`:** `repo_root()` (the directory whose `pyproject.toml`
   declares the uv workspace), `models_dir()`.
 
@@ -67,7 +77,7 @@ gitignored and shared with the Rust tests ([REC-0003](../../../docs/decisions/RE
 
 ## Application
 
-All three are console scripts installed by `uv sync` and run from anywhere in the
+All four are console scripts installed by `uv sync` and run from anywhere in the
 repository. Every run is sized to finish within 10 minutes on the development machine
 ([REC-0005](../../../docs/decisions/REC-0005-test-budget.md)).
 
@@ -114,6 +124,28 @@ energy per transcription. Measures idle power, then for each clip and package ru
 power with `powermetrics` (passwordless `sudo`) once it has warmed up; prints ms per
 transcription, mean power per unit, joules per transcription, in total and above idle.
 
+### `transcribe-publish`
+
+Publishes packages on Hugging Face, one repository per package, and keeps the catalog
+(`catalog.json`, [catalog.md](../../../docs/spec/catalog.md)) that apps download from
+([REC-0022](../../../docs/decisions/REC-0022-hugging-face.md)).
+
+- `transcribe-publish upload <package>... [--private] [--dry-run] [--namespace yorganci]
+  [--reports testdata/eval] [--catalog catalog.json]`: publishes only verified packages
+  with `LICENSE` and `NOTICE`, exported at a clean commit. One commit per repository with
+  exactly the files the manifest lists, `manifest.json` and a model card (`README.md`:
+  license, source model, languages, models, usage, the `transcribe-eval` reports newer than
+  the package, the notice); files the package doesn't have are deleted, and nothing is
+  committed when the repository already holds the package. The visibility follows
+  `--private`. Each package's catalog entry pins the commit. `--dry-run` checks the
+  packages and writes their cards to a temporary directory.
+- `transcribe-publish check [<name>...] [--out DIR] [--anonymous] [--catalog catalog.json]`:
+  downloads catalog entries over plain HTTPS as an app would (the manifest checked against
+  the catalog, every file to a temporary name, checked, renamed) and verifies them; the
+  token (`hf auth login`) goes to the Hub only, not to its CDN.
+- Dependencies: the `publish` extra (huggingface_hub) and a token with write access to the
+  namespace.
+
 ### Tests
 
 `uv run pytest` (from the repository root): the package writer, loader and compression on
@@ -123,5 +155,7 @@ greedy TDT and block RNN-T loops against NeMo's label looping, Nemotron's window
 offline decoding (the same tokens, commits never revised, restarts after utterance ends),
 prompts, language tags and utterance ends, Cohere's chunks, vocabulary and
 greedy loop, the splitting, chunking and timestamp rules,
-WER and normalization, and an evaluation smoke test when `whisper-tiny.en` and
+WER and normalization, the publisher offline (repository names, the checks before
+publishing, every exporter's license terms, cards, uploads against a fake Hub, the catalog,
+downloads and redirects), and an evaluation smoke test when `whisper-tiny.en` and
 LibriSpeech are present.
