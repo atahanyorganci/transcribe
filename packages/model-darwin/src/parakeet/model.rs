@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use transcribe_coreml::{Model as CoreMlModel, MultiArray};
+use transcribe_coreml::{DataType, Model as CoreMlModel, MultiArray};
 
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{Stats, common::EncoderTimes, package::Package};
@@ -165,23 +165,32 @@ impl Model {
         let hidden = d.joint_hidden;
         let blank = self.config.blank as i32;
         let state = [d.pred_layers, 1, d.pred_hidden];
-        let zeros = vec![0f32; state.iter().product()];
-        let mut h = MultiArray::from_slice(&zeros, &state)?;
-        let mut c = MultiArray::from_slice(&zeros, &state)?;
+        // The state before and after a step; the step writes into the second pair, which
+        // becomes the first when it emits a token. Core ML writes the outputs into these
+        // arrays instead of allocating its own (`predict_into`).
+        let [h, c, h_next, c_next] = [(); 4].map(|_| MultiArray::zeros(&state, DataType::Float32));
+        let (mut h, mut c, mut h_next, mut c_next) = (h?, c?, h_next?, c_next?);
         let frame = MultiArray::from_slice(&vec![0f32; hidden], &[1, hidden])?;
         let label = MultiArray::from_slice(&[blank], &[1])?;
         let durations = &self.config.durations;
         let tokens_end = blank as usize + 1;
+        let logits_out = MultiArray::zeros(&[1, tokens_end + d.num_durations], DataType::Float16)?;
         let mut logits = Vec::new();
         let (mut t, mut count, mut last_t) = (0usize, 0u32, None::<usize>);
         let mut tokens = Vec::new();
         while t < frames {
             frame.write(&enc[t * hidden..(t + 1) * hidden])?;
-            let out = stats.decoder_call(|| {
-                self.decoder
-                    .predict(&[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)])
+            stats.decoder_call(|| {
+                self.decoder.predict_into(
+                    &[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)],
+                    &[
+                        ("logits", &logits_out),
+                        ("h_out", &h_next),
+                        ("c_out", &c_next),
+                    ],
+                )
             })?;
-            out.get("logits")?.read_f32_into(&mut logits)?;
+            logits_out.read_f32_into(&mut logits)?;
             let token = argmax(&logits[..tokens_end]) as i32;
             let mut duration = durations
                 .get(argmax(&logits[tokens_end..]))
@@ -203,8 +212,8 @@ impl Model {
                     t += 1;
                 }
                 label.write(&[token])?;
-                h = out.get("h_out")?;
-                c = out.get("c_out")?;
+                std::mem::swap(&mut h, &mut h_next);
+                std::mem::swap(&mut c, &mut c_next);
                 tokens.push((token as u32, t_label as u32, duration as u32));
             }
         }

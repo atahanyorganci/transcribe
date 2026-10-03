@@ -68,6 +68,15 @@ pub fn models(architecture: &str) -> Vec<PathBuf> {
     models
 }
 
+/// Serializes a test binary's tests that load models. A loaded package holds its weights in
+/// Neural Engine memory once per input length (Parakeet TDT v3: 1.9 GB), and five loads at
+/// once ran out of it on a 16 GB Mac, which Core ML reports as "`MLModelConfiguration`'s
+/// `.functionName` property must be `nil` unless the model type is ML Program".
+pub fn model_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Bytes of every file of a package.
 pub fn size(package: &Package) -> u64 {
     package.files().iter().map(|f| f.bytes).sum()

@@ -30,6 +30,7 @@ fn options(chunk_samples: Option<usize>) -> ParakeetOptions {
 /// Every reference case: language, text, and each segment's times, text and tokens.
 #[test]
 fn reproduces_reference_transcripts() {
+    let _models = common::model_lock();
     for model in common::models(ARCHITECTURE) {
         let reference = json(&model.join("reference.json"));
         let mut loaded: Option<(Option<usize>, Parakeet)> = None;
@@ -89,6 +90,7 @@ fn reproduces_reference_transcripts() {
 
 #[test]
 fn exported_packages_verify() {
+    let _models = common::model_lock();
     for model in common::models(ARCHITECTURE) {
         Package::open(&model).unwrap().verify().unwrap();
     }
@@ -96,6 +98,7 @@ fn exported_packages_verify() {
 
 #[test]
 fn words_and_token_times() {
+    let _models = common::model_lock();
     let Some(model) = common::smallest_model(ARCHITECTURE) else {
         return;
     };
@@ -127,6 +130,7 @@ fn words_and_token_times() {
 
 #[test]
 fn chunked_long_audio_keeps_every_word_once() {
+    let _models = common::model_lock();
     let Some(model) = common::smallest_model(ARCHITECTURE) else {
         return;
     };
@@ -178,6 +182,7 @@ fn chunked_long_audio_keeps_every_word_once() {
 
 #[test]
 fn rejects_invalid_requests() {
+    let _models = common::model_lock();
     let Some(model) = common::smallest_model(ARCHITECTURE) else {
         return;
     };

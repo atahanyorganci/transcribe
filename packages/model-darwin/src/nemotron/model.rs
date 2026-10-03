@@ -52,6 +52,11 @@ struct Greedy {
     label: MultiArray,
     h: MultiArray,
     c: MultiArray,
+    /// The decoder's outputs, written in place (`predict_into`): the state after a call,
+    /// which becomes `h`, `c` when it emits a token, and the block's tokens.
+    h_next: MultiArray,
+    c_next: MultiArray,
+    best: MultiArray,
 }
 
 impl Greedy {
@@ -66,6 +71,9 @@ impl Greedy {
             label: MultiArray::from_slice(&[config.blank as i32], &[1])?,
             h: MultiArray::zeros(&state, DataType::Float32)?,
             c: MultiArray::zeros(&state, DataType::Float32)?,
+            h_next: MultiArray::zeros(&state, DataType::Float32)?,
+            c_next: MultiArray::zeros(&state, DataType::Float32)?,
+            best: MultiArray::zeros(&[config.decoder_frames], DataType::Int32)?,
         })
     }
 
@@ -336,15 +344,22 @@ impl Model {
             rows.fill(0.0);
             rows[..n * hidden].copy_from_slice(&enc[row * hidden..(row + n) * hidden]);
             block.write(&rows)?;
-            let out = stats.decoder_call(|| {
-                self.decoder.predict(&[
-                    ("enc", &block),
-                    ("label", &state.label),
-                    ("h", &state.h),
-                    ("c", &state.c),
-                ])
+            stats.decoder_call(|| {
+                self.decoder.predict_into(
+                    &[
+                        ("enc", &block),
+                        ("label", &state.label),
+                        ("h", &state.h),
+                        ("c", &state.c),
+                    ],
+                    &[
+                        ("tokens", &state.best),
+                        ("h_out", &state.h_next),
+                        ("c_out", &state.c_next),
+                    ],
+                )
             })?;
-            let best = out.get("tokens")?.to_vec::<i32>()?;
+            let best = state.best.to_vec::<i32>()?;
             let Some(emitted) = best[..n].iter().position(|&token| token != blank) else {
                 state.t += n;
                 continue;
@@ -359,8 +374,8 @@ impl Model {
             state.last_t = Some(state.t);
             tokens.push((token, state.t as u32));
             state.label.write(&[token as i32])?;
-            state.h = out.get("h_out")?;
-            state.c = out.get("c_out")?;
+            std::mem::swap(&mut state.h, &mut state.h_next);
+            std::mem::swap(&mut state.c, &mut state.c_next);
             if boundaries.contains(&token) && state.stop.is_none() {
                 state.stop = Some((state.t / state.chunk + 1) * state.chunk);
             }
