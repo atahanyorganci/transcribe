@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ from transcribe_models import manifest as manifests
 from transcribe_models import package, paths
 
 N = 64  # a 64 × 64 weight: above the 2,048 values compression skips
+TERMS = package.Terms(license="Apache-2.0", text="Apache-2.0.txt", attribution="Scale by Tests, Apache-2.0.")
 
 
 def affine(factor: float, out: Path, weight: np.ndarray | None = None) -> Path:
@@ -42,13 +44,12 @@ def written(tmp_path: Path) -> tuple[Path, dict]:
     multi = package.save_multifunction(functions, tmp_path / "scale.mlpackage")
     single = affine(1.0, tmp_path / "identity.mlpackage")
     (tmp_path / "vocab.txt").write_text("hello\n")
-    (tmp_path / "LICENSE").write_text("terms\n")
     out = tmp_path / "pkg"
     manifest = package.write(
         out,
         name="scale",
         architecture="scale",
-        license="Apache-2.0",
+        terms=TERMS,
         source="tests",
         config={"width": N},
         vocabulary=("test", tmp_path / "vocab.txt"),
@@ -56,7 +57,6 @@ def written(tmp_path: Path) -> tuple[Path, dict]:
             package.Model("scale", multi, "cpu", list(functions)),
             package.Model("identity", single, "all", compression="test compression"),
         ],
-        notices=[tmp_path / "LICENSE"],
     )
     return out, manifest
 
@@ -71,6 +71,7 @@ def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
         "architecture",
         "license",
         "source",
+        "exporter",
         "config",
         "vocabulary",
         "coremltools",
@@ -78,8 +79,13 @@ def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
         "models",
         "notices",
     }
-    assert [n["path"] for n in manifest["notices"]] == ["LICENSE"]
-    assert (out / "LICENSE").read_text() == "terms\n"
+    assert [n["path"] for n in manifest["notices"]] == ["LICENSE", "NOTICE"]
+    assert (out / "LICENSE").read_bytes() == (package.LICENSES / "Apache-2.0.txt").read_bytes()
+    notice = (out / "NOTICE").read_text()
+    assert notice.startswith("scale\n\nScale by Tests, Apache-2.0.\n\nSource: tests\nLicense: Apache-2.0 (LICENSE)\n")
+    assert notice.endswith("- scale: not compressed\n- identity: test compression\n")
+    assert manifest["exporter"]["name"] == "transcribe-models"
+    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", manifest["exporter"]["commit"])
     assert manifests.read(out) == manifest
     assert json.loads((out / "config.json").read_text()) == {"width": N}
     models = manifest["models"]
@@ -125,7 +131,7 @@ def test_rejects_unknown_compute_units(tmp_path: Path) -> None:
             tmp_path / "pkg",
             name="x",
             architecture="x",
-            license="MIT",
+            terms=TERMS,
             source="tests",
             config={},
             vocabulary=("test", tmp_path / "vocab.txt"),
@@ -190,7 +196,7 @@ def export(out: Path) -> dict:
         out,
         name="x",
         architecture="x",
-        license="MIT",
+        terms=TERMS,
         source="tests",
         config={},
         vocabulary=("test", work / "vocab.txt"),

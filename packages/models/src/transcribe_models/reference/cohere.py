@@ -20,6 +20,7 @@ REPO = "CohereLabs/cohere-transcribe-03-2026"
 CHECKPOINTS = {"transcribe-03-2026": REPO}
 LICENSE = "Apache-2.0"
 SOURCE = f"https://huggingface.co/{REPO}"
+ATTRIBUTION = f"Cohere Transcribe 03-2026 ({SOURCE}) by Cohere Labs, licensed under the Apache License, Version 2.0."
 # `CohereAsrProcessor.LANGUAGES`.
 LANGUAGES = sorted("ar de el en es fr it ja ko nl pl pt vi zh".split())
 # Languages written without spaces between words: chunk texts are joined without one.

@@ -472,6 +472,18 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
 
 
+def terms(name: str) -> cpkg.Terms:
+    """License terms of checkpoint `name`'s weights: CC BY 4.0, which asks for the attribution
+    "NVIDIA Parakeet TDT 0.6B v2/v3", a link to the license and the changes (in `NOTICE`)."""
+    return cpkg.Terms(
+        license="CC-BY-4.0",
+        text="CC-BY-4.0.txt",
+        attribution=f"{rp.TITLES[name]} (https://huggingface.co/nvidia/parakeet-{name}) by NVIDIA, licensed under "
+        "the Creative Commons Attribution 4.0 International License (CC BY 4.0, "
+        "https://creativecommons.org/licenses/by/4.0/).",
+    )
+
+
 def export(name: str, root: Path, compression: str = "pal6", decoder_units: str = "ane") -> Path:
     """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name><suffix>`
     (`SUFFIX` of the encoder's `compression`), verifies it against NeMo and writes
@@ -506,7 +518,7 @@ def export(name: str, root: Path, compression: str = "pal6", decoder_units: str 
             out,
             name=package_name,
             architecture="parakeet-tdt",
-            license="CC-BY-4.0",
+            terms=terms(name),
             source=rp.CHECKPOINTS[name],
             config=config,
             vocabulary=("sentencepiece", vocab),

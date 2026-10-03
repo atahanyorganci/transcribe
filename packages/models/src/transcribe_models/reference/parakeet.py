@@ -19,6 +19,8 @@ CHECKPOINTS = {
     "tdt-0.6b-v2": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2/resolve/main/parakeet-tdt-0.6b-v2.nemo",
     "tdt-0.6b-v3": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/main/parakeet-tdt-0.6b-v3.nemo",
 }
+# The attribution the CC BY 4.0 license asks for (README: "NVIDIA Parakeet TDT 0.6B v2/v3").
+TITLES = {"tdt-0.6b-v2": "NVIDIA Parakeet TDT 0.6B v2", "tdt-0.6b-v3": "NVIDIA Parakeet TDT 0.6B v3"}
 # Languages from the model cards: v2 is English; v3 covers 25 European languages.
 LANGUAGES = {
     "tdt-0.6b-v2": ["en"],

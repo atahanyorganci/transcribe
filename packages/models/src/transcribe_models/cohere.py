@@ -658,6 +658,10 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
 
 
+# License terms of the weights: Apache-2.0, a copy of the license and the changes (`NOTICE`).
+TERMS = cpkg.Terms(license=rc.LICENSE, text="Apache-2.0.txt", attribution=rc.ATTRIBUTION)
+
+
 def export(name: str, root: Path, compression: str = "pal6") -> Path:
     """Exports `name` (`transcribe-03-2026`) to `root/cohere-<name><suffix>`, verifies it
     against transformers and writes `reference.json`. Converts from the bfloat16 checkpoint
@@ -683,7 +687,7 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
             out,
             name=package_name,
             architecture="cohere-asr",
-            license=rc.LICENSE,
+            terms=TERMS,
             source=rc.SOURCE,
             config=config,
             vocabulary=("sentencepiece", vocab),

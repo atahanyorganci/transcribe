@@ -42,6 +42,14 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   (`reference.cohere`, [REC-0020](../../../../docs/decisions/REC-0020-cohere-transcribe.md)).
   The vocabulary is the tokenizer's pieces in id order; prompts, special tokens and
   end-of-text come from the processor.
+- **License terms** (`package.Terms`, each exporter's `terms`): every package gets
+  `LICENSE`, the license text copied from its publisher (`transcribe_models/licenses/`:
+  OpenAI's MIT for Whisper, CC BY 4.0, OpenMDW-1.1, the NVIDIA Open Model License,
+  Apache-2.0), and `NOTICE`: the attribution the license asks for ("NVIDIA Parakeet TDT
+  0.6B v2/v3"; NVIDIA's "Licensed by NVIDIA Corporation under the NVIDIA Open Model
+  License" for Parakeet realtime EOU), the source, and the changes: ported to PyTorch,
+  converted to Core ML with the coremltools version, float16, and each model's
+  compression ([REC-0022](../../../../docs/decisions/REC-0022-hugging-face.md)).
 
 ## Conversion
 
@@ -103,7 +111,9 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
 
 - **Reproducibility:** the same checkpoint, code, dependencies and macOS give byte-identical
   packages (`test_exports_are_reproducible`, and `whisper-tiny.en`, `parakeet-tdt-0.6b-v3`
-  and `nemotron-3.5-asr-0.6b` exported twice), so a package's hashes identify its build. Besides
+  and `nemotron-3.5-asr-0.6b` exported twice), so a package's hashes identify its build; the
+  manifest's `exporter` records the commit (`-dirty` with uncommitted changes, which
+  `transcribe-publish` refuses). Besides
   the palettes, `package.write` compiles every model from a canonical spec
   (`package.canonicalize`): without coremltools' user-defined metadata, which carries the
   conversion date and which Core ML's compiler writes in random order, and with map entries

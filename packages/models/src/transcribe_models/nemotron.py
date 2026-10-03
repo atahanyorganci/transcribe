@@ -755,6 +755,12 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1, ensure_ascii=False) + "\n")
 
 
+def terms(checkpoint: rn.Checkpoint) -> cpkg.Terms:
+    """License terms of the checkpoint's weights (OpenMDW-1.1 or the NVIDIA Open Model
+    License, both of which ask for a copy of the license)."""
+    return cpkg.Terms(checkpoint.license, checkpoint.license_text, checkpoint.attribution)
+
+
 def export(name: str, root: Path, compression: str | None = None) -> Path:
     """Exports checkpoint `name` (a key of `reference.nemotron.CHECKPOINTS`) to
     `root/<package>`, or `root/<package>-<compression>` with a compression other than the
@@ -775,20 +781,15 @@ def export(name: str, root: Path, compression: str | None = None) -> Path:
         tmp = Path(tmp)
         models = convert_models(nemo, checkpoint, tmp, compression)
         vocab_file = rn.vocabulary_file(nemo, tmp / "vocab.sentencepiece")
-        notices = []
-        for file_name, source in checkpoint.notices:
-            notices.append(tmp / file_name)
-            notices[-1].write_text(rn.notice_text(source), encoding="utf-8")
         manifest = cpkg.write(
             out,
             name=package_name,
             architecture="nemotron-rnnt",
-            license=checkpoint.license,
+            terms=terms(checkpoint),
             source=checkpoint.url,
             config=config,
             vocabulary=("sentencepiece", vocab_file),
             models=models,
-            notices=notices,
         )
     seconds = round(time.perf_counter() - start, 1)
     start = time.perf_counter()

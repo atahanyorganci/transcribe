@@ -14,8 +14,11 @@ Each model records the compute units the exporter chose for it (`cpu`, `gpu`, `a
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import json
 import shutil
+import subprocess
+import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,15 +27,15 @@ import coremltools.optimize.coreml as cto
 import numpy as np
 
 from transcribe_models import manifest as manifests
+from transcribe_models import paths
 from transcribe_models.manifest import FORMAT
+
+LICENSES = Path(__file__).parent / "licenses"
+REPOSITORY = "https://github.com/atahanyorganci/transcribe"
 
 
 def file_entry(root: Path, path: Path) -> dict:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        while chunk := file.read(1 << 20):
-            digest.update(chunk)
-    return {"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size, "sha256": digest.hexdigest()}
+    return {"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size, "sha256": manifests.sha256(path)}
 
 
 # Stateful models (`MLState`) and multifunction models need macOS 15.
@@ -143,22 +146,69 @@ def canonicalize(package: Path) -> None:
     path.write_bytes(spec.SerializeToString(deterministic=True))
 
 
+@dataclass(frozen=True)
+class Terms:
+    """The license terms of a checkpoint's weights, which every package ships
+    (`docs/spec/model-package.md`, Notices): `license`, an SPDX expression; `text`, the
+    license's text (a file of `transcribe_models/licenses`, copied from its publisher), written
+    to `LICENSE`; `attribution`, what the license asks redistributions to credit, at the top
+    of `NOTICE`."""
+
+    license: str
+    text: str
+    attribution: str
+
+
+def notice(name: str, terms: Terms, source: str, models: list[Model]) -> str:
+    """`NOTICE` of a package: the attribution, the source and license, and how the package
+    changed the source weights."""
+    changes = (
+        f"Changes: this package is a modified form of the source weights. transcribe-models "
+        f"({REPOSITORY}) ported the model to PyTorch and converted it to Core ML with "
+        f"coremltools {ct.__version__}, in float16 (the front end's constants in float32), with "
+        "these weight compressions:"
+    )
+    lines = [name, "", terms.attribution.strip(), "", f"Source: {source}", f"License: {terms.license} (LICENSE)", ""]
+    lines += [textwrap.fill(changes, 88), ""]
+    lines += [f"- {model.name}: {model.compression or 'not compressed'}" for model in models]
+    return "\n".join(lines) + "\n"
+
+
+def exporter() -> dict:
+    """What writes the package: transcribe-models' version and the repository's commit
+    (`-dirty` with uncommitted changes to tracked files; None outside a git checkout), so a
+    published package can be rebuilt byte for byte."""
+    root = paths.repo_root(Path(__file__).parent)
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True)
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        revision = commit.stdout.strip() + ("-dirty" if status.stdout.strip() else "")
+    except (OSError, subprocess.CalledProcessError):
+        revision = None
+    return {"name": "transcribe-models", "version": importlib.metadata.version("transcribe-models"), "commit": revision}
+
+
 def write(
     out: Path,
     *,
     name: str,
     architecture: str,
-    license: str,
+    terms: Terms,
     source: str,
     config: dict,
     vocabulary: tuple[str, Path],
     models: list[Model],
-    notices: list[Path] = (),
 ) -> dict:
     """Writes the package to `out` (replaced if present), compiling every model from a
     canonical spec (`canonicalize`, which changes the converted models in place), and
-    returns its manifest. `notices` (e.g. a license whose terms require a copy with the
-    weights) are copied to the package root and listed."""
+    returns its manifest. The license text (`LICENSE`) and `NOTICE` (`notice`) are written to
+    the package root and listed as notices; the manifest records the exporter."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -180,24 +230,22 @@ def write(
             "compression": model.compression,
             "files": [file_entry(out, p) for p in sorted(compiled.rglob("*")) if p.is_file()],
         }
-    notice_entries = []
-    for notice in notices:
-        shutil.copyfile(notice, out / notice.name)
-        notice_entries.append(file_entry(out, out / notice.name))
+    shutil.copyfile(LICENSES / terms.text, out / "LICENSE")
+    (out / "NOTICE").write_text(notice(name, terms, source, models), encoding="utf-8")
     manifest = {
         "format": FORMAT,
         "name": name,
         "architecture": architecture,
-        "license": license,
+        "license": terms.license,
         "source": source,
+        "exporter": exporter(),
         "config": file_entry(out, out / "config.json"),
         "vocabulary": {"kind": kind, **file_entry(out, vocab_path)},
         "coremltools": ct.__version__,
         "minimum_macos": MINIMUM_MACOS,
         "models": entries,
+        "notices": [file_entry(out, out / "LICENSE"), file_entry(out, out / "NOTICE")],
     }
-    if notice_entries:
-        manifest["notices"] = notice_entries
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 

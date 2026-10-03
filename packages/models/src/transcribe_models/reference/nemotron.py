@@ -30,7 +30,8 @@ TAG = re.compile(r"<([a-z]{2,3})-[A-Z]{2}>")
 EOU = "<EOU>"
 # What NeMo's text has that isn't text: language tags, utterance ends.
 HIDDEN = re.compile(r"<[a-z]{2,3}-[A-Z]{2}>|<EOU>|<EOB>")
-NVIDIA_NOTICE = "Licensed by NVIDIA Corporation under the NVIDIA Open Model License\n"
+# The attribution notice the NVIDIA Open Model License (3.1) requires in a "Notice" file.
+NVIDIA_NOTICE = "Licensed by NVIDIA Corporation under the NVIDIA Open Model License"
 
 
 @dataclass(frozen=True)
@@ -40,8 +41,10 @@ class Checkpoint:
     package: str  # package name
     url: str
     license: str  # SPDX expression
-    # Files that must ship with the weights: (file name in the package, `licenses/` file or text).
-    notices: tuple[tuple[str, str], ...]
+    # The license's text (a file of `transcribe_models/licenses`) and the attribution its
+    # terms ask for (`package.Terms`).
+    license_text: str
+    attribution: str
     # Right attention contexts (encoder frames of lookahead): offline, the ones a stream can
     # use, and a stream's default.
     offline: int
@@ -63,7 +66,10 @@ CHECKPOINTS = {
         url="https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/resolve/main/"
         "nemotron-3.5-asr-streaming-0.6b.nemo",
         license="LicenseRef-OpenMDW-1.1",  # SPDX lists OpenMDW-1.0 only (license list 3.29)
-        notices=(("LICENSE", "OpenMDW-1.1.txt"),),
+        license_text="OpenMDW-1.1.txt",
+        attribution="NVIDIA Nemotron 3.5 ASR Streaming 0.6B "
+        "(https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) by NVIDIA, licensed under the OpenMDW "
+        "License Agreement, version 1.1.",
         offline=13,
         streams=(0, 3, 6, 13),
         stream_default=3,
@@ -78,7 +84,9 @@ CHECKPOINTS = {
         url="https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1/resolve/main/"
         "parakeet_realtime_eou_120m-v1.nemo",
         license="LicenseRef-NVIDIA-Open-Model-License",
-        notices=(("LICENSE", "NVIDIA-Open-Model-License.txt"), ("NOTICE", NVIDIA_NOTICE)),
+        license_text="NVIDIA-Open-Model-License.txt",
+        attribution=f"{NVIDIA_NOTICE}\n\nNVIDIA Parakeet Realtime EOU 120M v1 "
+        "(https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1).",
         offline=1,
         streams=(1,),
         stream_default=1,
@@ -220,13 +228,6 @@ def language_tags(vocab: list[str]) -> dict[str, str]:
 def eou_token(vocab: list[str]) -> int | None:
     """The end-of-utterance token, if the model has one."""
     return vocab.index(EOU) if EOU in vocab else None
-
-
-def notice_text(source: str) -> str:
-    """A notice's text: a file of `transcribe_models/licenses` (license texts copied from
-    their publishers) or the text itself."""
-    path = Path(__file__).parent.parent / "licenses" / source
-    return path.read_text(encoding="utf-8") if source.endswith(".txt") else source
 
 
 def nemo_hypothesis(nemo, audio: np.ndarray, language: str = AUTO):

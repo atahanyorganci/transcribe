@@ -407,6 +407,16 @@ def write_references(out: Path) -> None:
     (out / "reference.json").write_text(json.dumps(reference_cases(out), indent=1) + "\n")
 
 
+def terms(name: str) -> cpkg.Terms:
+    """License terms of checkpoint `name`'s weights: MIT, as openai/whisper releases them."""
+    return cpkg.Terms(
+        license="MIT",
+        text="MIT-OpenAI-Whisper.txt",
+        attribution=f"OpenAI Whisper {name} (https://github.com/openai/whisper), Copyright (c) 2022 OpenAI, "
+        "licensed under the MIT License.",
+    )
+
+
 def export(name: str, root: Path, compression: str = "pal6") -> Path:
     """Exports checkpoint `name` (e.g. `large-v3`) to `root/whisper-<name><suffix>`
     (`SUFFIX` of the weights' `compression`), verifies it against openai-whisper and writes
@@ -434,7 +444,7 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
             out,
             name=package_name,
             architecture="whisper",
-            license="MIT",
+            terms=terms(name),
             source=whisper._MODELS[name],
             config=config,
             vocabulary=("tiktoken", Path(whisper.__file__).parent / "assets" / f"{encoding}.tiktoken"),
