@@ -80,7 +80,9 @@ cargo test --workspace                          # tests whisper-tiny.en, parakee
                                                 # parakeet-realtime-eou-120m; TRANSCRIBE_TEST_MODELS='*' for all;
                                                 # the CLI against a local Hub (-- --ignored: from Hugging Face)
 cargo run --release -p transcribe-cli -- testdata/jfk.wav -m models/parakeet-tdt-0.6b-v3   # any package
-cargo run --release -p transcribe-model-darwin --example bench -- models/parakeet-* models/whisper-*
+uv run transcribe-eval models/parakeet-tdt-0.6b-v3 --set dictation   # also writes testdata/dictation/*.wav
+cargo run --release -p transcribe-model-darwin --example bench -- --idle 1 models/parakeet-* models/whisper-*
+cargo run --release -p transcribe-model-darwin --example plan -- models/parakeet-tdt-0.6b-v3   # ops per compute unit
 cargo run --release -p transcribe-model-darwin --example stream -- \
   models/nemotron-3.5-asr-0.6b testdata/jfk.wav --latency 320   # as if live; any package
 

@@ -1,29 +1,39 @@
-//! Benchmarks packages of any architecture (Whisper, Parakeet) and prints a Markdown table.
+//! Benchmarks packages of any architecture and prints Markdown tables.
 //!
 //! ```sh
 //! cargo run --release -p transcribe-model-darwin --example bench -- \
-//!     [--units ane|gpu|cpu|all] [--runs N] [--audio a.wav,b.wav] models/whisper-tiny.en ...
+//!     [--units ane|gpu|cpu|all] [--runs N] [--idle SECONDS] [--audio a.wav,dir,…] \
+//!     models/whisper-tiny.en ...
 //! ```
 //!
-//! Per package, on its own compute units or `--units` for every model:
-//! - size: every file of the package;
-//! - load time (first load in the process; the first load of a Neural Engine model in an
-//!   executable also compiles it, lesson `REC-L-0004`);
-//! - process memory (physical footprint): after loading, and the process's peak so far
-//!   (bench one package per process to compare peaks). Neural Engine memory isn't charged
-//!   to the process;
-//! - encoder ms per window, decoder ms per generated token;
-//! - real-time factor (processing time ÷ audio duration, lower is faster) per clip.
+//! `--audio` takes WAV files (16 kHz mono 16-bit) and directories of them; a directory is
+//! one clip set (e.g. `testdata/dictation`, written by `transcribe-eval --set dictation`).
+//! Defaults to `testdata/jfk.wav` and `testdata/dictation`. Each clip is transcribed once to
+//! warm up, then `--runs` times (default 2); the fastest run counts (lesson `REC-L-0003`).
+//! `--idle SECONDS` sleeps that long before every timed run: back to back, the CPU and the
+//! Neural Engine run at their highest clocks, but a dictation app transcribes after the
+//! model sat idle while the user spoke, when they have clocked down (lesson `REC-L-0005`).
 //!
-//! Each clip is transcribed once to warm up, then `--runs` times (default 2); the fastest
-//! run counts. `--loop SECONDS` instead transcribes the first clip with the first package
-//! repeatedly for that long after a warm-up and prints the count (sustained load, e.g. for
-//! power measurements with `powermetrics`, `transcribe-power`); it prints
-//! `{"ready": true}` when the warm-up is done. The first line names the machine class
-//! (chip, GPU cores, memory, macOS): timings are only comparable on the same class, and
-//! only with an otherwise idle machine (lesson `REC-L-0003`). Defaults to
-//! `testdata/jfk.wav` and `testdata/librispeech-long.wav` (written by
-//! `transcribe-eval --set librispeech-long`).
+//! Per package, on its own compute units or `--units` for every model, two tables:
+//!
+//! - **Resources and stages:** size (every file of the package); load time (first load in
+//!   the process; the first load of a Neural Engine model in an executable also compiles
+//!   it, lesson `REC-L-0004`); process memory after loading and the process's peak, both
+//!   for the physical footprint and for the Neural Engine memory the process owns, which
+//!   the footprint doesn't include (`rusage_info_v6`; bench one package per process to
+//!   compare peaks); and, over every clip's fastest run, front-end and encoder ms per
+//!   window, decoder ms per call, decoder calls per token, and the host's decoding work per
+//!   call (decoding time outside decoder calls).
+//! - **Latency:** per clip or clip set, the time to transcribe (ms; for a set the total, the
+//!   median and the 90th percentile of its clips) and the real-time factor (time ÷ audio
+//!   duration, lower is faster).
+//!
+//! `--loop SECONDS` instead transcribes the first clip (or the first set's clips in turn)
+//! with the first package repeatedly for that long after a warm-up and prints the count
+//! (sustained load, e.g. for power measurements with `powermetrics`, `transcribe-power`);
+//! it prints `{"ready": true}` when the warm-up is done. The first line names the machine class (chip, GPU cores, memory,
+//! macOS): timings are only comparable on the same class, and only with an otherwise idle
+//! machine (lesson `REC-L-0003`).
 
 use std::{
     error::Error,
@@ -34,21 +44,34 @@ use std::{
 use transcribe_core::{Audio, TranscribeOptions, Transcriber};
 use transcribe_model_darwin::{AnyModel, ComputeUnits, LoadOptions, Package, Stats};
 
-/// Physical footprint of this process and its lifetime peak (bytes), from
-/// `proc_pid_rusage(RUSAGE_INFO_V4)`.
-fn footprint() -> (u64, u64) {
+/// Memory of this process (bytes), from `proc_pid_rusage(RUSAGE_INFO_V6)`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Memory {
+    footprint: u64,
+    peak_footprint: u64,
+    /// Neural Engine memory owned by the process; not part of the footprint.
+    neural: u64,
+    peak_neural: u64,
+}
+
+fn memory() -> Memory {
     unsafe extern "C" {
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
     }
-    // `rusage_info_v4` as u64 words: a 16-byte UUID, then `ri_phys_footprint` is word 9 and
-    // `ri_lifetime_max_phys_footprint` word 30.
+    // `rusage_info_v6` as u64 words: a 16-byte UUID, then `ri_phys_footprint` is word 9,
+    // `ri_lifetime_max_phys_footprint` word 30, `ri_neural_footprint` word 46 and
+    // `ri_lifetime_max_neural_footprint` word 47.
     let mut info = [0u64; 64];
-    // SAFETY: the buffer is larger than `rusage_info_v4`.
-    let status = unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr().cast()) };
-    if status == 0 {
-        (info[9], info[30])
-    } else {
-        (0, 0)
+    // SAFETY: the buffer is larger than `rusage_info_v6`.
+    let status = unsafe { proc_pid_rusage(std::process::id() as i32, 6, info.as_mut_ptr().cast()) };
+    if status != 0 {
+        return Memory::default();
+    }
+    Memory {
+        footprint: info[9],
+        peak_footprint: info[30],
+        neural: info[46],
+        peak_neural: info[47],
     }
 }
 
@@ -99,20 +122,27 @@ fn load_options(units: Option<ComputeUnits>) -> LoadOptions {
     }
 }
 
-/// Transcribes `clip` repeatedly for `seconds` after one warm-up and prints a JSON line.
+fn english() -> TranscribeOptions {
+    TranscribeOptions {
+        language: Some("en".to_owned()),
+        ..TranscribeOptions::default()
+    }
+}
+
+/// Transcribes the clips of `set` in turn, repeatedly, for `seconds` after warming up on
+/// each, and prints a JSON line: the transcriptions, the loop's time and the clips' mean
+/// duration.
 fn sustained(
     dir: &Path,
     units: Option<ComputeUnits>,
-    clip: &Clip,
+    set: &ClipSet,
     seconds: f64,
 ) -> Result<(), Box<dyn Error>> {
     let mut model = AnyModel::load(dir, load_options(units))?;
-    let audio = Audio::new(&clip.samples, 16_000);
-    let options = TranscribeOptions {
-        language: Some("en".to_owned()),
-        ..TranscribeOptions::default()
-    };
-    model.transcribe(audio, &options)?;
+    let options = english();
+    for clip in &set.clips {
+        model.transcribe(Audio::new(&clip.samples, 16_000), &options)?;
+    }
     // Loaded and warmed up: a power meter can start sampling.
     println!(r#"{{"ready": true}}"#);
     use std::io::Write as _;
@@ -120,13 +150,14 @@ fn sustained(
     let start = Instant::now();
     let mut count = 0;
     while start.elapsed().as_secs_f64() < seconds {
-        model.transcribe(audio, &options)?;
+        let clip = &set.clips[count % set.clips.len()];
+        model.transcribe(Audio::new(&clip.samples, 16_000), &options)?;
         count += 1;
     }
     println!(
         r#"{{"loop_transcriptions": {count}, "loop_seconds": {}, "audio_seconds": {}}}"#,
         start.elapsed().as_secs_f64(),
-        audio.duration().as_secs_f64()
+        set.seconds() / set.clips.len() as f64
     );
     Ok(())
 }
@@ -140,83 +171,169 @@ fn ms(duration: Duration) -> f64 {
 }
 
 struct Clip {
-    name: String,
     samples: Vec<f32>,
+}
+
+impl Clip {
+    fn seconds(&self) -> f64 {
+        self.samples.len() as f64 / 16_000.0
+    }
+}
+
+/// One `--audio` item: a clip, or a directory's clips.
+struct ClipSet {
+    name: String,
+    clips: Vec<Clip>,
+}
+
+impl ClipSet {
+    fn read(path: &Path) -> Result<Self, Box<dyn Error>> {
+        let name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let files = if path.is_dir() {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(path)?
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "wav"))
+                .collect();
+            files.sort();
+            if files.is_empty() {
+                return Err(format!("{}: no .wav files", path.display()).into());
+            }
+            files
+        } else {
+            vec![path.to_owned()]
+        };
+        let clips = files
+            .iter()
+            .map(|file| {
+                Ok(Clip {
+                    samples: read_wav(file)?,
+                })
+            })
+            .collect::<Result<_, Box<dyn Error>>>()?;
+        Ok(Self { name, clips })
+    }
+
+    fn seconds(&self) -> f64 {
+        self.clips.iter().map(Clip::seconds).sum()
+    }
+
+    /// Column header: the name and duration, and the clip count of a set.
+    fn header(&self) -> String {
+        match self.clips.len() {
+            1 => format!("{} ({:.0} s)", self.name, self.seconds()),
+            n => format!("{} ({n} clips, {:.0} s)", self.name, self.seconds()),
+        }
+    }
+}
+
+/// Value at quantile `q` of `values` (nearest rank).
+fn quantile(values: &[f64], q: f64) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
+    sorted[rank - 1]
+}
+
+/// Rows of the two tables for one package.
+struct Rows {
+    resources: String,
+    latency: String,
 }
 
 fn bench(
     dir: &Path,
     units: Option<ComputeUnits>,
-    clips: &[Clip],
+    sets: &[ClipSet],
     runs: usize,
-) -> Result<String, Box<dyn Error>> {
+    idle: Duration,
+) -> Result<Rows, Box<dyn Error>> {
     let package = Package::open(dir)?;
+    let name = &package.manifest().name;
     let label = units.map_or("package", ComputeUnits::name);
     let size: u64 = package.files().iter().map(|f| f.bytes).sum();
     let start = Instant::now();
     let mut model = AnyModel::load(dir, load_options(units))?;
     let load = start.elapsed();
-    let (footprint_loaded, _) = footprint();
-    let options = TranscribeOptions {
-        language: Some("en".to_owned()),
-        ..TranscribeOptions::default()
-    };
+    let loaded = memory();
+    let options = english();
 
-    let mut rtfs = Vec::new();
+    let mut latency = Vec::new();
     let mut totals = Stats::default();
-    for clip in clips {
-        let audio = Audio::new(&clip.samples, 16_000);
-        model.transcribe(audio, &options)?;
-        let mut best: Option<(Duration, Stats)> = None;
-        for _ in 0..runs {
-            let start = Instant::now();
+    for set in sets {
+        let mut times = Vec::new();
+        for clip in &set.clips {
+            let audio = Audio::new(&clip.samples, 16_000);
             model.transcribe(audio, &options)?;
-            let elapsed = start.elapsed();
-            if best.is_none_or(|(b, _)| elapsed < b) {
-                best = Some((elapsed, model.stats()));
+            let mut best: Option<(Duration, Stats)> = None;
+            for _ in 0..runs {
+                std::thread::sleep(idle);
+                let start = Instant::now();
+                model.transcribe(audio, &options)?;
+                let elapsed = start.elapsed();
+                if best.is_none_or(|(b, _)| elapsed < b) {
+                    best = Some((elapsed, model.stats()));
+                }
             }
+            let (elapsed, stats) = best.expect("at least one run");
+            totals.add(&stats);
+            times.push(ms(elapsed));
         }
-        let (elapsed, stats) = best.expect("at least one run");
-        rtfs.push(format!(
-            "{:.4}",
-            elapsed.as_secs_f64() / audio.duration().as_secs_f64()
-        ));
-        totals.windows += stats.windows;
-        totals.encode += stats.encode;
-        totals.decode += stats.decode;
-        totals.tokens += stats.tokens;
+        let total: f64 = times.iter().sum();
+        let rtf = total / 1e3 / set.seconds();
+        latency.push(if times.len() == 1 {
+            format!("{total:.0} ms, RTF {rtf:.4}")
+        } else {
+            format!(
+                "{total:.0} ms (median {:.0}, p90 {:.0}), RTF {rtf:.4}",
+                quantile(&times, 0.5),
+                quantile(&times, 0.9)
+            )
+        });
         eprintln!(
-            "  {} ({label}) {}: {:.0} ms ({} windows, {} tokens)",
-            package.manifest().name,
-            clip.name,
-            ms(elapsed),
-            stats.windows,
-            stats.tokens
+            "  {name} ({label}) {}: {}",
+            set.header(),
+            latency.last().unwrap()
         );
     }
-    let (_, footprint_peak) = footprint();
+    let peak = memory();
     drop(model);
-    Ok(format!(
-        "| {} | {label} | {:.0} | {:.2} | {:.0} | {:.0} | {:.1} | {:.2} | {} |",
-        package.manifest().name,
+    let per = |d: Duration, n: usize| ms(d) / n.max(1) as f64;
+    let resources = format!(
+        "| {name} | {label} | {:.0} | {:.2} | {:.0} / {:.0} | {:.0} / {:.0} | {:.2} | {:.2} | {:.3} | {:.2} | {:.3} |",
         mib(size),
         load.as_secs_f64(),
-        mib(footprint_loaded),
-        mib(footprint_peak),
-        ms(totals.encode) / totals.windows.max(1) as f64,
-        ms(totals.decode) / totals.tokens.max(1) as f64,
-        rtfs.join(" | "),
-    ))
+        mib(loaded.footprint),
+        mib(peak.peak_footprint),
+        mib(loaded.neural),
+        mib(peak.peak_neural),
+        per(totals.frontend, totals.windows),
+        per(totals.encode, totals.windows),
+        per(totals.decoder, totals.decoder_calls),
+        totals.decoder_calls as f64 / totals.tokens.max(1) as f64,
+        per(
+            totals.decode.saturating_sub(totals.decoder),
+            totals.decoder_calls
+        ),
+    );
+    Ok(Rows {
+        resources,
+        latency: format!("| {name} | {label} | {} |", latency.join(" | ")),
+    })
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let usage = "usage: bench [--units ane|gpu|cpu|all] [--runs N | --loop SECONDS] [--audio a.wav,b.wav] <package>...";
+    let usage = "usage: bench [--units ane|gpu|cpu|all] [--runs N | --loop SECONDS] [--idle SECONDS] [--audio a.wav,dir,…] <package>...";
     let mut units = None;
     let mut runs = 2;
+    let mut idle = Duration::ZERO;
     let mut loop_seconds: Option<f64> = None;
     let mut audio = vec![
         PathBuf::from("testdata/jfk.wav"),
-        PathBuf::from("testdata/librispeech-long.wav"),
+        PathBuf::from("testdata/dictation"),
     ];
     let mut packages = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -232,6 +349,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             "--runs" => runs = args.next().ok_or(usage)?.parse()?,
             "--loop" => loop_seconds = Some(args.next().ok_or(usage)?.parse()?),
+            "--idle" => idle = Duration::from_secs_f64(args.next().ok_or(usage)?.parse()?),
             "--audio" => {
                 audio = args
                     .next()
@@ -247,47 +365,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     if packages.is_empty() || runs == 0 {
         return Err(usage.into());
     }
-    let clips = audio
+    let sets = audio
         .iter()
-        .map(|path| {
-            Ok(Clip {
-                name: path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                samples: read_wav(path)?,
-            })
-        })
-        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+        .map(|path| ClipSet::read(path))
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(seconds) = loop_seconds {
-        return sustained(&packages[0], units, &clips[0], seconds);
+        return sustained(&packages[0], units, &sets[0], seconds);
     }
 
-    let clip_columns: Vec<String> = clips
-        .iter()
-        .map(|c| {
-            format!(
-                "RTF {} ({:.0} s)",
-                c.name,
-                c.samples.len() as f64 / 16_000.0
-            )
-        })
-        .collect();
-    let mut rows = vec![
-        format!(
-            "| package | compute units | size MiB | load s | footprint MiB | peak footprint MiB | encoder ms/window | decoder ms/token | {} |",
-            clip_columns.join(" | ")
-        ),
-        format!(
-            "|---|---|---|---|---|---|---|---|{}",
-            "---|".repeat(clips.len())
-        ),
+    let mut resources = vec![
+        "| package | compute units | size MiB | load s | footprint MiB (loaded / peak) | Neural Engine MiB (loaded / peak) | front end ms/window | encoder ms/window | decoder ms/call | decoder calls/token | host ms/call |".to_owned(),
+        "|---|---|---|---|---|---|---|---|---|---|---|".to_owned(),
+    ];
+    let headers: Vec<String> = sets.iter().map(ClipSet::header).collect();
+    let mut latency = vec![
+        format!("| package | compute units | {} |", headers.join(" | ")),
+        format!("|---|---|{}", "---|".repeat(sets.len())),
     ];
     for dir in &packages {
-        rows.push(bench(dir, units, &clips, runs)?);
+        let rows = bench(dir, units, &sets, runs, idle)?;
+        resources.push(rows.resources);
+        latency.push(rows.latency);
     }
-    println!("Machine: {}\n", machine_class());
-    println!("{}", rows.join("\n"));
+    println!("Machine: {}", machine_class());
+    println!(
+        "Fastest of {runs} runs per clip, {} s idle before each\n",
+        idle.as_secs_f64()
+    );
+    println!("{}\n", resources.join("\n"));
+    println!("{}", latency.join("\n"));
     Ok(())
 }

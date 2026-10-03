@@ -2,15 +2,17 @@
 Rust `bench` example transcribes a clip in a loop.
 
     uv run transcribe-power models/parakeet-tdt-0.6b-v3 models/whisper-large-v3 \\
-        [--audio testdata/jfk.wav,testdata/librispeech-long.wav] [--loop 40] [--samples 25]
+        [--audio testdata/jfk.wav,testdata/dictation] [--loop 40] [--samples 25]
 
 Needs passwordless `sudo` for `/usr/bin/powermetrics` and a release build of the example
 (`cargo build --release -p transcribe-model-darwin --example bench`). Idle power is
-measured first. For each package and clip, `bench --loop` loads the package, warms up,
-prints `{"ready": true}`, then transcribes the clip repeatedly; `powermetrics` samples CPU,
-GPU and Neural Engine power every second while it does. Energy per transcription = mean
-combined power × loop time / transcriptions, in total and above idle. Run on an otherwise
-idle machine on AC power; every row of a table must come from the same machine class.
+measured first. For each package and clip (or directory of clips, transcribed in turn,
+e.g. `testdata/dictation` from `transcribe-eval --set dictation`), `bench --loop` loads the
+package, warms up, prints `{"ready": true}`, then transcribes repeatedly; `powermetrics`
+samples CPU, GPU and Neural Engine power every second while it does. Energy per
+transcription = mean combined power × loop time / transcriptions, in total and above idle.
+Run on an otherwise idle machine on AC power; every row of a table must come from the same
+machine class.
 """
 
 from __future__ import annotations
@@ -63,7 +65,7 @@ def measure(bench: Path, package: Path, clip: str, loop: float, samples: int) ->
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="transcribe-power", description=__doc__.split("\n\n")[0])
     parser.add_argument("packages", nargs="+", type=Path)
-    parser.add_argument("--audio", default="testdata/jfk.wav,testdata/librispeech-long.wav")
+    parser.add_argument("--audio", default="testdata/jfk.wav,testdata/dictation")
     parser.add_argument("--loop", type=float, default=40.0, help="seconds of transcription per row")
     parser.add_argument("--samples", type=int, default=25, help="power samples (s) per row, below --loop")
     args = parser.parse_args(argv)

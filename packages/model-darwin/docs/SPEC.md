@@ -152,11 +152,20 @@ Transcribing a file is the `transcribe` command's job (`packages/cli`, which rep
 `examples/transcribe.rs`); the examples measure and stream.
 
 - `examples/bench.rs`: per package (on its compute units, or `--units` for every model),
-  size, load time, process footprint after loading and its peak, encoder ms per window,
-  decoder ms per token and real-time factor per clip, as a Markdown table. It prints the
-  machine class first ([REC-L-0003](../../../docs/lessons/REC-L-0003-measurement-noise.md)).
-  `--loop SECONDS` transcribes one clip repeatedly for power measurements
-  (`transcribe-power`).
+  size, load time, process footprint and Neural Engine memory after loading and their
+  peaks, front-end and encoder ms per window, decoder ms per call, decoder calls per token
+  and host ms per call, and the time and real-time factor per clip or clip set (a directory
+  of WAV files, e.g. `testdata/dictation`; total, median and 90th percentile), as Markdown
+  tables. `--idle SECONDS` sleeps before every timed run, as a dictation app transcribes
+  after the model sat idle
+  ([REC-L-0005](../../../docs/lessons/REC-L-0005-idle-clocks.md)). It prints the machine
+  class first ([REC-L-0003](../../../docs/lessons/REC-L-0003-measurement-noise.md)).
+  `--loop SECONDS` transcribes one clip, or a set's clips in turn, repeatedly for power
+  measurements (`transcribe-power`).
+- `examples/plan.rs`: where Core ML plans to run each model's operations
+  (`transcribe_coreml::compute_plan`) on the package's compute units or `--units`: operations
+  and estimated cost per device and the operators planned for the CPU, per model (and per
+  function with `--all-functions`).
 - `examples/stream.rs`: streams a 16 kHz WAV file through any package as if it were live
   (`--latency <ms>`, `--push <ms>`, `--realtime`, `--language`, `--units`), prints what
   each push commits and the end of each utterance, and reports push compute time
