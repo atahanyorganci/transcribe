@@ -190,10 +190,9 @@ fn exported_packages_verify() {
             }
             "LicenseRef-NVIDIA-Open-Model-License" => {
                 assert!(text("LICENSE").starts_with("NVIDIA Open Model License Agreement"));
-                assert_eq!(
-                    text("NOTICE").trim(),
-                    "Licensed by NVIDIA Corporation under the NVIDIA Open Model License"
-                );
+                // The license (3.1) asks for this line within a "Notice" file.
+                assert!(text("NOTICE").lines().any(|line| line
+                    == "Licensed by NVIDIA Corporation under the NVIDIA Open Model License"));
             }
             other => panic!("{}: license {other}", model.display()),
         }
