@@ -8,7 +8,7 @@ supersedes: []
 superseded-by: []
 ---
 
-# REC-0028: Encoder lengths sized for dictation, and Parakeet's decoder step returns logits
+# REC-0028: Parakeet encodes dictation at 5 and 10 s and its decoder step returns logits; Whisper keeps its lengths
 
 ## Question
 
@@ -42,21 +42,23 @@ For Parakeet's decoder step (`examples/calls`, per call on the CPU):
 
 ## Decision
 
-**B and F.** Short lengths cut dictation latency by a third (Parakeet) without changing
-accuracy beyond float16 noise; C's further gains are small against the memory and compile
+**B for Parakeet, A for Whisper, and F.** Short lengths cut Parakeet's dictation latency by
+a third without changing accuracy beyond float16 noise. Whisper large-v3-turbo with 5 and
+15 s windows repeated text past the audio more often than with its 10 and 20 s ones, which
+already do (lesson [REC-L-0006](../lessons/REC-L-0006-short-window-repeats.md)), so Whisper
+keeps 10, 20 and 30 s until short-window decoding is fixed. For Parakeet, C's further gains are small against the memory and compile
 time of each length. Unused functions don't stay resident: Core ML releases a function's
 Neural Engine memory about 10 s after its last use, so the extra memory is held after
 loading (warm-up runs every length) and while several lengths are in use. F saves 15 % of
 a decoder call; G saved nothing (Core ML expands weights for the CPU, and the gather costs
 nothing measurable despite the compute plan's estimate).
 
-Parakeet packages are `coreml_version` 2 (the decoder's outputs changed); Whisper's
-signatures are unchanged (more functions).
+Parakeet packages are `coreml_version` 2 (the decoder's outputs changed).
 
 ## Consequences
 
 - Re-exported packages: `parakeet-tdt-0.6b-v3` (and v2 when re-exported) with 5, 10, 15
-  and 30 s, Whisper large-v3 and large-v3-turbo with 5, 10, 15, 20 and 30 s.
+  and 30 s. Whisper large-v3-turbo's JFK (11 s) still pays for a 20 s window.
 - First loads compile more functions (Parakeet v3: 69 s instead of 27 s on an M4).
 - Neural Engine memory right after loading: Parakeet v3 1,871 MiB instead of 984; 468 MiB
   once only one length has been used for ~10 s.
@@ -96,3 +98,14 @@ Word error rate, Parakeet TDT v3 with 6-bit weights (`transcribe-eval`; before: 
 NeMo float32 in brackets): LibriSpeech-20 1.00 % → 1.40 % (1.80 %); FLEURS de 5.7 % →
 5.69 % (5.2 %), fr 9.9 % → 9.13 % (10.3 %), es 5.5 % → 5.86 % (5.9 %). The exporter's
 checks: JFK equals NeMo, the 62 s clip 0.7 % WER against NeMo.
+
+**Whisper large-v3-turbo with 5, 10, 15, 20 and 30 s** (rejected; `transcribe-eval
+--short-windows`, word error rate in short windows; `main`'s package with 10, 20 and 30 s in
+brackets): LibriSpeech-20 with timestamps 7.40 % (3.60 %); FLEURS de 195.73 % (120.85 %),
+fr 38.09 % (38.49 %), es 56.25 % (57.81 %); 30 s windows 1.20 %, 3.79 / 10.32 / 5.08 %
+either way. With 15 s added but not 5 s, FLEURS de 132.23 %; with 5 s but not 15 s,
+184.36 %. JFK and its timestamps still equal openai-whisper's.
+
+Whisper large-v3-turbo's decoder step with the self-attention mask and position (one-hot)
+as inputs, leaving only the token embedding's gather on the CPU: 3.24 ms per call against
+the package's 3.23 ms back to back, 10.9 against 11.1 ms after 1 s idle.
