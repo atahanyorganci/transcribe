@@ -25,7 +25,7 @@ mod error;
 mod model;
 mod plan;
 
-pub use array::{DataType, Element, F16, MultiArray};
+pub use array::{DataType, Element, F16, MultiArray, f16_to_f32};
 pub use error::{Error, Result};
 pub use model::{ComputeUnits, Feature, Model, ModelOptions, Outputs, State, compiled_models};
 pub use plan::{Device, PlannedOperation, compute_plan};

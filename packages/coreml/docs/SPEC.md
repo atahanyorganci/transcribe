@@ -20,11 +20,13 @@ targets other than macOS.
 - **`MultiArray`:** an `MLMultiArray` of `Float16`, `Float32`, `Float64` or `Int32`
   (`DataType`). `zeros`, `from_slice::<T: Element>` (C-contiguous); `shape`, `strides`,
   `data_type`; `write` and `to_vec::<T>` (row-major, any strides; `T` must be the data
-  type); `to_f32` (any data type); `copy_to` (same shape, converting data type and strides,
+  type); `to_f32` (any data type) and `read_f32_into(&mut Vec<f32>)` (the same into a
+  reused buffer; contiguous float16 converts with Accelerate's vImage); `copy_to` (same shape, converting data type and strides,
   `transferToMultiArray`); `copy_into_region` (into the leading region of a larger array of
   the same data type).
 - **`F16`:** IEEE half-precision bits with round-to-nearest-even conversions from and to
-  `f32`.
+  `f32`; `f16_to_f32(&[F16], &mut [f32])` converts slices with vImage (exact). The crate
+  links Accelerate.
 - **`State`:** a stateful model's buffers. `write`, `copy_from`, `copy_region_from`,
   `read_f32`, `buffer_shape` by state name, between predictions; unknown names are errors
   (Core ML would raise an Objective-C exception).

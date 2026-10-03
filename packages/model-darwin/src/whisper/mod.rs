@@ -110,7 +110,8 @@ struct WindowOutput {
     language: String,
     /// Sampled tokens, without the prompt and end-of-text.
     tokens: Vec<u32>,
-    /// Sum of the sampled tokens' log-probabilities, end-of-text included.
+    /// Sum of the sampled tokens' log-probabilities, end-of-text included; NaN when
+    /// `no_speech_prob` is at most the no-speech threshold, which makes it irrelevant.
     sum_logprob: f32,
     /// Probability of `<|nospeech|>` after `<|startoftranscript|>`.
     no_speech_prob: f32,

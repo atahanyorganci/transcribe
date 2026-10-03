@@ -46,6 +46,49 @@ impl DataType {
     }
 }
 
+#[repr(C)]
+struct VImageBuffer {
+    data: *mut c_void,
+    height: usize,
+    width: usize,
+    row_bytes: usize,
+}
+
+#[link(name = "Accelerate", kind = "framework")]
+unsafe extern "C" {
+    fn vImageConvert_Planar16FtoPlanarF(
+        source: *const VImageBuffer,
+        destination: *const VImageBuffer,
+        flags: u32,
+    ) -> isize;
+}
+
+/// Converts half-precision floats to `f32` with Accelerate's vectorized conversion (exact,
+/// as [`F16::to_f32`]).
+pub fn f16_to_f32(source: &[F16], destination: &mut [f32]) {
+    assert_eq!(source.len(), destination.len(), "lengths differ");
+    for (from, to) in source.chunks(1 << 20).zip(destination.chunks_mut(1 << 20)) {
+        let (source, destination) = (
+            VImageBuffer {
+                data: from.as_ptr().cast_mut().cast(),
+                height: 1,
+                width: from.len(),
+                row_bytes: size_of_val(from),
+            },
+            VImageBuffer {
+                data: to.as_mut_ptr().cast(),
+                height: 1,
+                width: to.len(),
+                row_bytes: size_of_val(to),
+            },
+        );
+        // SAFETY: both buffers are one row of `len` valid elements; vImage reads the
+        // source and writes the destination only.
+        let status = unsafe { vImageConvert_Planar16FtoPlanarF(&source, &destination, 0) };
+        assert_eq!(status, 0, "vImageConvert_Planar16FtoPlanarF failed");
+    }
+}
+
 /// An IEEE 754 half-precision float, stored as its bits.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -261,6 +304,15 @@ fn for_each_row_pair(
     }
 }
 
+/// Row-major strides (elements) of `shape`.
+fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
+    let mut strides = vec![1; shape.len()];
+    for k in (0..shape.len().saturating_sub(1)).rev() {
+        strides[k] = strides[k + 1] * shape[k + 1];
+    }
+    strides
+}
+
 impl MultiArray {
     pub(crate) fn from_raw(inner: Retained<MLMultiArray>) -> Self {
         Self { inner }
@@ -440,7 +492,32 @@ impl MultiArray {
 
     /// The elements in row-major order as `f32`, converted from any data type.
     pub fn to_f32(&self) -> Result<Vec<f32>> {
-        Ok(match self.data_type()? {
+        let mut out = Vec::new();
+        self.read_f32_into(&mut out)?;
+        Ok(out)
+    }
+
+    /// [`MultiArray::to_f32`] into `out` (cleared first), which keeps its allocation from
+    /// call to call. Contiguous float16 arrays convert with Accelerate.
+    pub fn read_f32_into(&self, out: &mut Vec<f32>) -> Result<()> {
+        out.clear();
+        let data_type = self.data_type()?;
+        if data_type == DataType::Float16 {
+            let shape = self.shape();
+            let len: usize = shape.iter().product();
+            if self.strides() == contiguous_strides(&shape) {
+                out.resize(len, 0.0);
+                self.with_bytes(|bytes| {
+                    // SAFETY: a contiguous float16 buffer of at least `len` elements; `F16`
+                    // is `repr(transparent)` over `u16`, and Core ML aligns its buffers.
+                    let source =
+                        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<F16>(), len) };
+                    f16_to_f32(source, out);
+                });
+                return Ok(());
+            }
+        }
+        out.extend(match data_type {
             DataType::Float32 => self.to_vec::<f32>()?,
             DataType::Float16 => self.to_vec::<F16>()?.into_iter().map(F16::to_f32).collect(),
             DataType::Float64 => self
@@ -453,7 +530,8 @@ impl MultiArray {
                 .into_iter()
                 .map(|v| v as f32)
                 .collect(),
-        })
+        });
+        Ok(())
     }
 
     /// Copies the elements into the leading region of `destination`
@@ -529,6 +607,23 @@ mod tests {
         assert_eq!(F16::from_f32(2f32.powi(-24)).0, 0x0001); // smallest subnormal
         assert_eq!(F16::from_f32(2f32.powi(-26)).0, 0x0000);
         assert_eq!(F16::from_f32(-0.0).0, 0x8000);
+    }
+
+    #[test]
+    fn accelerate_converts_f16_exactly() {
+        let all: Vec<F16> = (0..=u16::MAX).map(F16).collect();
+        let mut fast = vec![0f32; all.len()];
+        f16_to_f32(&all, &mut fast);
+        for (half, fast) in all.iter().zip(&fast) {
+            let slow = half.to_f32();
+            assert!(
+                slow.to_bits() == fast.to_bits() || (slow.is_nan() && fast.is_nan()),
+                "{:#06x}: {slow} vs {fast}",
+                half.0
+            );
+        }
+        assert_eq!(contiguous_strides(&[2, 3, 4]), [12, 4, 1]);
+        assert_eq!(contiguous_strides(&[5]), [1]);
     }
 
     #[test]

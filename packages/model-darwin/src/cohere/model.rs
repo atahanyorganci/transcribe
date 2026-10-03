@@ -53,6 +53,8 @@ pub(super) struct Model {
     stats: Stats,
     /// Fastest encoder time per bucket (samples).
     encoder_times: EncoderTimes,
+    /// The last step's logits.
+    logits: Vec<f32>,
 }
 
 impl Model {
@@ -97,6 +99,7 @@ impl Model {
             config,
             stats: Stats::default(),
             encoder_times: EncoderTimes::default(),
+            logits: Vec::new(),
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -171,8 +174,8 @@ impl Model {
         })
     }
 
-    /// Decodes `token` at `offset` (writing its keys and values); returns the logits.
-    fn step(&mut self, token: u32, offset: usize) -> Result<Vec<f32>, CohereError> {
+    /// Decodes `token` at `offset` (writing its keys and values) into [`Model::logits`].
+    fn step(&mut self, token: u32, offset: usize) -> Result<(), CohereError> {
         self.token.write(&[token as i32])?;
         self.offset.write(&[offset as i32])?;
         let (decoder, state) = (&self.decoder, &mut self.state);
@@ -184,7 +187,8 @@ impl Model {
         let out = self
             .stats
             .decoder_call(|| decoder.predict_with_state(&inputs, state))?;
-        Ok(out.get("logits")?.to_f32()?)
+        out.get("logits")?.read_f32_into(&mut self.logits)?;
+        Ok(())
     }
 
     /// Greedy decoding of one chunk: the prompt token by token from offset 0, then the best
@@ -200,14 +204,13 @@ impl Model {
         };
         self.encode(samples)?;
         let start = Instant::now();
-        let mut logits = Vec::new();
         for (offset, &token) in prompt.iter().enumerate() {
-            logits = self.step(token, offset)?;
+            self.step(token, offset)?;
         }
         let mut tokens = Vec::new();
         let mut offset = prompt.len();
         loop {
-            let token = argmax(&logits);
+            let token = argmax(&self.logits);
             if token == self.config.eos {
                 break;
             }
@@ -215,7 +218,7 @@ impl Model {
             if offset >= self.config.dims.dec_positions {
                 break;
             }
-            logits = self.step(token, offset)?;
+            self.step(token, offset)?;
             offset += 1;
         }
         self.stats.decode += start.elapsed();

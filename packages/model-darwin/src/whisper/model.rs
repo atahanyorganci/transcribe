@@ -58,6 +58,10 @@ pub(super) struct Model {
     stats: Stats,
     /// Fastest encoder time per bucket (samples).
     encoder_times: EncoderTimes,
+    /// The last step's logits.
+    logits: Vec<f32>,
+    /// The sampler's scratch ([`sample_into`]).
+    scores: Vec<f64>,
 }
 
 /// The timestamp rules' state: tokens sampled, the last and penultimate of them, and the
@@ -86,12 +90,52 @@ impl SamplerState {
     }
 }
 
-fn logsumexp(values: impl Iterator<Item = f64> + Clone) -> f64 {
-    let max = values.clone().fold(f64::NEG_INFINITY, f64::max);
+#[link(name = "Accelerate", kind = "framework")]
+unsafe extern "C" {
+    /// vForce: `y[i] = exp(x[i])` for `*n` elements.
+    fn vvexp(y: *mut f64, x: *const f64, n: *const i32);
+}
+
+/// `log(Σ exp(v))` in `f64`, the exponentials vectorized (vForce).
+fn logsumexp(values: &[f64]) -> f64 {
+    let mut max = f64::NEG_INFINITY;
+    for &v in values {
+        if v > max {
+            max = v;
+        }
+    }
+    logsumexp_with_max(values, max)
+}
+
+/// [`logsumexp`] of `values` whose largest is `max`.
+fn logsumexp_with_max(values: &[f64], max: f64) -> f64 {
     if max == f64::NEG_INFINITY {
         return max;
     }
-    max + values.map(|v| (v - max).exp()).sum::<f64>().ln()
+    const BLOCK: usize = 1024;
+    let (mut shifted, mut exps) = ([0f64; BLOCK], [0f64; BLOCK]);
+    let mut sum = 0f64;
+    for chunk in values.chunks(BLOCK) {
+        for (to, &v) in shifted.iter_mut().zip(chunk) {
+            *to = v - max;
+        }
+        let n = chunk.len() as i32;
+        // SAFETY: both buffers hold at least `n` elements.
+        unsafe { vvexp(exps.as_mut_ptr(), shifted.as_ptr(), &n) };
+        sum += exps[..chunk.len()].iter().sum::<f64>();
+    }
+    max + sum.ln()
+}
+
+/// Index of the first highest value (0 if none is above `-inf`).
+fn argmax(values: &[f64]) -> usize {
+    let (mut best, mut score) = (0, f64::NEG_INFINITY);
+    for (id, &v) in values.iter().enumerate() {
+        if v > score {
+            (best, score) = (id, v);
+        }
+    }
+    best
 }
 
 /// Greedy choice of the next token and its log-probability, as `whisper.decode` with
@@ -108,56 +152,86 @@ pub fn sample(
     timestamps: bool,
     state: &SamplerState,
 ) -> (u32, f64) {
+    sample_into(
+        tokens,
+        logits,
+        bias,
+        timestamps,
+        state,
+        true,
+        &mut Vec::new(),
+    )
+}
+
+/// [`sample`] with `scores` as its scratch buffer, kept from call to call. The rules need no
+/// log-sum-exp over the whole vocabulary: the timestamps are likelier than the best text
+/// token when the log-sum-exp of their scores exceeds that token's score (the common
+/// normalizer cancels), and the log-probability's normalizer is then the timestamps'
+/// log-sum-exp. Otherwise the log-probability needs the whole vocabulary's; without
+/// `logprob` it is NaN.
+pub fn sample_into(
+    tokens: &SpecialTokens,
+    logits: &[f32],
+    bias: &[f64],
+    timestamps: bool,
+    state: &SamplerState,
+    logprob: bool,
+    scores: &mut Vec<f64>,
+) -> (u32, f64) {
     let tb = tokens.timestamp_begin as usize;
-    let mut scores: Vec<f64> = logits
-        .iter()
-        .zip(bias)
-        .map(|(&l, &b)| f64::from(l) + b)
-        .collect();
+    scores.clear();
+    scores.extend(logits.iter().zip(bias).map(|(&l, &b)| f64::from(l) + b));
     if timestamps {
+        let n = scores.len();
         let is_timestamp = |t: Option<u32>| t.is_some_and(|t| t as usize >= tb);
         let last_was = state.n >= 1 && is_timestamp(state.last);
         let penultimate_was = state.n < 2 || is_timestamp(state.penultimate);
-        let lower = state.last_timestamp.map(|t| {
-            if last_was && !penultimate_was {
+        let mask = |scores: &mut [f64], range: std::ops::Range<usize>| {
+            scores[range.start.min(n)..range.end.min(n)].fill(f64::NEG_INFINITY);
+        };
+        scores[tokens.no_timestamps as usize] = f64::NEG_INFINITY;
+        if last_was && penultimate_was {
+            mask(scores, tb..n);
+        }
+        if last_was && !penultimate_was {
+            mask(scores, 0..tokens.eot as usize);
+        }
+        if let Some(t) = state.last_timestamp {
+            let lower = if last_was && !penultimate_was {
                 t as usize
             } else {
                 t as usize + 1
-            }
-        });
-        let eot = tokens.eot as usize;
-        let max_initial = tb + MAX_INITIAL_TIMESTAMP as usize;
-        for (id, score) in scores.iter_mut().enumerate() {
-            let timestamp = id >= tb;
-            let masked = id == tokens.no_timestamps as usize
-                || (last_was && penultimate_was && timestamp)
-                || (last_was && !penultimate_was && id < eot)
-                || lower.is_some_and(|lower| timestamp && id < lower)
-                || (state.n == 0 && (!timestamp || id > max_initial));
-            if masked {
-                *score = f64::NEG_INFINITY;
-            }
+            };
+            mask(scores, tb..lower);
         }
-        let total = logsumexp(scores.iter().copied());
-        let timestamp_logprob = logsumexp(scores[tb..].iter().map(|s| s - total));
-        let text_logprob = scores[..tb]
-            .iter()
-            .map(|s| s - total)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if timestamp_logprob > text_logprob {
-            scores[..tb].fill(f64::NEG_INFINITY);
+        if state.n == 0 {
+            mask(scores, 0..tb);
+            mask(scores, tb + MAX_INITIAL_TIMESTAMP as usize + 1..n);
         }
+        let timestamp_total = logsumexp(&scores[tb..]);
+        let text = argmax(&scores[..tb]);
+        let timestamp = tb + argmax(&scores[tb..]);
+        if timestamp_total > scores[text] {
+            return (timestamp as u32, scores[timestamp] - timestamp_total);
+        }
+        let best = if scores[timestamp] > scores[text] {
+            timestamp
+        } else {
+            text
+        };
+        return (best as u32, log_probability(scores, best, logprob));
     }
-    let mut best = 0;
-    for (id, &score) in scores.iter().enumerate() {
-        if score > scores[best] {
-            best = id;
-        }
+    let best = argmax(scores);
+    (best as u32, log_probability(scores, best, logprob))
+}
+
+/// Log-probability of `scores[best]`, the largest score; NaN unless `wanted`.
+fn log_probability(scores: &[f64], best: usize, wanted: bool) -> f64 {
+    if wanted {
+        scores[best] - logsumexp_with_max(scores, scores[best])
+    } else {
+        f64::NAN
     }
-    (
-        best as u32,
-        scores[best] - logsumexp(scores.iter().copied()),
-    )
 }
 
 impl Model {
@@ -214,6 +288,8 @@ impl Model {
             config,
             stats: Stats::default(),
             encoder_times: EncoderTimes::default(),
+            logits: Vec::new(),
+            scores: Vec::new(),
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -270,8 +346,8 @@ impl Model {
             .delay(self.buckets[self.bucket(samples)].samples)
     }
 
-    /// Decodes `token` at `offset` (writing its keys and values); returns the logits.
-    fn step(&mut self, token: u32, offset: usize) -> Result<Vec<f32>, WhisperError> {
+    /// Decodes `token` at `offset` (writing its keys and values) into [`Model::logits`].
+    fn step(&mut self, token: u32, offset: usize) -> Result<(), WhisperError> {
         self.token.write(&[token as i32])?;
         self.offset.write(&[offset as i32])?;
         let (decoder, state) = (&self.decoder, &mut self.state);
@@ -283,7 +359,8 @@ impl Model {
         let out = self
             .stats
             .decoder_call(|| decoder.predict_with_state(&inputs, state))?;
-        Ok(out.get("logits")?.to_f32()?)
+        out.get("logits")?.read_f32_into(&mut self.logits)?;
+        Ok(())
     }
 
     /// Encodes and decodes one window.
@@ -316,19 +393,22 @@ impl Model {
         timestamps: bool,
     ) -> Result<WindowOutput, WhisperError> {
         let tokens = self.config.tokens;
-        let first = self.step(tokens.sot, 0)?;
+        self.step(tokens.sot, 0)?;
+        let first = self.logits.clone();
         let language = match language {
             None if self.config.multilingual => super::best_language(&self.config, &first),
             language => language.unwrap_or_else(|| "en".to_owned()),
         };
         let prompt = super::prompt(&self.config, &language, task, timestamps);
-        let mut logits = first.clone();
         for (offset, &token) in prompt.iter().enumerate().skip(1) {
-            logits = self.step(token, offset)?;
+            self.step(token, offset)?;
         }
-        let max = first.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exp: Vec<f64> = first.iter().map(|&l| f64::from(l - max).exp()).collect();
-        let no_speech_prob = exp[tokens.no_speech as usize] / exp.iter().sum::<f64>();
+        self.scores.clear();
+        self.scores.extend(first.iter().map(|&l| f64::from(l)));
+        let no_speech_prob =
+            (self.scores[tokens.no_speech as usize] - logsumexp(&self.scores)).exp();
+        // The log-probabilities only decide whether a likely-silent window is silent.
+        let logprob = no_speech_prob > f64::from(super::segments::NO_SPEECH_THRESHOLD);
         let mut offset = prompt.len();
         let max_tokens = max_tokens.min(self.config.dims.n_text_ctx.saturating_sub(offset));
         let mut output = WindowOutput {
@@ -346,7 +426,15 @@ impl Model {
             } else {
                 &self.suppress
             };
-            let (token, logprob) = sample(&tokens, &logits, bias, timestamps, &state);
+            let (token, logprob) = sample_into(
+                &tokens,
+                &self.logits,
+                bias,
+                timestamps,
+                &state,
+                logprob,
+                &mut self.scores,
+            );
             sum_logprob += logprob;
             if token == tokens.eot {
                 break;
@@ -356,7 +444,7 @@ impl Model {
             if output.tokens.len() == max_tokens {
                 break;
             }
-            logits = self.step(token, offset)?;
+            self.step(token, offset)?;
             offset += 1;
         }
         output.sum_logprob = sum_logprob as f32;

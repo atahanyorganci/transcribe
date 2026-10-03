@@ -41,6 +41,10 @@ same rules step for step, and the Rust tests reproduce its transcripts token for
    suppression bias (`suppress_tokens`, plus `suppress_blank` at the first sampled token)
    and, when timestamps are on, Whisper's timestamp rules (`ApplyTimestampRules`); the
    first highest score wins ties. Log-probabilities are float64 and summed in float64.
+   Timestamps are forced when the log-sum-exp of the timestamp scores exceeds the best
+   text score (the softmax normalizer cancels from both sides of `ApplyTimestampRules`'
+   comparison). The sum of log-probabilities only decides silence (below), so it is
+   computed only when the no-speech probability is above 0.6; otherwise it is NaN.
 4. **Step.** The decoder runs on the sampled token at the next offset. Steps run one after
    another; a step after the last allowed token is not run.
 5. **Stop** at end-of-text or after `max_tokens` tokens. The window's result is its sampled
