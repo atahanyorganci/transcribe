@@ -1,0 +1,37 @@
+[package]
+name = "transcribe-cli"
+description = "The transcribe command: speech to text on Apple silicon with the published model packages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "transcribe"
+path = "src/main.rs"
+
+# macOS only, like transcribe-model-darwin: elsewhere the binary says so and exits.
+[target.'cfg(target_os = "macos")'.dependencies]
+clap = { workspace = true }
+clap_complete = { workspace = true }
+futures-util = { workspace = true }
+hound = { workspace = true }
+indicatif = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+transcribe-core = { workspace = true }
+transcribe-model-darwin = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+hound = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }

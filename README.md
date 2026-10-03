@@ -10,6 +10,7 @@ behind a platform-independent trait.
 
 | Package                                          | Name                             | Purpose                                                                                       | Spec                                       |
 | ------------------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| [`packages/cli`](packages/cli)                   | `transcribe-cli` (Rust)          | The `transcribe` command: transcribes WAV files with installed models; installs, updates and verifies models from the catalog | [SPEC](packages/cli/docs/SPEC.md)          |
 | [`packages/core`](packages/core)                 | `transcribe-core` (Rust)         | The task: `Transcriber` and `StreamingTranscriber` traits, `Audio`, `TranscribeOptions`, `Transcript`, the re-transcription stream | [SPEC](packages/core/docs/SPEC.md)         |
 | [`packages/coreml`](packages/coreml)             | `transcribe-coreml` (Rust)       | Safe Rust bindings to Core ML (over `objc2-core-ml`): models, multi-arrays, states             | [SPEC](packages/coreml/docs/SPEC.md)       |
 | [`packages/model-darwin`](packages/model-darwin) | `transcribe-model-darwin` (Rust) | `Transcriber` implementations for Apple silicon (Whisper, Parakeet, Nemotron, Cohere); loads model packages | [SPEC](packages/model-darwin/docs/SPEC.md) |
@@ -76,9 +77,9 @@ uv run transcribe-publish release models/*       # packages already uploaded
 uv run transcribe-publish check [whisper-large-v3] [--remote]
 
 cargo test --workspace                          # tests whisper-tiny.en, parakeet-tdt-0.6b-v3, nemotron-3.5-asr-0.6b,
-                                                # parakeet-realtime-eou-120m; TRANSCRIBE_TEST_MODELS='*' for all
-cargo run --release -p transcribe-model-darwin --example transcribe -- \
-  models/parakeet-tdt-0.6b-v3 testdata/jfk.wav  # any package
+                                                # parakeet-realtime-eou-120m; TRANSCRIBE_TEST_MODELS='*' for all;
+                                                # the CLI against a local Hub (-- --ignored: from Hugging Face)
+cargo run --release -p transcribe-cli -- testdata/jfk.wav -m models/parakeet-tdt-0.6b-v3   # any package
 cargo run --release -p transcribe-model-darwin --example bench -- models/parakeet-* models/whisper-*
 cargo run --release -p transcribe-model-darwin --example stream -- \
   models/nemotron-3.5-asr-0.6b testdata/jfk.wav --latency 320   # as if live; any package
@@ -96,6 +97,22 @@ An export (`models/whisper-<name>/`) is a [model package](docs/spec/model-packag
 transcripts the Rust tests must reproduce; it is not part of the package.
 
 ## Using it
+
+From the command line (`packages/cli`, macOS on Apple silicon):
+
+```sh
+cargo install --path packages/cli               # the `transcribe` binary
+transcribe pull parakeet-tdt-0.6b-v3            # download, verify, compile for the Neural Engine
+transcribe meeting.wav                          # 16 kHz WAV; text on stdout
+transcribe interview.wav -m whisper-large-v3-turbo -l de -f srt -o interview.srt
+transcribe models                               # the catalog, what is installed, updates
+transcribe pull --installed                     # update every installed model
+```
+
+Settings live in `$XDG_CONFIG_HOME/transcribe/config.toml` (`transcribe config` shows them
+with their sources) and models in `$XDG_CACHE_HOME/transcribe/models`.
+
+From Rust:
 
 ```rust
 use transcribe_core::{Audio, TranscribeOptions, Transcriber};

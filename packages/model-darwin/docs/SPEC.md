@@ -148,9 +148,9 @@ Reads the [model package format](../../../docs/spec/model-package.md).
 
 ### Examples
 
-- `examples/transcribe.rs`: transcribes a 16 kHz WAV file with any package (`AnyModel`) and
-  prints timestamped segments (`--language`, `--translate`, `--no-timestamps`,
-  `--units cpu|gpu|ane|all`).
+Transcribing a file is the `transcribe` command's job (`packages/cli`, which replaced
+`examples/transcribe.rs`); the examples measure and stream.
+
 - `examples/bench.rs`: per package (on its compute units, or `--units` for every model),
   size, load time, process footprint after loading and its peak, encoder ms per window,
   decoder ms per token and real-time factor per clip, as a Markdown table. It prints the
