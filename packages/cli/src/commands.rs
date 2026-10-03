@@ -22,6 +22,13 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     let Some(command) = &cli.command else {
         return run::run(&cli).await;
     };
+    // Shell startup files and packaging run this: it needs no settings, so a broken config
+    // file can't break it.
+    if let Command::Completions { shell } = command {
+        let mut stdout = std::io::stdout();
+        clap_complete::generate(*shell, &mut Cli::command(), "transcribe", &mut stdout);
+        return Ok(());
+    }
     let settings = Settings::resolve(&cli.global, &cli.run)?;
     match command {
         Command::Models { installed, json } => models(&settings, *installed, *json).await,
@@ -39,15 +46,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             config(&settings);
             Ok(())
         }
-        Command::Completions { shell } => {
-            clap_complete::generate(
-                *shell,
-                &mut Cli::command(),
-                "transcribe",
-                &mut std::io::stdout(),
-            );
-            Ok(())
-        }
+        Command::Completions { .. } => unreachable!("generated above"),
     }
 }
 

@@ -100,7 +100,9 @@ $XDG_CACHE_HOME/transcribe/
   SHA-256) and a failed one is retried twice from its start (no resuming, CLI-0002). The
   package is renamed into place once complete; an update replaces the installed version only
   then. Ctrl-C deletes the staging directory. The free space needed (size plus 10 %) is
-  checked against the volume's capacity for important usage.
+  checked against the volume's capacity for important usage, or its available capacity where
+  that answers 0 ([CLI-L-0001](lessons/CLI-L-0001-important-capacity.md)); nothing blocks
+  the install when neither is known.
 
 ### Input and output
 
@@ -119,6 +121,8 @@ $XDG_CACHE_HOME/transcribe/
 - Errors go to stderr as `error: …` with a `help: …` line where there is a fix (the closest
   model ids, `transcribe pull <model>` and its size, the model's languages, the `ffmpeg`
   command).
+- `transcribe completions <shell>` reads no settings: a broken config file doesn't break
+  shells that source it.
 - Exit codes: `0`; `1` a runtime failure (transcription, a missing model, a download or
   verification, the catalog unreachable for `pull`, a declined question); `2` a usage or
   configuration error (including an unknown model id); `130` Ctrl-C.
@@ -129,6 +133,20 @@ $XDG_CACHE_HOME/transcribe/
 `reqwest` with the system's TLS (`native-tls`: `rustls` with `aws-lc-rs` isn't in
 `deny.toml`'s licenses); `indicatif`; `toml`; `hound`; `sha2`; `objc2-foundation` (free
 space).
+
+### Packaging
+
+`nix/pkgs/transcribe.nix` ([CLI-0004](decisions/CLI-0004-nix-package.md)): `packages.transcribe`
+(and `default`, and `checks.transcribe`) on `aarch64-darwin`, built by nixpkgs'
+`rustPlatform` from the workspace and `catalog.json`, its tests run in the build, with
+completions for bash, zsh and fish (`share/bash-completion`, `share/zsh/site-functions`,
+`share/fish/vendor_completions.d`). `--version` reports the flake's revision.
+
+```sh
+nix build .#transcribe            # result/bin/transcribe and the completions
+nix run . -- models
+nix profile install .#transcribe
+```
 
 ### Tests
 

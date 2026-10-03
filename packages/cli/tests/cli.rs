@@ -463,7 +463,20 @@ fn transcribing_uses_installed_models_without_the_network() {
     let hub = Hub::start();
     hub.set_catalog(vec![]);
     let env = Env::new(&hub);
-    let jfk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/jfk.wav");
+    // A WAV of its own: testdata/ isn't in every checkout (the Nix package's source).
+    let wav = env.dir.path().join("silence.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+    for _ in 0..1600 {
+        writer.write_sample(0i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let jfk = wav.to_str().unwrap();
     let output = env.run(&[jfk]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = text(&output.stderr);
@@ -504,6 +517,15 @@ fn config_shows_values_and_their_sources() {
     );
     assert!(text(&output.stderr).contains("unknown key `modle`"));
     assert!(env.run(&["--version"]).status.success());
+
+    // Completions need no settings: a broken config file doesn't break them.
+    std::fs::write(dir.join("config.toml"), "format = ").unwrap();
+    assert_eq!(env.run(&["config"]).status.code(), Some(2));
+    for shell in ["bash", "zsh", "fish"] {
+        let output = env.run(&["completions", shell]);
+        assert!(output.status.success(), "{shell}: {}", text(&output.stderr));
+        assert!(text(&output.stdout).contains("transcribe"), "{shell}");
+    }
 }
 
 /// The real `whisper-tiny.en` package, when exported, served by the local Hub: pulled with
@@ -511,8 +533,9 @@ fn config_shows_values_and_their_sources() {
 #[test]
 fn a_real_package_end_to_end() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/whisper-tiny.en");
-    if !package.join("manifest.json").is_file() {
-        eprintln!("skipped: models/whisper-tiny.en isn't exported");
+    let jfk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/jfk.wav");
+    if !package.join("manifest.json").is_file() || !Path::new(jfk).is_file() {
+        eprintln!("skipped: models/whisper-tiny.en or testdata/jfk.wav is missing");
         return;
     }
     let hub = Hub::start();
@@ -523,7 +546,6 @@ fn a_real_package_end_to_end() {
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert!(text(&output.stderr).contains("whisper-tiny.en is ready"));
 
-    let jfk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/jfk.wav");
     let run = |format: &str| {
         let output = env.run(&[jfk, "-m", "whisper-tiny.en", "-f", format]);
         assert!(output.status.success(), "{}", text(&output.stderr));

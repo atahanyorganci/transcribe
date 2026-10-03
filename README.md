@@ -101,7 +101,7 @@ transcripts the Rust tests must reproduce; it is not part of the package.
 From the command line (`packages/cli`, macOS on Apple silicon):
 
 ```sh
-cargo install --path packages/cli               # the `transcribe` binary
+nix profile install .#transcribe                # or: cargo install --path packages/cli
 transcribe pull parakeet-tdt-0.6b-v3            # download, verify, compile for the Neural Engine
 transcribe meeting.wav                          # 16 kHz WAV; text on stdout
 transcribe interview.wav -m whisper-large-v3-turbo -l de -f srt -o interview.srt
@@ -110,7 +110,9 @@ transcribe pull --installed                     # update every installed model
 ```
 
 Settings live in `$XDG_CONFIG_HOME/transcribe/config.toml` (`transcribe config` shows them
-with their sources) and models in `$XDG_CACHE_HOME/transcribe/models`.
+with their sources) and models in `$XDG_CACHE_HOME/transcribe/models`. The Nix package
+(`nix/pkgs/transcribe.nix`) installs completions for bash, zsh and fish;
+`transcribe completions <shell>` prints them otherwise.
 
 From Rust:
 
