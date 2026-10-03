@@ -67,8 +67,13 @@ uv workspace.
   ([REC-0022](../../../docs/decisions/REC-0022-hugging-face.md)): `repository(manifest,
   namespace)` (`<namespace>/<source model>-<6bit|int8|fp16>-coreml`, from `BASE_MODELS`
   and `LABELS`), `publishable(dir)`, `card(dir, manifest, repo, reports)`, `upload(dir, api,
-  private=)` (a catalog entry), `update_catalog(path, entry)`, `check(entry, out, token)`
-  ([catalog.md](../../../docs/spec/catalog.md)).
+  private=)` (the package's catalog model and variant), and the catalog
+  ([catalog.md](../../../docs/spec/catalog.md), format 2,
+  [REC-0025](../../../docs/decisions/REC-0025-catalog-repository.md)): `model_id(name)`,
+  `capabilities(manifest, config)`, `catalog_model(dir, manifest)`, `catalog_variant(dir,
+  manifest, repo, revision)`, `merge(catalog, model, variant)`, `catalog_card(catalog,
+  repo)`, `release(api, published, namespace=, fetch=, dry_run=)` (one verified commit of
+  the catalog repository), `check(variant, out, token)`.
 - **`transcribe_models.paths`:** `repo_root()` (the directory whose `pyproject.toml`
   declares the uv workspace), `models_dir()`.
 
@@ -126,25 +131,36 @@ transcription, mean power per unit, joules per transcription, in total and above
 
 ### `transcribe-publish`
 
-Publishes packages on Hugging Face, one repository per package, and keeps the catalog
-(`catalog.json`, [catalog.md](../../../docs/spec/catalog.md)) that apps download from
-([REC-0022](../../../docs/decisions/REC-0022-hugging-face.md)).
+Publishes packages on Hugging Face, one repository per package
+([REC-0022](../../../docs/decisions/REC-0022-hugging-face.md)), and releases them in the
+catalog repository `yorganci/transcribe-catalog` (a dataset; [catalog.md](../../../docs/spec/catalog.md),
+[REC-0025](../../../docs/decisions/REC-0025-catalog-repository.md)) that every reader
+downloads from; this repository's `catalog.json` is the released catalog's snapshot.
 
-- `transcribe-publish upload <package>... [--private] [--dry-run] [--namespace yorganci]
-  [--reports testdata/eval] [--catalog catalog.json]`: publishes only verified packages
+- `transcribe-publish upload <package>... [--private] [--dry-run] [--no-release]
+  [--namespace yorganci] [--reports testdata/eval] [--catalog catalog.json]`: publishes only verified packages
   with `LICENSE` and `NOTICE`, exported at a clean commit. One commit per repository with
   exactly the files the manifest lists, `manifest.json` and a model card (`README.md`:
   license, source model, languages, models, usage, the `transcribe-eval` reports newer than
   the package, the notice); files the package doesn't have are deleted, and nothing is
   committed when the repository already holds the package. The visibility follows
-  `--private`. Each package's catalog entry pins the commit. `--dry-run` checks the
-  packages and writes their cards to a temporary directory.
-- `transcribe-publish check [<name>...] [--out DIR] [--anonymous] [--catalog catalog.json]`:
-  downloads catalog entries over plain HTTPS as an app would (the manifest checked against
-  the catalog, every file to a temporary name, checked, renamed) and verifies them; the
-  token (`hf auth login`) goes to the Hub only, not to its CDN.
+  `--private`. Public uploads are then released (below) unless `--no-release`. `--dry-run`
+  checks the packages and writes their cards to a temporary directory.
+- `transcribe-publish release <package>... [--dry-run] [--namespace yorganci] [--catalog
+  catalog.json]`: releases packages already uploaded, pinned to their repositories' current
+  commits. A release reads the catalog repository's `catalog.json`, adds or replaces the
+  packages' variants (and their models' capabilities), verifies each variant (its repository
+  public, its manifest downloaded anonymously from its `url` matching), and commits
+  `catalog.json` and the card in one commit against the commit it read (`parent_commit`),
+  so a concurrent release fails; nothing is committed when nothing changed. The snapshot is
+  rewritten to the released catalog. `--dry-run` verifies without committing.
+- `transcribe-publish check [<model>...] [--remote] [--out DIR] [--anonymous] [--catalog
+  catalog.json]`: downloads catalog variants (of the snapshot, or the catalog repository
+  with `--remote`) over plain HTTPS as an app would (the manifest checked against the
+  catalog, every file to a temporary name, checked, renamed) and verifies them; the token
+  (`hf auth login`) goes to the Hub only, not to its CDN.
 - Dependencies: the `publish` extra (huggingface_hub) and a token with write access to the
-  namespace.
+  namespace's repositories (models and the catalog's dataset).
 
 ### Tests
 
@@ -156,6 +172,7 @@ offline decoding (the same tokens, commits never revised, restarts after utteran
 prompts, language tags and utterance ends, Cohere's chunks, vocabulary and
 greedy loop, the splitting, chunking and timestamp rules,
 WER and normalization, the publisher offline (repository names, the checks before
-publishing, every exporter's license terms, cards, uploads against a fake Hub, the catalog,
+publishing, every exporter's license terms, cards, uploads against a fake Hub, catalog
+models, variants, merges and releases (verification, no-op releases, concurrent releases),
 downloads and redirects), and an evaluation smoke test when `whisper-tiny.en` and
 LibriSpeech are present.

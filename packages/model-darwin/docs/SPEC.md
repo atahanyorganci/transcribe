@@ -172,7 +172,7 @@ background with a progress indicator
 ([REC-L-0004](../../../docs/lessons/REC-L-0004-ane-compile-cache.md)).
 
 Models are data, not code, so they don't have to ship in the bundle. Published packages are
-Hugging Face repositories pinned in the catalog (`catalog.json`,
+Hugging Face repositories pinned in the catalog (`yorganci/transcribe-catalog`,
 [catalog.md](../../../docs/spec/catalog.md)); download them into e.g.
 `~/Library/Application Support/<app>/models/`, check them with `Package::verify()`, and
 load them with `AnyModel::load` ([model-package.md](../../../docs/spec/model-package.md#distribution)).

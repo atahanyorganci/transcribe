@@ -106,12 +106,14 @@ executable, in a cache of limited size
 ## Distribution
 
 Published packages are Hugging Face repositories, one per package, under `yorganci`
-([REC-0022](../decisions/REC-0022-hugging-face.md)); the catalog (`catalog.json`,
-[catalog.md](catalog.md)) lists each with the commit it is pinned to and its manifest's
-hash. Typical flow for an app that downloads models:
+([REC-0022](../decisions/REC-0022-hugging-face.md)); the catalog
+([catalog.md](catalog.md), in the dataset repository `yorganci/transcribe-catalog`,
+[REC-0025](../decisions/REC-0025-catalog-repository.md)) lists each model's variants with
+the commit each is pinned to and its manifest's hash. Typical flow for an app that
+downloads models:
 
-1. Fetch `manifest.json` from the catalog entry's `url` (`https://huggingface.co/<repo>/
-   resolve/<commit>/`) and check it against the entry's `manifest` hash.
+1. Fetch `manifest.json` from the variant's `url` (`https://huggingface.co/<repo>/
+   resolve/<commit>/`) and check it against the variant's `manifest` hash.
 2. Download every file it lists from the same prefix, following redirects (the Hub
    answers with redirects to its CDN). Write each to a temporary name, check its size and
    SHA-256, then rename it into place. `Package::verify()` re-checks an installed package.

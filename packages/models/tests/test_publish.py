@@ -34,7 +34,7 @@ def make_package(
     `reference.json` that isn't part of it."""
     directory = root / name
     contents = {
-        "config.json": json.dumps({"languages": {"en": 50259}}),
+        "config.json": json.dumps({"languages": {"en": 50259}, "multilingual": False, "coreml_version": 1}),
         "vocab.tiktoken": "vocabulary",
         "coreml/encoder.mlmodelc/model.mil": "program",
         "coreml/encoder.mlmodelc/weights/weight.bin": "weights",
@@ -79,39 +79,53 @@ def make_package(
 
 
 class FakeHub:
-    """The part of `huggingface_hub.HfApi` that `publish.upload` uses, in memory."""
+    """The part of `huggingface_hub.HfApi` that `publish.upload` and `publish.release` use, in
+    memory. Repositories are keyed by type (`model`, `dataset`) and id."""
 
     def __init__(self, cache: Path):
         self.cache = cache
-        self.repos: dict[str, dict] = {}
+        self.repos: dict[tuple[str, str], dict] = {}
         self.commits: list[tuple[str, list]] = []
 
-    def create_repo(self, repo_id, private=False, exist_ok=False):
-        if repo_id in self.repos and not exist_ok:
-            raise ValueError("exists")
-        self.repos.setdefault(
-            repo_id, {"private": private, "files": {".gitattributes": b"*.bin lfs\n"}, "sha": "0" * 40}
-        )
+    def _repo(self, repo_id, repo_type):
+        return self.repos[(repo_type or "model", repo_id)]
 
-    def repo_info(self, repo_id):
-        repo = self.repos[repo_id]
+    def create_repo(self, repo_id, private=False, exist_ok=False, repo_type=None):
+        key = (repo_type or "model", repo_id)
+        if key in self.repos and not exist_ok:
+            raise ValueError("exists")
+        self.repos.setdefault(key, {"private": private, "files": {".gitattributes": b"*.bin lfs\n"}, "sha": "0" * 40})
+
+    def repo_info(self, repo_id, repo_type=None):
+        repo = self._repo(repo_id, repo_type)
         return SimpleNamespace(private=repo["private"], sha=repo["sha"])
 
-    def update_repo_settings(self, repo_id, private):
-        self.repos[repo_id]["private"] = private
+    def update_repo_settings(self, repo_id, private, repo_type=None):
+        self._repo(repo_id, repo_type)["private"] = private
 
-    def list_repo_files(self, repo_id):
-        return sorted(self.repos[repo_id]["files"])
+    def list_repo_files(self, repo_id, repo_type=None):
+        return sorted(self._repo(repo_id, repo_type)["files"])
 
-    def hf_hub_download(self, repo_id, filename, revision=None):
-        assert revision == self.repos[repo_id]["sha"]
-        path = self.cache / repo_id / filename
+    def hf_hub_download(self, repo_id, filename, revision=None, repo_type=None):
+        repo = self._repo(repo_id, repo_type)
+        assert revision == repo["sha"]
+        path = self.cache / (repo_type or "model") / repo_id / filename
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self.repos[repo_id]["files"][filename])
+        path.write_bytes(repo["files"][filename])
         return str(path)
 
-    def create_commit(self, repo_id, operations, commit_message):
-        repo = self.repos[repo_id]
+    def fetch(self, url: str) -> bytes:
+        """A model repository's `resolve` URL, as `publish.release` downloads it."""
+        repo_id, rest = url.removeprefix("https://huggingface.co/").split("/resolve/")
+        revision, path = rest.split("/", 1)
+        repo = self._repo(repo_id, None)
+        assert revision == repo["sha"], "pinned to the repository's current commit"
+        return repo["files"][path]
+
+    def create_commit(self, repo_id, operations, commit_message, repo_type=None, parent_commit=None):
+        repo = self._repo(repo_id, repo_type)
+        if parent_commit is not None and parent_commit != repo["sha"]:
+            raise RuntimeError("the parent commit is not the head: a concurrent commit")
         for op in operations:
             if isinstance(op, CommitOperationAdd):
                 with op.as_file() as file:
@@ -242,65 +256,150 @@ def test_upload_converges_the_repository(tmp_path: Path) -> None:
     directory = make_package(tmp_path / "pkg")
     hub = FakeHub(tmp_path / "cache")
     repo = "yorganci/whisper-tiny.en-6bit-coreml"
-    first = publish.upload(directory, hub, private=True)
-    assert hub.repos[repo]["private"] is True
+    model, first = publish.upload(directory, hub, private=True)
+    key = ("model", repo)
+    assert hub.repos[key]["private"] is True
     listed = {f["path"] for f in manifests.files(manifests.read(directory))}
-    assert set(hub.repos[repo]["files"]) == listed | {"manifest.json", "README.md", ".gitattributes"}
-    assert "reference.json" not in hub.repos[repo]["files"]
-    assert hub.repos[repo]["files"]["manifest.json"] == (directory / "manifest.json").read_bytes()
-    assert first["revision"] == hub.repos[repo]["sha"] and len(hub.commits) == 1
+    assert set(hub.repos[key]["files"]) == listed | {"manifest.json", "README.md", ".gitattributes"}
+    assert "reference.json" not in hub.repos[key]["files"]
+    assert hub.repos[key]["files"]["manifest.json"] == (directory / "manifest.json").read_bytes()
+    assert model["id"] == "whisper-tiny.en"
+    assert first["revision"] == hub.repos[key]["sha"] and len(hub.commits) == 1
     assert first["url"] == f"https://huggingface.co/{repo}/resolve/{first['revision']}/"
     assert first["manifest"] == {
         "bytes": (directory / "manifest.json").stat().st_size,
         "sha256": manifests.sha256(directory / "manifest.json"),
     }
-    assert (
-        first["bytes"]
-        == sum(f["bytes"] for f in manifests.files(manifests.read(directory))) + first["manifest"]["bytes"]
-    )
+    files = manifests.files(manifests.read(directory))
+    assert first["bytes"] == sum(f["bytes"] for f in files) + first["manifest"]["bytes"]
 
     # The same package again: no commit, and the visibility follows the request.
-    again = publish.upload(directory, hub, private=False)
-    assert again == first and len(hub.commits) == 1 and hub.repos[repo]["private"] is False
+    assert publish.upload(directory, hub, private=False) == (model, first)
+    assert len(hub.commits) == 1 and hub.repos[key]["private"] is False
 
     # A file the package no longer has is deleted in the next commit.
-    hub.repos[repo]["files"]["coreml/old.mlmodelc/weights/weight.bin"] = b"old"
-    third = publish.upload(directory, hub, private=False)
+    hub.repos[key]["files"]["coreml/old.mlmodelc/weights/weight.bin"] = b"old"
+    _, third = publish.upload(directory, hub, private=False)
     assert len(hub.commits) == 2 and third["revision"] != first["revision"]
-    assert "coreml/old.mlmodelc/weights/weight.bin" not in hub.repos[repo]["files"]
+    assert "coreml/old.mlmodelc/weights/weight.bin" not in hub.repos[key]["files"]
 
 
-def test_catalog_keeps_one_entry_per_package_sorted(tmp_path: Path) -> None:
-    path = tmp_path / "catalog.json"
-    publish.update_catalog(path, {"name": "whisper-base", "revision": "a"})
-    publish.update_catalog(path, {"name": "cohere-transcribe-03-2026", "revision": "b"})
-    publish.update_catalog(path, {"name": "whisper-base", "revision": "c"})
-    catalog = json.loads(path.read_text())
-    assert catalog == {
-        "format": 1,
-        "packages": [{"name": "cohere-transcribe-03-2026", "revision": "b"}, {"name": "whisper-base", "revision": "c"}],
+def test_catalog_model_and_variant(tmp_path: Path) -> None:
+    """A model's capabilities come from its config and architecture (REC-0023); a variant pins
+    the package and says what a reader must support."""
+    directory = make_package(tmp_path / "w", name="whisper-large-v3-int8", compression=INT8)
+    config = {"languages": {"en": 1, "de": 2, "haw": 3}, "multilingual": True, "coreml_version": 1}
+    (directory / "config.json").write_text(json.dumps(config))
+    manifest = json.loads((directory / "manifest.json").read_text())
+    model = publish.catalog_model(directory, manifest)
+    assert model == {
+        "id": "whisper-large-v3",
+        "architecture": "whisper",
+        "source": "https://huggingface.co/openai/whisper-large-v3",
+        "license": "MIT",
+        "languages": ["de", "en", "haw"],
+        "streaming": "retranscription",
+        "translate": True,
     }
-    path.write_text(json.dumps({"format": 2, "packages": []}))
+    variant = publish.catalog_variant(directory, manifest, "yorganci/whisper-large-v3-int8-coreml", "abc")
+    assert {k: variant[k] for k in ("runtime", "quantization", "platforms", "requires", "package")} == {
+        "runtime": "coreml",
+        "quantization": "int8",
+        "platforms": ["macos-aarch64"],
+        "requires": {"format": 3, "graph": 1},
+        "package": "whisper-large-v3-int8",
+    }
+    nemotron = {"architecture": "nemotron-rnnt"}
+    assert publish.capabilities(nemotron, {"languages": ["en"], "coreml_version": 2})["streaming"] == "native"
+    english = {"architecture": "whisper"}
+    assert publish.capabilities(english, {"languages": {"en": 1}, "multilingual": False})["translate"] is False
+
+
+def _model(id_: str) -> dict:
+    return {"id": id_, "architecture": "x", "source": "s", "license": "MIT", "languages": [], "streaming": "x"}
+
+
+def _variant(quantization: str, revision: str) -> dict:
+    return {"runtime": "coreml", "quantization": quantization, "revision": revision}
+
+
+def test_merge_replaces_variants_in_place_and_sorts_models() -> None:
+    catalog = publish.empty_catalog()
+    catalog = publish.merge(catalog, _model("whisper-base"), _variant("6bit", "a"))
+    catalog = publish.merge(catalog, _model("whisper-base"), _variant("int8", "b"))
+    catalog = publish.merge(catalog, _model("cohere"), _variant("6bit", "c"))
+    catalog = publish.merge(catalog, _model("whisper-base") | {"license": "Apache-2.0"}, _variant("6bit", "d"))
+    assert [m["id"] for m in catalog["models"]] == ["cohere", "whisper-base"]
+    whisper = catalog["models"][1]
+    assert [(v["quantization"], v["revision"]) for v in whisper["variants"]] == [("6bit", "d"), ("int8", "b")]
+    assert whisper["license"] == "Apache-2.0", "the model's fields come from the latest package"
     with pytest.raises(ValueError, match="format"):
-        publish.read_catalog(path)
+        publish.parse_catalog(json.dumps({"format": 1, "packages": []}), "old")
+
+
+def test_release_commits_the_catalog_once_per_change(tmp_path: Path) -> None:
+    hub = FakeHub(tmp_path / "cache")
+    published = [publish.upload(make_package(tmp_path / n, name=n), hub, private=False) for n in ("whisper-tiny.en",)]
+    catalog, commit = publish.release(hub, published, fetch=hub.fetch)
+    repo = hub.repos[("dataset", "yorganci/transcribe-catalog")]
+    assert commit == repo["sha"] and repo["private"] is False
+    assert json.loads(repo["files"]["catalog.json"]) == catalog
+    assert catalog["format"] == 2 and catalog["updated"].endswith("Z")
+    assert [m["id"] for m in catalog["models"]] == ["whisper-tiny.en"]
+    card = repo["files"]["README.md"].decode()
+    assert "viewer: false" in card and "| `whisper-tiny.en` | `whisper` | 1 | retranscription | no | MIT |" in card
+
+    # Nothing new: no commit, the released catalog unchanged.
+    commits = len(hub.commits)
+    again, none = publish.release(hub, published, fetch=hub.fetch)
+    assert none is None and again == catalog and len(hub.commits) == commits
+
+    # A second model is added in one commit; the first stays.
+    more = [publish.upload(make_package(tmp_path / "eou", name="parakeet-realtime-eou-120m"), hub, private=False)]
+    catalog, commit = publish.release(hub, more, fetch=hub.fetch)
+    assert [m["id"] for m in catalog["models"]] == ["parakeet-realtime-eou-120m", "whisper-tiny.en"]
+    assert len(hub.commits) == commits + 2  # the package, then the catalog
+
+
+def test_release_refuses_what_readers_couldnt_use(tmp_path: Path) -> None:
+    hub = FakeHub(tmp_path / "cache")
+    (model, variant) = publish.upload(make_package(tmp_path / "p"), hub, private=True)
+    with pytest.raises(ValueError, match="private"):
+        publish.release(hub, [(model, variant)], fetch=hub.fetch)
+    hub.update_repo_settings(variant["repository"], private=False)
+    wrong = variant | {"manifest": {"bytes": variant["manifest"]["bytes"], "sha256": "0" * 64}}
+    with pytest.raises(ValueError, match="doesn't match"):
+        publish.release(hub, [(model, wrong)], fetch=hub.fetch)
+
+    # Another release landing between reading the catalog and committing makes this one fail
+    # instead of overwriting it.
+    publish.release(hub, [(model, variant)], fetch=hub.fetch)
+    commit = hub.create_commit
+
+    def racing(repo_id, operations, commit_message, repo_type=None, parent_commit=None):
+        if repo_type == "dataset":
+            hub.repos[("dataset", repo_id)]["sha"] = "f" * 40
+        return commit(repo_id, operations, commit_message, repo_type=repo_type, parent_commit=parent_commit)
+
+    hub.create_commit = racing
+    with pytest.raises(RuntimeError, match="concurrent"):
+        publish.release(hub, [(model, variant | {"quantization": "int8"})], fetch=hub.fetch)
 
 
 def test_check_downloads_and_verifies_like_an_app(tmp_path: Path) -> None:
     source = make_package(tmp_path / "hosted")
     manifest = manifests.read(source)
-    entry = publish.entry(manifest, source, "r/x", "rev")
-    entry["url"] = source.as_uri() + "/"
-    directory = publish.check(entry, tmp_path / "out")
-    assert manifests.verify(directory) == manifest
+    variant = publish.catalog_variant(source, manifest, "r/x", "rev") | {"url": source.as_uri() + "/"}
+    directory = publish.check(variant, tmp_path / "out")
+    assert directory.name == "x" and manifests.verify(directory) == manifest
     assert not (directory / "reference.json").exists() and not list(directory.rglob("*.partial"))
 
-    entry["manifest"]["sha256"] = "0" * 64
+    wrong = variant | {"manifest": {"bytes": 1, "sha256": "0" * 64}}
     with pytest.raises(ValueError, match="catalog"):
-        publish.check(entry, tmp_path / "out2")
-    entry = publish.entry(manifest, source, "r/x", "rev") | {"url": source.as_uri() + "/"}
+        publish.check(wrong, tmp_path / "out2")
     (source / "LICENSE").write_text("changed")
     with pytest.raises(ValueError, match="LICENSE"):
-        publish.check(entry, tmp_path / "out3")
+        publish.check(variant, tmp_path / "out3")
 
 
 def test_downloads_follow_redirects_without_carrying_the_token_off_the_host(tmp_path: Path) -> None:

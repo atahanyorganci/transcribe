@@ -67,11 +67,13 @@ uv run transcribe-eval models/nemotron-3.5-asr-0.6b --latency 0.32 --reference  
 uv run transcribe-eval models/cohere-transcribe-03-2026 --reference --baseline transformers/cohere-transcribe-03-2026
 uv run transcribe-power models/parakeet-tdt-0.6b-v3   # joules per transcription (sudo powermetrics)
 
-# Publish packages exported at a clean commit on Hugging Face (yorganci/<model>-<6bit|int8>-coreml)
-# and pin them in catalog.json; then download them as an app would.
+# Publish packages exported at a clean commit on Hugging Face (yorganci/<model>-<6bit|int8>-coreml),
+# release them in the catalog (yorganci/transcribe-catalog; snapshot: catalog.json), then
+# download them as an app would.
 uv run transcribe-publish upload models/whisper-large-v3 --dry-run   # checks, writes the card
-uv run transcribe-publish upload models/* [--private]
-uv run transcribe-publish check [whisper-large-v3]
+uv run transcribe-publish upload models/*        # --private: upload only, release later
+uv run transcribe-publish release models/*       # packages already uploaded
+uv run transcribe-publish check [whisper-large-v3] [--remote]
 
 cargo test --workspace                          # tests whisper-tiny.en, parakeet-tdt-0.6b-v3, nemotron-3.5-asr-0.6b,
                                                 # parakeet-realtime-eou-120m; TRANSCRIBE_TEST_MODELS='*' for all
@@ -123,7 +125,9 @@ let transcript = stream.finish()?;
 ```
 
 Published packages are on Hugging Face under [`yorganci`](https://huggingface.co/yorganci), one
-repository per package, pinned in [`catalog.json`](catalog.json) ([catalog](docs/spec/catalog.md)).
+repository per package, listed in the catalog
+[`yorganci/transcribe-catalog`](https://huggingface.co/datasets/yorganci/transcribe-catalog)
+([format](docs/spec/catalog.md); snapshot: [`catalog.json`](catalog.json)).
 For the options, threading and how to ship an app with downloaded models, see the
 [`transcribe-model-darwin` spec](packages/model-darwin/docs/SPEC.md).
 
