@@ -14,3 +14,6 @@ __pycache__/
 
 # Per-branch work log (see .agents/skills/worklog)
 /WORKLOG.md
+
+# Local state, worktrees etc.
+.local/
