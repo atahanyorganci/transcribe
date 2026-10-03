@@ -29,6 +29,11 @@ targets other than macOS.
   `read_f32`, `buffer_shape` by state name, between predictions; unknown names are errors
   (Core ML would raise an Objective-C exception).
 - **`compiled_models(dir)`:** the `.mlmodelc` directories in a directory.
+- **`compute_plan(path, &ModelOptions)`:** where Core ML plans to run each operation of an
+  ML program (`MLComputePlan`, macOS 14.4) for the options' function and compute units:
+  `PlannedOperation { operator, device: Option<Device>, cost: Option<f64> }` in program
+  order, nested blocks included; `Device` is `Cpu`, `Gpu` or `NeuralEngine`. A plan is
+  Core ML's intention for the device, not a measurement.
 
 Invariants:
 - Every fallible call returns `Result<_, Error>`; Core ML's `NSError`s become

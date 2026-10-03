@@ -7,7 +7,8 @@
 //! - [`MultiArray`]: an `MLMultiArray` (float16, float32 or int32), host data in and out,
 //!   strides handled;
 //! - [`State`]: the state buffers of a stateful model, readable and writable between
-//!   predictions.
+//!   predictions;
+//! - [`compute_plan`]: where Core ML plans to run each operation of a model (`MLComputePlan`).
 //!
 //! Core ML has no thread affinity: a [`Model`] can be created on one thread and used on
 //! another. It is `Send` but not `Sync`: calls on one model are serialized by `&mut` access
@@ -22,7 +23,9 @@
 mod array;
 mod error;
 mod model;
+mod plan;
 
 pub use array::{DataType, Element, F16, MultiArray};
 pub use error::{Error, Result};
 pub use model::{ComputeUnits, Feature, Model, ModelOptions, Outputs, State, compiled_models};
+pub use plan::{Device, PlannedOperation, compute_plan};

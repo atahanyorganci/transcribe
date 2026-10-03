@@ -54,7 +54,7 @@ impl ComputeUnits {
         Self::ALL.into_iter().find(|units| units.name() == name)
     }
 
-    fn to_ml(self) -> MLComputeUnits {
+    pub(crate) fn to_ml(self) -> MLComputeUnits {
         match self {
             Self::CpuOnly => MLComputeUnits::CPUOnly,
             Self::CpuAndGpu => MLComputeUnits::CPUAndGPU,
