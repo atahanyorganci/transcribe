@@ -11,14 +11,17 @@ The package (`docs/spec/parakeet-package.md`, Core ML models) has three models:
   subsampling, conformer layers and the joint's encoder projection, masked to the valid
   length as NeMo masks padded batches (frames before it equal NeMo's unpadded output);
 * `decoder` (one greedy TDT step): `(enc [1, joint_hidden] f32, label [1] i32, h, c
-  [layers, 1, pred_hidden] f32) -> (token [1] i32, duration [1] i32, h_out, c_out)`: the
-  prediction network on `label`, the joint on one encoder frame, the best token (blank
-  included) and the best duration chosen independently. The host runs the TDT loop.
+  [layers, 1, pred_hidden] f32) -> (logits [1, vocab_size + 1 + num_durations] f16, h_out,
+  c_out)`: the prediction network on `label` and the joint on one encoder frame. The host
+  picks the best token (blank included) and the best duration independently, and runs the
+  TDT loop. Core ML runs this small step on the CPU, where an argmax in the graph cost
+  0.06 of its 0.41 ms (REC-0028).
 
-The Neural Engine runs attention over long inputs poorly (15 s: 27 ms, 30 s: 100 ms,
+The Neural Engine runs attention over long inputs poorly (15 s: 26 ms, 30 s: 87 ms,
 60 s: 297 ms on an M4), so the encoder stops at 30 s and longer audio is chunked in 30 s
-windows. A 15 s bucket keeps short audio fast. Not 15 s chunks: Parakeet v3 switched a
-23 s Spanish FLEURS utterance to English in a 15 s chunk starting mid-sentence.
+windows. Buckets of 5, 10 and 15 s keep dictation-length audio fast (REC-0028). Not 15 s
+chunks: Parakeet v3 switched a 23 s Spanish FLEURS utterance to English in a 15 s chunk
+starting mid-sentence.
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from transcribe_models.decode import parakeet as decode
 from transcribe_models.reference import parakeet as rp
 
 # Version of the Core ML models' signatures (`coreml_version` in config.json).
-COREML_VERSION = 1
+COREML_VERSION = 2
 SAMPLE_RATE = 16_000
 N_FFT = 512
 HOP_LENGTH = 160
@@ -53,7 +56,7 @@ NORM_EPS = 1e-5  # added to the per-feature std
 LN_EPS = 1e-5
 SUBSAMPLING = 8  # an encoder frame is 1,280 samples (80 ms)
 ATTN_MASK = -10000.0  # NeMo's INF_VAL
-AUDIO_BUCKETS = (15 * SAMPLE_RATE, 30 * SAMPLE_RATE)
+AUDIO_BUCKETS = (5 * SAMPLE_RATE, 10 * SAMPLE_RATE, 15 * SAMPLE_RATE, 30 * SAMPLE_RATE)
 # At most a quarter of a chunk (`decode.parakeet.Parakeet.chunks`).
 CHUNK_OVERLAP = AUDIO_BUCKETS[-1] // 4
 
@@ -225,16 +228,15 @@ class Encoder(Weights):
 
 
 class Decoder(Weights):
-    """One greedy TDT step without the loop state (`decode.parakeet.Parakeet.decode` keeps it)."""
+    """One greedy TDT step without the loop state (`decode.parakeet.Parakeet.decode` keeps
+    it): the joint's logits, token logits (blank last) then duration logits."""
 
-    def __init__(self, sd: dict[str, torch.Tensor], dims: rp.Dims, durations: tuple[int, ...]):
+    def __init__(self, sd: dict[str, torch.Tensor], dims: rp.Dims):
         super().__init__(sd, ("decoder.", "joint.pred.", "joint.joint_net."))
         self.dims = dims
-        self.register_buffer("durations", torch.tensor(durations, dtype=torch.int32))
 
     def forward(self, enc: torch.Tensor, label: torch.Tensor, h: torch.Tensor, c: torch.Tensor):
         d = self.dims
-        blank = d.vocab_size
         x = F.embedding(label, self.p("decoder.prediction.embed.weight"))  # [1, H]; blank is zeros
         hs, cs = [], []
         r = "decoder.prediction.dec_rnn.lstm"
@@ -249,10 +251,8 @@ class Decoder(Weights):
             cs.append(c_new)
         g = F.linear(x, self.p("joint.pred.weight"), self.p("joint.pred.bias"))
         z = F.relu(enc + g)
-        logits = F.linear(z, self.p("joint.joint_net.2.weight"), self.p("joint.joint_net.2.bias"))[0]
-        token = torch.argmax(logits[: blank + 1]).to(torch.int32).reshape(1)
-        duration = self.durations[torch.argmax(logits[blank + 1 :])].reshape(1)
-        return token, duration, torch.stack(hs), torch.stack(cs)
+        logits = F.linear(z, self.p("joint.joint_net.2.weight"), self.p("joint.joint_net.2.bias"))
+        return logits, torch.stack(hs), torch.stack(cs)
 
 
 # Conversion ----------------------------------------------------------------------------
@@ -285,7 +285,6 @@ def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6
     limited by per-call latency, so it stays float16)."""
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
     dims = rp.dims_of(nemo)
-    durations = tuple(int(d) for d in nemo.cfg.decoding.durations)
     i32 = np.int32
     frontends, encoders = {}, {}
     frontend, encoder = Frontend(sd), Encoder(sd, dims)
@@ -317,7 +316,7 @@ def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6
         )
     state = (dims.pred_layers, 1, dims.pred_hidden)
     decoder = convert(
-        Decoder(sd, dims, durations),
+        Decoder(sd, dims),
         (
             torch.zeros(1, dims.joint_hidden),
             torch.tensor([dims.vocab_size], dtype=torch.int32),
@@ -331,8 +330,7 @@ def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6
             ct.TensorType("c", shape=state),
         ],
         [
-            ct.TensorType("token", dtype=i32),
-            ct.TensorType("duration", dtype=i32),
+            ct.TensorType("logits", dtype=np.float16),
             ct.TensorType("h_out", dtype=np.float32),
             ct.TensorType("c_out", dtype=np.float32),
         ],
@@ -390,7 +388,9 @@ class Parakeet(decode.Parakeet):
     def step(self, frame: np.ndarray, label: int, state) -> tuple[int, int, tuple[np.ndarray, np.ndarray]]:
         h, c = state
         out = self.decoder.predict({"enc": frame[None], "label": np.array([label], np.int32), "h": h, "c": c})
-        token, duration = int(out["token"].reshape(-1)[0]), int(out["duration"].reshape(-1)[0])
+        logits = out["logits"].reshape(-1)
+        token = int(np.argmax(logits[: self.blank + 1]))
+        duration = self.config["durations"][int(np.argmax(logits[self.blank + 1 :]))]
         return token, duration, (out["h_out"].astype(np.float32), out["c_out"].astype(np.float32))
 
 
@@ -409,7 +409,7 @@ def verify(out: Path, nemo, sd: dict, dims: rp.Dims) -> None:
         mel_ref, mel_len = nemo.preprocessor(input_signal=torch.from_numpy(audio)[None], length=torch.tensor([n]))
         enc_ref, enc_len = nemo.encoder(audio_signal=mel_ref, length=mel_len)
         proj_ref = nemo.joint.project_encoder(enc_ref.transpose(1, 2))[0].numpy()
-        bucket = AUDIO_BUCKETS[0]
+        bucket = next(b for b in AUDIO_BUCKETS if b >= n)
         padded = torch.zeros(bucket)
         padded[:n] = torch.from_numpy(audio)
         mel, mel_length = Frontend(sd)(padded, torch.tensor([n], dtype=torch.int32))

@@ -39,15 +39,16 @@ quiet points, because Parakeet transcribes a window that starts or ends inside a
 
 ## One chunk
 
-1. **Encode.** The chunk is zero-padded to the shortest bucket that holds it (15 or 30 s),
+1. **Encode.** The chunk is zero-padded to the shortest bucket that holds it (5, 10, 15 or
+   30 s),
    and the `frontend` and `encoder` functions of that bucket run with the chunk's length.
 2. **Decode.** From frame 0, blank label, zero LSTM state, one `decoder` call per greedy
    step until the frame reaches the chunk's encoder length. The host passes the current
    frame's encoder row, the last emitted label and the LSTM state; the call returns the
-   step's token and duration and the new LSTM state:
+   joint's logits and the new LSTM state:
    - the prediction network runs on the last emitted label and state, and the joint on
-     the current frame; the best token (blank included) and the best duration are chosen
-     independently;
+     the current frame; the host chooses the best token (blank included; the first of
+     equal float16 logits) and the best duration (of `durations`) independently;
    - a blank with duration 0 advances one frame;
    - a non-blank token is emitted at the current frame with its duration, and its label
      and the call's LSTM state become the next call's inputs;

@@ -12,16 +12,18 @@ in [`parakeet-decoding.md`](../../packages/model-darwin/docs/spec/parakeet-decod
 - **Config:**
   - `sample_rate` (16,000), `hop_length` (160 samples per feature frame), `subsampling` (8:
     an encoder frame is 1,280 samples, 80 ms);
-  - `coreml_version`: the model signatures below are version 1; readers reject other
-    versions;
+  - `coreml_version`: the model signatures below are version 2 (version 1's decoder
+    returned the best token and duration; [REC-0028](../decisions/REC-0028-dictation-buckets.md));
+    readers reject other versions;
   - `dims`: `n_mels`, `d_model`, `n_layers`, `n_heads`, `ff_dim`, `conv_kernel`,
     `subsampling_channels`, `pred_hidden`, `pred_layers`, `joint_hidden`, `vocab_size`,
     `num_durations`;
   - `blank` (= `vocab_size`), `durations` (frames by duration index, `[0, 1, 2, 3, 4]`),
     `max_symbols` (10);
-  - `audio_buckets`: encoder input lengths in samples, ascending (15 and 30 s). The
-    Neural Engine runs attention over longer inputs poorly, so longer audio is chunked; a
-    15 s bucket alone switched a Spanish clip to English;
+  - `audio_buckets`: encoder input lengths in samples, ascending (5, 10, 15 and 30 s;
+    the short ones for dictation, [REC-0028](../decisions/REC-0028-dictation-buckets.md)).
+    The Neural Engine runs attention over longer inputs poorly, so longer audio is chunked;
+    a 15 s bucket alone switched a Spanish clip to English;
   - `chunk_overlap`: samples by which chunks of long audio overlap (7.5 s, a quarter of
     30 s);
   - `languages`: ISO 639-1 codes of the training languages;
@@ -37,11 +39,12 @@ in [`parakeet-decoding.md`](../../packages/model-darwin/docs/spec/parakeet-decod
     enc_length [1] i32)`: dw-striding subsampling masked to the valid length after every
     stage, the conformer layers with attention and convolution masked to `enc_length`, and
     the joint's encoder projection. Frames past `enc_length` are undefined.
-  - `decoder` (float16, `ane`): one greedy TDT step, `(enc [1, joint_hidden] f32,
-    label [1] i32, h, c [layers, 1, pred_hidden] f32) -> (token [1] i32, duration [1] i32,
-    h_out, c_out)`: the prediction network on `label` with state `(h, c)`, the joint on one
-    encoder frame; the best token (blank included) and the best duration (in frames, from
-    `durations`) chosen independently. The host keeps the loop state.
+  - `decoder` (float16, `ane`; Core ML plans it on the CPU): one greedy TDT step,
+    `(enc [1, joint_hidden] f32, label [1] i32, h, c [layers, 1, pred_hidden] f32) ->
+    (logits [1, vocab_size + 1 + num_durations] f16, h_out, c_out)`: the prediction network
+    on `label` with state `(h, c)` and the joint on one encoder frame; the logits are the
+    tokens' (blank last) then the durations'. The host chooses the best token and the best
+    duration independently and keeps the loop state.
 - **Weights** of the encoder: 6-bit palettes per tensor, or int8 per output channel in
   `-int8` packages, or float16 in `-fp16` packages (the manifest's `compression`). The
   decoder is float16.

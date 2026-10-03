@@ -4,8 +4,9 @@
 //!   `(audio [n], length [1]) -> (mel [1, n_mels, n / 160 + 1], mel_length [1])`;
 //! - `encoder` (Neural Engine, float16), the same functions:
 //!   `(mel, mel_length) -> (enc [1, frames, joint_hidden] f32, enc_length [1])`;
-//! - `decoder`: one greedy TDT step, `(enc [1, joint_hidden], label [1], h, c) -> (token
-//!   [1], duration [1], h_out, c_out)`; the host runs the loop.
+//! - `decoder`: one greedy TDT step, `(enc [1, joint_hidden], label [1], h, c) -> (logits
+//!   [1, vocab_size + 1 + num_durations] f16, h_out, c_out)`: the host picks the best token
+//!   (blank included) and the best duration, and runs the loop.
 //!
 //! `transcribe_models.parakeet.Parakeet` (Python) is its twin (decoding in
 //! `transcribe_models.decode.parakeet`).
@@ -18,7 +19,7 @@ use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{Stats, common::EncoderTimes, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
-pub const COREML_VERSION: u32 = 1;
+pub const COREML_VERSION: u32 = 2;
 
 pub(super) fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
@@ -169,6 +170,9 @@ impl Model {
         let mut c = MultiArray::from_slice(&zeros, &state)?;
         let frame = MultiArray::from_slice(&vec![0f32; hidden], &[1, hidden])?;
         let label = MultiArray::from_slice(&[blank], &[1])?;
+        let durations = &self.config.durations;
+        let tokens_end = blank as usize + 1;
+        let mut logits = Vec::new();
         let (mut t, mut count, mut last_t) = (0usize, 0u32, None::<usize>);
         let mut tokens = Vec::new();
         while t < frames {
@@ -177,8 +181,12 @@ impl Model {
                 self.decoder
                     .predict(&[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)])
             })?;
-            let token = out.get("token")?.to_vec::<i32>()?[0];
-            let mut duration = out.get("duration")?.to_vec::<i32>()?[0].max(0) as usize;
+            out.get("logits")?.read_f32_into(&mut logits)?;
+            let token = argmax(&logits[..tokens_end]) as i32;
+            let mut duration = durations
+                .get(argmax(&logits[tokens_end..]))
+                .copied()
+                .unwrap_or(0) as usize;
             if token == blank && duration == 0 {
                 duration = 1;
             }
@@ -202,4 +210,15 @@ impl Model {
         }
         Ok(tokens)
     }
+}
+
+/// Index of the first highest value.
+fn argmax(values: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &v) in values.iter().enumerate() {
+        if v > values[best] {
+            best = i;
+        }
+    }
+    best
 }
