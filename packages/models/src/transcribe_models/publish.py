@@ -61,10 +61,12 @@ LICENSES = {
         "license_link": "LICENSE",
     },
 }
-# Evaluation sets shown on a card, in order, when a report of the build exists.
+# Evaluation reports (`transcribe-eval --reports` subdirectories) shown on a card, in order,
+# when a report of the build exists. The long clip is decoded as the runtime does by default,
+# with timestamps (Whisper's long-form decoding rather than fixed 30 s windows).
 SETS = {
     "librispeech-20": "LibriSpeech test-clean, 20 utterances",
-    "librispeech-long": "LibriSpeech test-clean, 62 s clip",
+    "librispeech-long-timestamps": "LibriSpeech test-clean, 62 s clip, long-form with timestamps",
     "fleurs-de": "FLEURS de, 10 utterances",
     "fleurs-fr": "FLEURS fr, 10 utterances",
     "fleurs-es": "FLEURS es, 10 utterances",
