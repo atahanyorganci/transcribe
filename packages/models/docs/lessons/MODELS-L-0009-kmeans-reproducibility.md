@@ -51,3 +51,10 @@ palettized tensor, which is deterministic and exact.
 `test_palettes_are_exact_below_10000_values` asserts that a `[1024, 9]` float16 tensor's
 palette and indices equal kmeans1d's exact clustering of its distinct values, and
 `test_exports_are_reproducible` that two exports in two processes are byte-identical.
+
+Re-exported with kmeans1d (2026-10-03, Apple M4), `nemotron-3.5-asr-0.6b` twice gives
+byte-identical packages. Against the previous builds, only the weights holding the tensors
+above changed (Cohere: `encoder_0` alone), and accuracy didn't move beyond the sets' noise:
+over 20 evaluations (LibriSpeech-20, the 62 s clip, FLEURS de/fr/es/ja, Nemotron's four
+stream latencies) errors went from 317 to 315, no set by more than 6 (Nemotron FLEURS ja
+CER 11.91 to 10.61 %; FLEURS es 8.20 to 9.38 %, one utterance spelling out "km").

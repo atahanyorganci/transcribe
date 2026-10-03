@@ -102,8 +102,8 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   Neural Engine ([MODELS-L-0004](../lessons/MODELS-L-0004-palette-channel-scale.md)).
 
 - **Reproducibility:** the same checkpoint, code, dependencies and macOS give byte-identical
-  packages (`test_exports_are_reproducible`, and `whisper-tiny.en` and
-  `parakeet-tdt-0.6b-v3` exported twice), so a package's hashes identify its build. Besides
+  packages (`test_exports_are_reproducible`, and `whisper-tiny.en`, `parakeet-tdt-0.6b-v3`
+  and `nemotron-3.5-asr-0.6b` exported twice), so a package's hashes identify its build. Besides
   the palettes, `package.write` compiles every model from a canonical spec
   (`package.canonicalize`): without coremltools' user-defined metadata, which carries the
   conversion date and which Core ML's compiler writes in random order, and with map entries
