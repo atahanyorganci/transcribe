@@ -65,10 +65,11 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   Dimensions are Python constants, not tensor shapes, so traces carry no shape arithmetic.
 - **coremltools 9.0**, ML programs, `minimum_deployment_target` macOS 15. One function per
   input length (`audio_<samples>`), combined into a multifunction model that stores shared
-  weights once. Whisper has 10, 20 and 30 s functions for large-v3 and large-v3-turbo and
-  30 s for the other checkpoints ([REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md));
-  Parakeet 15 and 30 s; the cache-aware models windows of 98, 196 and 392 encoder frames
-  with the offline chunk and one window of one chunk per stream context
+  weights once on disk (each loaded function holds its own copy in Neural Engine memory).
+  Whisper has 10, 20 and 30 s functions for large-v3 and large-v3-turbo and 30 s for the
+  other checkpoints ([REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md));
+  Parakeet 5, 10, 15 and 30 s ([REC-0028](../../../../docs/decisions/REC-0028-dictation-buckets.md));
+  the cache-aware models windows of 98, 196 and 392 encoder frames with the offline chunk and one window of one chunk per stream context
   (`window_<N>_chunk_<C>`); Cohere 10, 20 and 35 s, with the encoder in four segment models
   of 12 layers. Functions of a multifunction model have no states
   ([MODELS-L-0006](../lessons/MODELS-L-0006-stateful-multifunction.md)): Nemotron's encoder
