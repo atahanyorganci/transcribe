@@ -4,6 +4,9 @@
 - `librispeech-long`: one chapter's utterances joined into a single clip of at least a
   minute (three decoding windows), for long-form decoding (written to
   `testdata/librispeech-long.{wav,json}`).
+- `dictation`: the `librispeech-20` utterances (2–29 s, median 8.7 s) written as 16-bit WAV
+  files to `testdata/dictation/`, which the Rust benchmark (`examples/bench`) reads as
+  dictation-length clips.
 - `fleurs-<language>` (`de`, `es`, `fr`): 10 utterances of Google's FLEURS test split
   (read Wikipedia sentences, CC-BY-4.0), sampled with a fixed seed; only the sampled files
   are kept from the streamed archive. Evaluate with `--language <language>`.
@@ -126,18 +129,36 @@ def librispeech_long(min_seconds: float = 60.0) -> LongForm:
                 break
         else:
             raise RuntimeError(f"no chapter has {min_seconds} s of speech")
-        audio = np.concatenate(pieces[:-1])
-        pcm = np.clip(np.round(audio * 32768.0), -32768, 32767).astype("<i2")
-        with wave.open(str(wav), "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(SAMPLE_RATE)
-            out.writeframes(pcm.tobytes())
+        write_wav(wav, np.concatenate(pieces[:-1]))
         meta.write_text(json.dumps({"chapter": chapter, "parts": parts}, indent=2) + "\n")
     info = json.loads(meta.read_text())
     parts = [tuple(p) for p in info["parts"]]
     text = " ".join(p[3] for p in parts)
     return LongForm(Utterance(f"long-{info['chapter']}", text, wav), parts)
+
+
+def write_wav(path: Path, audio: np.ndarray) -> None:
+    """Writes float samples in [-1, 1] as a 16 kHz mono 16-bit WAV file."""
+    pcm = np.clip(np.round(audio * 32768.0), -32768, 32767).astype("<i2")
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(SAMPLE_RATE)
+        out.writeframes(pcm.tobytes())
+
+
+def dictation() -> list[Utterance]:
+    """The `librispeech-20` utterances as WAV files in `testdata/dictation/` (written on first
+    use), named by utterance id."""
+    directory = testdata() / "dictation"
+    utterances = []
+    for u in sample(librispeech("test-clean"), 20):
+        wav = directory / f"{u.id}.wav"
+        if not wav.exists():
+            directory.mkdir(parents=True, exist_ok=True)
+            write_wav(wav, u.samples())
+        utterances.append(Utterance(u.id, u.text, wav))
+    return utterances
 
 
 FLEURS_URL = "https://huggingface.co/datasets/google/fleurs/resolve/main/data/{config}/{file}"
@@ -175,6 +196,7 @@ def fleurs(language: str, n: int = 10, seed: int = 0) -> list[Utterance]:
 SETS: dict[str, Callable[[], list[Utterance]]] = {
     "librispeech-20": lambda: sample(librispeech("test-clean"), 20),
     "librispeech-long": lambda: [librispeech_long().utterance],
+    "dictation": dictation,
     **{f"fleurs-{language}": (lambda language=language: fleurs(language)) for language in FLEURS_CONFIGS},
 }
 
