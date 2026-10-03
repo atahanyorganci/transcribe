@@ -368,7 +368,13 @@ pub fn package_size(dir: &Path) -> Option<u64> {
 }
 
 fn check_free_space(dir: &Path, needed: u64) -> Result<()> {
-    let Some(available) = available(dir) else {
+    enough(available(dir), needed)
+}
+
+/// Whether `needed` bytes and a 10 % margin fit in `available`; an unknown capacity (the
+/// query can fail, e.g. in Nix's build environment) doesn't block the install.
+fn enough(available: Option<u64>, needed: u64) -> Result<()> {
+    let Some(available) = available else {
         return Ok(());
     };
     let needed = needed + needed / 10;
@@ -382,16 +388,31 @@ fn check_free_space(dir: &Path, needed: u64) -> Result<()> {
     Ok(())
 }
 
-/// The volume's capacity for important usage: free space plus what macOS can purge (`df`
-/// counts only the former).
+/// The space an install can use: the volume's capacity for important usage (free space plus
+/// what macOS can purge; `df` counts only the former). That query answers 0 rather than an
+/// error where its service can't be reached (a Nix build user, CLI-L-0001), so 0 falls back
+/// to the volume's available capacity, without purgeable space.
 fn available(dir: &Path) -> Option<u64> {
     use objc2_foundation::{
-        NSArray, NSNumber, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey,
+        NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeAvailableCapacityKey,
     };
 
+    // SAFETY: Foundation constants, valid for the process's lifetime.
+    let (important, plain) = unsafe {
+        (
+            NSURLVolumeAvailableCapacityForImportantUsageKey,
+            NSURLVolumeAvailableCapacityKey,
+        )
+    };
+    capacity(dir, important)
+        .filter(|&bytes| bytes > 0)
+        .or_else(|| capacity(dir, plain).filter(|&bytes| bytes > 0))
+}
+
+fn capacity(dir: &Path, key: &objc2_foundation::NSURLResourceKey) -> Option<u64> {
+    use objc2_foundation::{NSArray, NSNumber, NSString, NSURL};
+
     let url = NSURL::fileURLWithPath(&NSString::from_str(dir.to_str()?));
-    // SAFETY: a Foundation constant, valid for the process's lifetime.
-    let key = unsafe { NSURLVolumeAvailableCapacityForImportantUsageKey };
     let values = url
         .resourceValuesForKeys_error(&NSArray::from_slice(&[key]))
         .ok()?;
@@ -414,8 +435,20 @@ mod tests {
     }
 
     #[test]
-    fn free_space_is_known_on_this_volume() {
-        assert!(available(Path::new("/")).is_some_and(|bytes| bytes > 0));
-        assert!(check_free_space(Path::new("/"), u64::MAX / 4).is_err());
+    fn free_space_is_needed_with_a_margin_unless_unknown() {
+        assert!(enough(Some(1_100), 1_000).is_ok());
+        assert!(
+            enough(Some(1_099), 1_000)
+                .unwrap_err()
+                .message
+                .starts_with("not enough disk space")
+        );
+        assert!(
+            enough(None, u64::MAX / 2).is_ok(),
+            "an unknown capacity doesn't block"
+        );
+        // Also where the capacity for important usage answers 0 (a Nix build, CLI-L-0001).
+        let dir = tempfile::tempdir().unwrap();
+        assert!(available(dir.path()).is_some_and(|bytes| bytes > 0));
     }
 }
