@@ -88,11 +88,11 @@ manifest, not the ETag); range requests return 206 (resumable). Every response c
 `x-repo-commit`.
 
 **Limits** (Hugging Face documentation, read 2026-10-03): anonymous downloads 3,000
-`resolve` requests per 5 minutes per IP (a package is 15–27 files); public storage on a
+`resolve` requests per 5 minutes per IP (a package is 17–29 files); public storage on a
 free organization is "best effort", private 100 GB; files up to 500 GB (our largest is
 575 MiB).
 
-**Packages:** 14, 6.2 GiB in total (29 MiB to 1,490 MiB); 15 to 27 files each with
+**Packages:** 14, 6.20 GiB in total (29 MiB to 1,490 MiB); 17 to 29 files each with
 `LICENSE` and `NOTICE`.
 
 **Licenses of the source models** (their Hugging Face metadata; Whisper's packages come
@@ -110,3 +110,35 @@ Apache-2.0 except large-v3-turbo):
 **Publishing token** (fine-grained, `repo.write` on `yorganci`), tried on a private
 throwaway repository and deleted: create, upload, read, delete a file, change visibility,
 tag, delete the repository all succeed; creating a collection in `yorganci` answers 403.
+
+**First publication, 2026-10-03** (Apple M4; every package exported at f2d171f, a clean
+commit; `cargo test` with every package passes, references reproduced token for token):
+
+| Package | Repository | Commit | Size |
+|---|---|---|---|
+| `cohere-transcribe-03-2026` | `yorganci/cohere-transcribe-03-2026-6bit-coreml` | `5b0a7be` | 1,490 MiB |
+| `nemotron-3.5-asr-0.6b` | `yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml` | `e18ab41` | 514 MiB |
+| `parakeet-realtime-eou-120m` | `yorganci/parakeet-realtime-eou-120m-v1-int8-coreml` | `9e98de4` | 132 MiB |
+| `parakeet-tdt-0.6b-v2` | `yorganci/parakeet-tdt-0.6b-v2-6bit-coreml` | `b68a271` | 457 MiB |
+| `parakeet-tdt-0.6b-v3` | `yorganci/parakeet-tdt-0.6b-v3-6bit-coreml` | `965c3a0` | 475 MiB |
+| `whisper-base` | `yorganci/whisper-base-6bit-coreml` | `465278d` | 54 MiB |
+| `whisper-base.en` | `yorganci/whisper-base.en-6bit-coreml` | `bf5facf` | 54 MiB |
+| `whisper-large-v3` | `yorganci/whisper-large-v3-6bit-coreml` | `e6c34b0` | 1,111 MiB |
+| `whisper-large-v3-turbo` | `yorganci/whisper-large-v3-turbo-6bit-coreml` | `7d6a90f` | 583 MiB |
+| `whisper-medium` | `yorganci/whisper-medium-6bit-coreml` | `6df3be8` | 550 MiB |
+| `whisper-medium.en` | `yorganci/whisper-medium.en-6bit-coreml` | `279ce93` | 550 MiB |
+| `whisper-small` | `yorganci/whisper-small-6bit-coreml` | `4119b17` | 175 MiB |
+| `whisper-small.en` | `yorganci/whisper-small.en-6bit-coreml` | `757a1fc` | 175 MiB |
+| `whisper-tiny.en` | `yorganci/whisper-tiny.en-6bit-coreml` | `9982052` | 29 MiB |
+
+- Upload, private, smallest first: 18 minutes for the 14 packages (5.9 MB/s on average;
+  Whisper large-v3 154 s, Cohere 143 s).
+- `transcribe-publish check`, with the token while private: 14 of 14 downloaded through the
+  `resolve` URLs at their commits (13–130 s each), every file verified, each manifest
+  byte-identical to the local build's, and JFK transcribed from every download.
+- Made public by publishing again without `--private`: no new commit, catalog unchanged.
+  Without a token: 14 of 14 manifests match the catalog; `whisper-tiny.en` downloaded,
+  verified and transcribed end to end.
+- The Hub reads the cards' metadata: licenses (`other` with `nvidia-open-model-license` and
+  `openmdw-1.1`), languages, and `base_model:quantized:<source>`, which lists each package
+  among its source model's quantizations.
