@@ -1,187 +1,1024 @@
 {
-  "format": 1,
-  "packages": [
+  "format": 2,
+  "updated": "2026-10-03T15:35:44Z",
+  "models": [
     {
-      "name": "cohere-transcribe-03-2026",
-      "repository": "yorganci/cohere-transcribe-03-2026-6bit-coreml",
-      "revision": "5b0a7bec373e817c47cde056952acee3198af2f6",
-      "url": "https://huggingface.co/yorganci/cohere-transcribe-03-2026-6bit-coreml/resolve/5b0a7bec373e817c47cde056952acee3198af2f6/",
-      "manifest": {
-        "bytes": 7362,
-        "sha256": "f57ed322a2d3a0364510e0289d6bdf1d16d9f9af43f6c1423ec8f576dc34e432"
-      },
-      "bytes": 1562022246,
+      "id": "cohere-transcribe-03-2026",
       "architecture": "cohere-asr",
-      "license": "Apache-2.0"
+      "source": "https://huggingface.co/CohereLabs/cohere-transcribe-03-2026",
+      "license": "Apache-2.0",
+      "languages": [
+        "ar",
+        "de",
+        "el",
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "ko",
+        "nl",
+        "pl",
+        "pt",
+        "vi",
+        "zh"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "cohere-transcribe-03-2026",
+          "repository": "yorganci/cohere-transcribe-03-2026-6bit-coreml",
+          "revision": "5b0a7bec373e817c47cde056952acee3198af2f6",
+          "url": "https://huggingface.co/yorganci/cohere-transcribe-03-2026-6bit-coreml/resolve/5b0a7bec373e817c47cde056952acee3198af2f6/",
+          "manifest": {
+            "bytes": 7362,
+            "sha256": "f57ed322a2d3a0364510e0289d6bdf1d16d9f9af43f6c1423ec8f576dc34e432"
+          },
+          "bytes": 1562022246
+        }
+      ]
     },
     {
-      "name": "nemotron-3.5-asr-0.6b",
-      "repository": "yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml",
-      "revision": "e18ab41d3647e5473aff503848fd3f7edf43f569",
-      "url": "https://huggingface.co/yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml/resolve/e18ab41d3647e5473aff503848fd3f7edf43f569/",
-      "manifest": {
-        "bytes": 4416,
-        "sha256": "54568d3ecea424342a9561f8956a6c209bbf076869ac0e2b7afef4d4a7763a2b"
-      },
-      "bytes": 539021177,
+      "id": "nemotron-3.5-asr-0.6b",
       "architecture": "nemotron-rnnt",
-      "license": "LicenseRef-OpenMDW-1.1"
+      "source": "https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "license": "LicenseRef-OpenMDW-1.1",
+      "languages": [
+        "ar",
+        "bg",
+        "cs",
+        "da",
+        "de",
+        "en",
+        "es",
+        "et",
+        "fi",
+        "fr",
+        "hi",
+        "hr",
+        "hu",
+        "it",
+        "ja",
+        "ko",
+        "nb",
+        "nl",
+        "pl",
+        "pt",
+        "ro",
+        "ru",
+        "sk",
+        "sv",
+        "tr",
+        "uk",
+        "vi",
+        "zh"
+      ],
+      "streaming": "native",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 2
+          },
+          "package": "nemotron-3.5-asr-0.6b",
+          "repository": "yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml",
+          "revision": "e18ab41d3647e5473aff503848fd3f7edf43f569",
+          "url": "https://huggingface.co/yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml/resolve/e18ab41d3647e5473aff503848fd3f7edf43f569/",
+          "manifest": {
+            "bytes": 4416,
+            "sha256": "54568d3ecea424342a9561f8956a6c209bbf076869ac0e2b7afef4d4a7763a2b"
+          },
+          "bytes": 539021177
+        }
+      ]
     },
     {
-      "name": "parakeet-realtime-eou-120m",
-      "repository": "yorganci/parakeet-realtime-eou-120m-v1-int8-coreml",
-      "revision": "9e98de4dd925d7f433358bf83b80eb4a1a3d787a",
-      "url": "https://huggingface.co/yorganci/parakeet-realtime-eou-120m-v1-int8-coreml/resolve/9e98de4dd925d7f433358bf83b80eb4a1a3d787a/",
-      "manifest": {
-        "bytes": 4259,
-        "sha256": "60762d609631a397afdf28a9ae7c8b52bfbc2a2373e06bd10a2db03a65aa0877"
-      },
-      "bytes": 138045878,
+      "id": "parakeet-realtime-eou-120m",
       "architecture": "nemotron-rnnt",
-      "license": "LicenseRef-NVIDIA-Open-Model-License"
+      "source": "https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1",
+      "license": "LicenseRef-NVIDIA-Open-Model-License",
+      "languages": [
+        "en"
+      ],
+      "streaming": "native",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "int8",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 2
+          },
+          "package": "parakeet-realtime-eou-120m",
+          "repository": "yorganci/parakeet-realtime-eou-120m-v1-int8-coreml",
+          "revision": "9e98de4dd925d7f433358bf83b80eb4a1a3d787a",
+          "url": "https://huggingface.co/yorganci/parakeet-realtime-eou-120m-v1-int8-coreml/resolve/9e98de4dd925d7f433358bf83b80eb4a1a3d787a/",
+          "manifest": {
+            "bytes": 4259,
+            "sha256": "60762d609631a397afdf28a9ae7c8b52bfbc2a2373e06bd10a2db03a65aa0877"
+          },
+          "bytes": 138045878
+        }
+      ]
     },
     {
-      "name": "parakeet-tdt-0.6b-v2",
-      "repository": "yorganci/parakeet-tdt-0.6b-v2-6bit-coreml",
-      "revision": "b68a2713b8379e879590f8e2c2dc23b3b747ae67",
-      "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v2-6bit-coreml/resolve/b68a2713b8379e879590f8e2c2dc23b3b747ae67/",
-      "manifest": {
-        "bytes": 4061,
-        "sha256": "a9e9c33dffb6817ef43bf2c410a8a961d4f9469b4d1661aa77b30b603441eb5f"
-      },
-      "bytes": 479640128,
+      "id": "parakeet-tdt-0.6b-v2",
       "architecture": "parakeet-tdt",
-      "license": "CC-BY-4.0"
+      "source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2",
+      "license": "CC-BY-4.0",
+      "languages": [
+        "en"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "parakeet-tdt-0.6b-v2",
+          "repository": "yorganci/parakeet-tdt-0.6b-v2-6bit-coreml",
+          "revision": "b68a2713b8379e879590f8e2c2dc23b3b747ae67",
+          "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v2-6bit-coreml/resolve/b68a2713b8379e879590f8e2c2dc23b3b747ae67/",
+          "manifest": {
+            "bytes": 4061,
+            "sha256": "a9e9c33dffb6817ef43bf2c410a8a961d4f9469b4d1661aa77b30b603441eb5f"
+          },
+          "bytes": 479640128
+        }
+      ]
     },
     {
-      "name": "parakeet-tdt-0.6b-v3",
-      "repository": "yorganci/parakeet-tdt-0.6b-v3-6bit-coreml",
-      "revision": "965c3a00df7a8de10572b68245f375603cb1b96f",
-      "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v3-6bit-coreml/resolve/965c3a00df7a8de10572b68245f375603cb1b96f/",
-      "manifest": {
-        "bytes": 4062,
-        "sha256": "104350203c8d77ebeb0c4828dbda01f80ba18799178a4c85076b1cfd225e8f0c"
-      },
-      "bytes": 498053505,
+      "id": "parakeet-tdt-0.6b-v3",
       "architecture": "parakeet-tdt",
-      "license": "CC-BY-4.0"
+      "source": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+      "license": "CC-BY-4.0",
+      "languages": [
+        "bg",
+        "cs",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "fi",
+        "fr",
+        "hr",
+        "hu",
+        "it",
+        "lt",
+        "lv",
+        "mt",
+        "nl",
+        "pl",
+        "pt",
+        "ro",
+        "ru",
+        "sk",
+        "sl",
+        "sv",
+        "uk"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "parakeet-tdt-0.6b-v3",
+          "repository": "yorganci/parakeet-tdt-0.6b-v3-6bit-coreml",
+          "revision": "965c3a00df7a8de10572b68245f375603cb1b96f",
+          "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v3-6bit-coreml/resolve/965c3a00df7a8de10572b68245f375603cb1b96f/",
+          "manifest": {
+            "bytes": 4062,
+            "sha256": "104350203c8d77ebeb0c4828dbda01f80ba18799178a4c85076b1cfd225e8f0c"
+          },
+          "bytes": 498053505
+        }
+      ]
     },
     {
-      "name": "whisper-base",
-      "repository": "yorganci/whisper-base-6bit-coreml",
-      "revision": "465278d84785ec2d23b75ca0ba6230e6614181f6",
-      "url": "https://huggingface.co/yorganci/whisper-base-6bit-coreml/resolve/465278d84785ec2d23b75ca0ba6230e6614181f6/",
-      "manifest": {
-        "bytes": 4051,
-        "sha256": "2a32d9b03700cb389473771ff7abe91ea432a16d88b7eacc570991f331da0830"
-      },
-      "bytes": 56484994,
+      "id": "whisper-base",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-base",
+      "license": "MIT",
+      "languages": [
+        "af",
+        "am",
+        "ar",
+        "as",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "cs",
+        "cy",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "fi",
+        "fo",
+        "fr",
+        "gl",
+        "gu",
+        "ha",
+        "haw",
+        "he",
+        "hi",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "id",
+        "is",
+        "it",
+        "ja",
+        "jw",
+        "ka",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "la",
+        "lb",
+        "ln",
+        "lo",
+        "lt",
+        "lv",
+        "mg",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "ne",
+        "nl",
+        "nn",
+        "no",
+        "oc",
+        "pa",
+        "pl",
+        "ps",
+        "pt",
+        "ro",
+        "ru",
+        "sa",
+        "sd",
+        "si",
+        "sk",
+        "sl",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tk",
+        "tl",
+        "tr",
+        "tt",
+        "uk",
+        "ur",
+        "uz",
+        "vi",
+        "yi",
+        "yo",
+        "zh"
+      ],
+      "streaming": "retranscription",
+      "translate": true,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-base",
+          "repository": "yorganci/whisper-base-6bit-coreml",
+          "revision": "465278d84785ec2d23b75ca0ba6230e6614181f6",
+          "url": "https://huggingface.co/yorganci/whisper-base-6bit-coreml/resolve/465278d84785ec2d23b75ca0ba6230e6614181f6/",
+          "manifest": {
+            "bytes": 4051,
+            "sha256": "2a32d9b03700cb389473771ff7abe91ea432a16d88b7eacc570991f331da0830"
+          },
+          "bytes": 56484994
+        }
+      ]
     },
     {
-      "name": "whisper-base.en",
-      "repository": "yorganci/whisper-base.en-6bit-coreml",
-      "revision": "bf5facf79f13d8e36cacf70d956d60626271ffde",
-      "url": "https://huggingface.co/yorganci/whisper-base.en-6bit-coreml/resolve/bf5facf79f13d8e36cacf70d956d60626271ffde/",
-      "manifest": {
-        "bytes": 4057,
-        "sha256": "f4bdbe547a4d3496933e21129538e21770d990ce6c8f2d01f0c15249ee48bf88"
-      },
-      "bytes": 56501800,
+      "id": "whisper-base.en",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-base.en",
+      "license": "MIT",
+      "languages": [
+        "en"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-base.en",
+          "repository": "yorganci/whisper-base.en-6bit-coreml",
+          "revision": "bf5facf79f13d8e36cacf70d956d60626271ffde",
+          "url": "https://huggingface.co/yorganci/whisper-base.en-6bit-coreml/resolve/bf5facf79f13d8e36cacf70d956d60626271ffde/",
+          "manifest": {
+            "bytes": 4057,
+            "sha256": "f4bdbe547a4d3496933e21129538e21770d990ce6c8f2d01f0c15249ee48bf88"
+          },
+          "bytes": 56501800
+        }
+      ]
     },
     {
-      "name": "whisper-large-v3",
-      "repository": "yorganci/whisper-large-v3-6bit-coreml",
-      "revision": "e6c34b0875f9e199f6516062611bef81cf16402d",
-      "url": "https://huggingface.co/yorganci/whisper-large-v3-6bit-coreml/resolve/e6c34b0875f9e199f6516062611bef81cf16402d/",
-      "manifest": {
-        "bytes": 4160,
-        "sha256": "4eac8c717ba95a53c6518922360ba270e6c81820048ffa66adbadd94910838e1"
-      },
-      "bytes": 1164450089,
+      "id": "whisper-large-v3",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-large-v3",
+      "license": "MIT",
+      "languages": [
+        "af",
+        "am",
+        "ar",
+        "as",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "cs",
+        "cy",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "fi",
+        "fo",
+        "fr",
+        "gl",
+        "gu",
+        "ha",
+        "haw",
+        "he",
+        "hi",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "id",
+        "is",
+        "it",
+        "ja",
+        "jw",
+        "ka",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "la",
+        "lb",
+        "ln",
+        "lo",
+        "lt",
+        "lv",
+        "mg",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "ne",
+        "nl",
+        "nn",
+        "no",
+        "oc",
+        "pa",
+        "pl",
+        "ps",
+        "pt",
+        "ro",
+        "ru",
+        "sa",
+        "sd",
+        "si",
+        "sk",
+        "sl",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tk",
+        "tl",
+        "tr",
+        "tt",
+        "uk",
+        "ur",
+        "uz",
+        "vi",
+        "yi",
+        "yo",
+        "yue",
+        "zh"
+      ],
+      "streaming": "retranscription",
+      "translate": true,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-large-v3",
+          "repository": "yorganci/whisper-large-v3-6bit-coreml",
+          "revision": "e6c34b0875f9e199f6516062611bef81cf16402d",
+          "url": "https://huggingface.co/yorganci/whisper-large-v3-6bit-coreml/resolve/e6c34b0875f9e199f6516062611bef81cf16402d/",
+          "manifest": {
+            "bytes": 4160,
+            "sha256": "4eac8c717ba95a53c6518922360ba270e6c81820048ffa66adbadd94910838e1"
+          },
+          "bytes": 1164450089
+        }
+      ]
     },
     {
-      "name": "whisper-large-v3-turbo",
-      "repository": "yorganci/whisper-large-v3-turbo-6bit-coreml",
-      "revision": "7d6a90f56575a8066fe05874cad99bc0d83b15ae",
-      "url": "https://huggingface.co/yorganci/whisper-large-v3-turbo-6bit-coreml/resolve/7d6a90f56575a8066fe05874cad99bc0d83b15ae/",
-      "manifest": {
-        "bytes": 4172,
-        "sha256": "29cda9eeff401bee5316cbd8f442e2c00cb2badde2c5e51a119542851a3ce722"
-      },
-      "bytes": 611788558,
+      "id": "whisper-large-v3-turbo",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-large-v3-turbo",
+      "license": "MIT",
+      "languages": [
+        "af",
+        "am",
+        "ar",
+        "as",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "cs",
+        "cy",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "fi",
+        "fo",
+        "fr",
+        "gl",
+        "gu",
+        "ha",
+        "haw",
+        "he",
+        "hi",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "id",
+        "is",
+        "it",
+        "ja",
+        "jw",
+        "ka",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "la",
+        "lb",
+        "ln",
+        "lo",
+        "lt",
+        "lv",
+        "mg",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "ne",
+        "nl",
+        "nn",
+        "no",
+        "oc",
+        "pa",
+        "pl",
+        "ps",
+        "pt",
+        "ro",
+        "ru",
+        "sa",
+        "sd",
+        "si",
+        "sk",
+        "sl",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tk",
+        "tl",
+        "tr",
+        "tt",
+        "uk",
+        "ur",
+        "uz",
+        "vi",
+        "yi",
+        "yo",
+        "yue",
+        "zh"
+      ],
+      "streaming": "retranscription",
+      "translate": true,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-large-v3-turbo",
+          "repository": "yorganci/whisper-large-v3-turbo-6bit-coreml",
+          "revision": "7d6a90f56575a8066fe05874cad99bc0d83b15ae",
+          "url": "https://huggingface.co/yorganci/whisper-large-v3-turbo-6bit-coreml/resolve/7d6a90f56575a8066fe05874cad99bc0d83b15ae/",
+          "manifest": {
+            "bytes": 4172,
+            "sha256": "29cda9eeff401bee5316cbd8f442e2c00cb2badde2c5e51a119542851a3ce722"
+          },
+          "bytes": 611788558
+        }
+      ]
     },
     {
-      "name": "whisper-medium",
-      "repository": "yorganci/whisper-medium-6bit-coreml",
-      "revision": "6df3be8249a9b8d69d1dea6cef4180c0cc305d76",
-      "url": "https://huggingface.co/yorganci/whisper-medium-6bit-coreml/resolve/6df3be8249a9b8d69d1dea6cef4180c0cc305d76/",
-      "manifest": {
-        "bytes": 4058,
-        "sha256": "bd3b99622aa88dc20cc4ed6afe32121f9152654a6a3272f4a18b5e39c5e90624"
-      },
-      "bytes": 576499398,
+      "id": "whisper-medium",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-medium",
+      "license": "MIT",
+      "languages": [
+        "af",
+        "am",
+        "ar",
+        "as",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "cs",
+        "cy",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "fi",
+        "fo",
+        "fr",
+        "gl",
+        "gu",
+        "ha",
+        "haw",
+        "he",
+        "hi",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "id",
+        "is",
+        "it",
+        "ja",
+        "jw",
+        "ka",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "la",
+        "lb",
+        "ln",
+        "lo",
+        "lt",
+        "lv",
+        "mg",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "ne",
+        "nl",
+        "nn",
+        "no",
+        "oc",
+        "pa",
+        "pl",
+        "ps",
+        "pt",
+        "ro",
+        "ru",
+        "sa",
+        "sd",
+        "si",
+        "sk",
+        "sl",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tk",
+        "tl",
+        "tr",
+        "tt",
+        "uk",
+        "ur",
+        "uz",
+        "vi",
+        "yi",
+        "yo",
+        "zh"
+      ],
+      "streaming": "retranscription",
+      "translate": true,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-medium",
+          "repository": "yorganci/whisper-medium-6bit-coreml",
+          "revision": "6df3be8249a9b8d69d1dea6cef4180c0cc305d76",
+          "url": "https://huggingface.co/yorganci/whisper-medium-6bit-coreml/resolve/6df3be8249a9b8d69d1dea6cef4180c0cc305d76/",
+          "manifest": {
+            "bytes": 4058,
+            "sha256": "bd3b99622aa88dc20cc4ed6afe32121f9152654a6a3272f4a18b5e39c5e90624"
+          },
+          "bytes": 576499398
+        }
+      ]
     },
     {
-      "name": "whisper-medium.en",
-      "repository": "yorganci/whisper-medium.en-6bit-coreml",
-      "revision": "279ce936ef9beeec1543fd31f0674ce93cf23109",
-      "url": "https://huggingface.co/yorganci/whisper-medium.en-6bit-coreml/resolve/279ce936ef9beeec1543fd31f0674ce93cf23109/",
-      "manifest": {
-        "bytes": 4064,
-        "sha256": "9a7191e3fb7a2c12abe24906fef1da7e9b4494cafa594a10f0662e8b6b2ead08"
-      },
-      "bytes": 576515820,
+      "id": "whisper-medium.en",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-medium.en",
+      "license": "MIT",
+      "languages": [
+        "en"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-medium.en",
+          "repository": "yorganci/whisper-medium.en-6bit-coreml",
+          "revision": "279ce936ef9beeec1543fd31f0674ce93cf23109",
+          "url": "https://huggingface.co/yorganci/whisper-medium.en-6bit-coreml/resolve/279ce936ef9beeec1543fd31f0674ce93cf23109/",
+          "manifest": {
+            "bytes": 4064,
+            "sha256": "9a7191e3fb7a2c12abe24906fef1da7e9b4494cafa594a10f0662e8b6b2ead08"
+          },
+          "bytes": 576515820
+        }
+      ]
     },
     {
-      "name": "whisper-small",
-      "repository": "yorganci/whisper-small-6bit-coreml",
-      "revision": "4119b17376b5db5d85e662e86cdb7e00a0f1360a",
-      "url": "https://huggingface.co/yorganci/whisper-small-6bit-coreml/resolve/4119b17376b5db5d85e662e86cdb7e00a0f1360a/",
-      "manifest": {
-        "bytes": 4055,
-        "sha256": "2569a4102180b8f7c5b8e9701211854fdd4d84e9693767118e476188757a8afe"
-      },
-      "bytes": 183824719,
+      "id": "whisper-small",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-small",
+      "license": "MIT",
+      "languages": [
+        "af",
+        "am",
+        "ar",
+        "as",
+        "az",
+        "ba",
+        "be",
+        "bg",
+        "bn",
+        "bo",
+        "br",
+        "bs",
+        "ca",
+        "cs",
+        "cy",
+        "da",
+        "de",
+        "el",
+        "en",
+        "es",
+        "et",
+        "eu",
+        "fa",
+        "fi",
+        "fo",
+        "fr",
+        "gl",
+        "gu",
+        "ha",
+        "haw",
+        "he",
+        "hi",
+        "hr",
+        "ht",
+        "hu",
+        "hy",
+        "id",
+        "is",
+        "it",
+        "ja",
+        "jw",
+        "ka",
+        "kk",
+        "km",
+        "kn",
+        "ko",
+        "la",
+        "lb",
+        "ln",
+        "lo",
+        "lt",
+        "lv",
+        "mg",
+        "mi",
+        "mk",
+        "ml",
+        "mn",
+        "mr",
+        "ms",
+        "mt",
+        "my",
+        "ne",
+        "nl",
+        "nn",
+        "no",
+        "oc",
+        "pa",
+        "pl",
+        "ps",
+        "pt",
+        "ro",
+        "ru",
+        "sa",
+        "sd",
+        "si",
+        "sk",
+        "sl",
+        "sn",
+        "so",
+        "sq",
+        "sr",
+        "su",
+        "sv",
+        "sw",
+        "ta",
+        "te",
+        "tg",
+        "th",
+        "tk",
+        "tl",
+        "tr",
+        "tt",
+        "uk",
+        "ur",
+        "uz",
+        "vi",
+        "yi",
+        "yo",
+        "zh"
+      ],
+      "streaming": "retranscription",
+      "translate": true,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-small",
+          "repository": "yorganci/whisper-small-6bit-coreml",
+          "revision": "4119b17376b5db5d85e662e86cdb7e00a0f1360a",
+          "url": "https://huggingface.co/yorganci/whisper-small-6bit-coreml/resolve/4119b17376b5db5d85e662e86cdb7e00a0f1360a/",
+          "manifest": {
+            "bytes": 4055,
+            "sha256": "2569a4102180b8f7c5b8e9701211854fdd4d84e9693767118e476188757a8afe"
+          },
+          "bytes": 183824719
+        }
+      ]
     },
     {
-      "name": "whisper-small.en",
-      "repository": "yorganci/whisper-small.en-6bit-coreml",
-      "revision": "757a1fcf38f0be9d335f55f7c98fb09836a6edb2",
-      "url": "https://huggingface.co/yorganci/whisper-small.en-6bit-coreml/resolve/757a1fcf38f0be9d335f55f7c98fb09836a6edb2/",
-      "manifest": {
-        "bytes": 4061,
-        "sha256": "0a89a70f030f4411c506283170070d7b57bd1b34929dc49863e38186a98fdf02"
-      },
-      "bytes": 183841333,
+      "id": "whisper-small.en",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-small.en",
+      "license": "MIT",
+      "languages": [
+        "en"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-small.en",
+          "repository": "yorganci/whisper-small.en-6bit-coreml",
+          "revision": "757a1fcf38f0be9d335f55f7c98fb09836a6edb2",
+          "url": "https://huggingface.co/yorganci/whisper-small.en-6bit-coreml/resolve/757a1fcf38f0be9d335f55f7c98fb09836a6edb2/",
+          "manifest": {
+            "bytes": 4061,
+            "sha256": "0a89a70f030f4411c506283170070d7b57bd1b34929dc49863e38186a98fdf02"
+          },
+          "bytes": 183841333
+        }
+      ]
     },
     {
-      "name": "whisper-tiny.en",
-      "repository": "yorganci/whisper-tiny.en-6bit-coreml",
-      "revision": "9982052a4f01f9ba6fb3af1090fcf2a4674c406d",
-      "url": "https://huggingface.co/yorganci/whisper-tiny.en-6bit-coreml/resolve/9982052a4f01f9ba6fb3af1090fcf2a4674c406d/",
-      "manifest": {
-        "bytes": 4056,
-        "sha256": "ef701e4a814b00889ef58de7912de62f827985b876b9aafd6d2aae84945c736f"
-      },
-      "bytes": 30234211,
+      "id": "whisper-tiny.en",
       "architecture": "whisper",
-      "license": "MIT"
+      "source": "https://huggingface.co/openai/whisper-tiny.en",
+      "license": "MIT",
+      "languages": [
+        "en"
+      ],
+      "streaming": "retranscription",
+      "translate": false,
+      "variants": [
+        {
+          "runtime": "coreml",
+          "quantization": "6bit",
+          "platforms": [
+            "macos-aarch64"
+          ],
+          "requires": {
+            "format": 3,
+            "graph": 1
+          },
+          "package": "whisper-tiny.en",
+          "repository": "yorganci/whisper-tiny.en-6bit-coreml",
+          "revision": "9982052a4f01f9ba6fb3af1090fcf2a4674c406d",
+          "url": "https://huggingface.co/yorganci/whisper-tiny.en-6bit-coreml/resolve/9982052a4f01f9ba6fb3af1090fcf2a4674c406d/",
+          "manifest": {
+            "bytes": 4056,
+            "sha256": "ef701e4a814b00889ef58de7912de62f827985b876b9aafd6d2aae84945c736f"
+          },
+          "bytes": 30234211
+        }
+      ]
     }
   ]
 }

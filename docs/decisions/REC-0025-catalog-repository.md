@@ -109,3 +109,12 @@ C, index only, a dataset repository, models with variants (user, 2026-10-03):
   (Whisper: translation), `coreml_version` (1, Nemotron's architecture 2); streaming is native
   for `nemotron-rnnt`.
 - A catalog commit is small: format 1 with 14 packages is 6 KB.
+
+**First release** (2026-10-03, `transcribe-publish release models/*`): the dataset repository
+`yorganci/transcribe-catalog` created public, ungated, viewer off; release
+`2026-10-03T15:35:44Z` at commit `ecf48c9`: 14 models with one Core ML variant each, pinned
+to the commits of REC-0022's publication (each manifest downloaded anonymously and matched
+before the commit). `catalog.json` is 22,455 bytes (languages included); an anonymous `GET`
+equals the snapshot, a conditional `GET` with its ETag answers 304, `transcribe-publish check
+whisper-tiny.en --remote --anonymous` downloads and verifies the package through it, and
+releasing again commits nothing.
