@@ -56,3 +56,9 @@ Invariants:
 `cargo test -p transcribe-coreml` loads two fixture models
 (`tests/fixtures/make_fixtures.py`, a few KB): a stateful accumulator on every compute unit,
 and a multifunction model.
+
+## Examples
+
+`examples/calls.rs` times predictions of compiled models on zero inputs (`--units`,
+`--function`, `--calls`, `--idle`): load time, median and 90th percentile per call, for
+comparing variants of small models whose per-call latency dominates.
