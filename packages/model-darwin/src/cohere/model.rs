@@ -191,6 +191,14 @@ impl Model {
         Ok(())
     }
 
+    /// Encodes `samples` of silence in the bucket that holds them (the largest if none
+    /// does) and runs one decoder step on `token`.
+    pub(super) fn prepare(&mut self, samples: usize, token: u32) -> Result<(), CohereError> {
+        let largest = self.buckets.last().map_or(1, |b| b.samples);
+        self.encode(&vec![0.0; samples.clamp(1, largest)])?;
+        self.step(token, 0)
+    }
+
     /// Greedy decoding of one chunk: the prompt token by token from offset 0, then the best
     /// token (the first on ties) until end-of-text or the last decoder position.
     pub(super) fn chunk(

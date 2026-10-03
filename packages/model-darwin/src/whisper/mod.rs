@@ -290,6 +290,18 @@ impl Transcriber for Whisper {
         }
         Ok(Transcript::from_segments(segments, language))
     }
+
+    /// Runs the front end and encoder that a transcription of `duration` would start with
+    /// on silence, and one decoder step (Neural Engine functions slow down within seconds
+    /// of idling, each on its own; decision `REC-0027`).
+    fn prepare(&mut self, duration: Duration) -> Result<(), WhisperError> {
+        let samples = (duration.as_secs_f64() * f64::from(self.config.sample_rate)) as usize;
+        let samples = samples.min(self.config.chunk_samples);
+        self.model
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .prepare(samples)
+    }
 }
 
 impl Whisper {

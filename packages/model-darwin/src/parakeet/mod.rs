@@ -392,6 +392,15 @@ impl Transcriber for Parakeet {
         }
         Ok(Transcript::from_segments(segments, language))
     }
+
+    /// Runs the front end and encoder that a transcription of `duration` would start with
+    /// on silence, and one decoder step (Neural Engine functions slow down within seconds
+    /// of idling, each on its own; decision `REC-0027`).
+    fn prepare(&mut self, duration: Duration) -> Result<(), ParakeetError> {
+        let samples = (duration.as_secs_f64() * f64::from(self.config.sample_rate)) as usize;
+        let samples = samples.min(self.chunk_samples);
+        self.model().prepare(samples)
+    }
 }
 
 /// One encoded and decoded chunk: `(id, frame, duration)` tokens and timings.

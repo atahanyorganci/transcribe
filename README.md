@@ -129,6 +129,9 @@ println!("{}", transcript.text);
 ```
 
 Segments carry the model's timestamps (`TranscribeOptions::timestamps`, on by default).
+A dictation app calls `model.prepare(recorded_so_far)` when recording starts and every few
+seconds after: the Neural Engine slows down within seconds of idling, and this wakes it for
+the coming transcription ([REC-0027](docs/decisions/REC-0027-prepare.md)).
 
 Audio that arrives as it is spoken streams ([REC-0012](docs/decisions/REC-0012-streaming-api.md)):
 Nemotron and Parakeet realtime EOU natively, the other models by re-transcription.

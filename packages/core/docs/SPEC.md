@@ -38,6 +38,12 @@ Offline speech-to-text over a whole buffer of audio. It abstracts over the model
     - `text`: the segments' trimmed texts joined with spaces;
     - `language`: the language the text is in (requested or detected), if known.
   - **Errors:** each implementation has its own error type (`Transcriber::Error`).
+- **`prepare(&mut self, duration: Duration) -> Result<(), Self::Error>`:** a hint that a
+  transcription of about `duration` of audio is coming (an app calls it when recording
+  starts and every few seconds as the recording grows): implementations may run their
+  models on silence of that length, so that the processors, which slow down within seconds
+  of idling, are awake ([REC-0027](../../../docs/decisions/REC-0027-prepare.md)). It never
+  changes a transcript; the default does nothing.
 
 ### `StreamingTranscriber`
 

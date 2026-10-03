@@ -156,6 +156,15 @@ impl Transcriber for AnyModel {
             Self::Cohere(m) => Ok(m.transcribe(audio, options)?),
         }
     }
+
+    fn prepare(&mut self, duration: std::time::Duration) -> Result<(), AnyError> {
+        match self {
+            Self::Whisper(m) => Ok(m.prepare(duration)?),
+            Self::Parakeet(m) => Ok(m.prepare(duration)?),
+            Self::Nemotron(m) => Ok(m.prepare(duration)?),
+            Self::Cohere(m) => Ok(m.prepare(duration)?),
+        }
+    }
 }
 
 impl StreamingTranscriber for AnyModel {

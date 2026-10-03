@@ -13,6 +13,9 @@
 //! `--idle SECONDS` sleeps that long before every timed run: back to back, the CPU and the
 //! Neural Engine run at their highest clocks, but a dictation app transcribes after the
 //! model sat idle while the user spoke, when they have clocked down (lesson `REC-L-0005`).
+//! `--prepare SECONDS` (with `--idle`) calls `Transcriber::prepare` with the clip's duration
+//! that long before each timed run, as an app does when recording starts (decision
+//! `REC-0027`).
 //!
 //! Per package, on its own compute units or `--units` for every model (`--no-boost` turns
 //! off the busy CPU core while transcribing, decision `DARWIN-0003`), two tables:
@@ -265,6 +268,7 @@ fn bench(
     sets: &[ClipSet],
     runs: usize,
     idle: Duration,
+    prepare: Option<Duration>,
 ) -> Result<Rows, Box<dyn Error>> {
     let package = Package::open(dir)?;
     let name = &package.manifest().name;
@@ -285,7 +289,14 @@ fn bench(
             model.transcribe(audio, &options)?;
             let mut best: Option<(Duration, Stats)> = None;
             for _ in 0..runs {
-                std::thread::sleep(idle);
+                match prepare {
+                    Some(before) => {
+                        std::thread::sleep(idle.saturating_sub(before));
+                        model.prepare(audio.duration())?;
+                        std::thread::sleep(before.min(idle));
+                    }
+                    None => std::thread::sleep(idle),
+                }
                 let start = Instant::now();
                 model.transcribe(audio, &options)?;
                 let elapsed = start.elapsed();
@@ -341,11 +352,12 @@ fn bench(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let usage = "usage: bench [--units ane|gpu|cpu|all] [--no-boost] [--runs N | --loop SECONDS] [--idle SECONDS] [--audio a.wav,dir,…] <package>...";
+    let usage = "usage: bench [--units ane|gpu|cpu|all] [--no-boost] [--runs N | --loop SECONDS] [--idle SECONDS [--prepare SECONDS]] [--audio a.wav,dir,…] <package>...";
     let mut units = None;
     let mut boost = true;
     let mut runs = 2;
     let mut idle = Duration::ZERO;
+    let mut prepare = None;
     let mut loop_seconds: Option<f64> = None;
     let mut audio = vec![
         PathBuf::from("testdata/jfk.wav"),
@@ -367,6 +379,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--runs" => runs = args.next().ok_or(usage)?.parse()?,
             "--loop" => loop_seconds = Some(args.next().ok_or(usage)?.parse()?),
             "--idle" => idle = Duration::from_secs_f64(args.next().ok_or(usage)?.parse()?),
+            "--prepare" => {
+                prepare = Some(Duration::from_secs_f64(args.next().ok_or(usage)?.parse()?))
+            }
             "--audio" => {
                 audio = args
                     .next()
@@ -401,14 +416,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         format!("|---|---|{}", "---|".repeat(sets.len())),
     ];
     for dir in &packages {
-        let rows = bench(dir, setup, &sets, runs, idle)?;
+        let rows = bench(dir, setup, &sets, runs, idle, prepare)?;
         resources.push(rows.resources);
         latency.push(rows.latency);
     }
     println!("Machine: {}", machine_class());
     println!(
-        "Fastest of {runs} runs per clip, {} s idle before each\n",
-        idle.as_secs_f64()
+        "Fastest of {runs} runs per clip, {} s idle before each{}\n",
+        idle.as_secs_f64(),
+        prepare.map_or(String::new(), |p| format!(
+            ", prepared {} s before",
+            p.as_secs_f64()
+        ))
     );
     println!("{}\n", resources.join("\n"));
     println!("{}", latency.join("\n"));

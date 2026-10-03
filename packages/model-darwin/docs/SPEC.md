@@ -127,6 +127,12 @@ Every model implements `transcribe_core::StreamingTranscriber`
 
 ### `AnyModel`
 
+Every model implements `Transcriber::prepare(duration)`
+([REC-0027](../../../docs/decisions/REC-0027-prepare.md)) by running the front end and
+encoder of the input length `duration` maps to on silence and one decoder step (Nemotron:
+an offline transcription of that much silence), which wakes those Neural Engine functions;
+transcripts don't change.
+
 `AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
 manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and implements
 `Transcriber` and `StreamingTranscriber` with `AnyError` (streams are `AnyStream`), plus

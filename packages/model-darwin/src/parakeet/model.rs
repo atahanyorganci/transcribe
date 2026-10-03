@@ -129,6 +129,16 @@ impl Model {
         })
     }
 
+    /// Runs the front end and encoder of the bucket that holds `samples` on silence, and one
+    /// decoder step.
+    pub(super) fn prepare(&mut self, samples: usize) -> Result<(), ParakeetError> {
+        let largest = self.buckets.last().map_or(1, |b| b.samples);
+        let mut stats = Stats::default();
+        let (enc, _) = self.encode(&vec![0.0; samples.clamp(1, largest)], &mut stats)?;
+        self.decode(&enc, 1, &mut stats)?;
+        Ok(())
+    }
+
     /// Encodes and decodes one chunk.
     pub(super) fn chunk(&mut self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
         let mut stats = Stats {

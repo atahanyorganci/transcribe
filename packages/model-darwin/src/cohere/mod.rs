@@ -220,6 +220,23 @@ impl Transcriber for Cohere {
             segments,
         })
     }
+
+    /// Runs the front end and encoder that a transcription of `duration` would start with
+    /// on silence, and one decoder step (Neural Engine functions slow down within seconds
+    /// of idling, each on its own; decision `REC-0027`).
+    fn prepare(&mut self, duration: Duration) -> Result<(), CohereError> {
+        let samples = (duration.as_secs_f64() * f64::from(self.config.sample_rate)) as usize;
+        let token = self
+            .config
+            .prompts
+            .get(&self.config.default_language)
+            .and_then(|prompt| prompt.first().copied())
+            .unwrap_or(0);
+        self.model
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .prepare(samples, token)
+    }
 }
 
 impl StreamingTranscriber for Cohere {

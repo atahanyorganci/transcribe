@@ -155,6 +155,16 @@ pub trait Transcriber {
         audio: Audio<'_>,
         options: &TranscribeOptions,
     ) -> Result<Transcript, Self::Error>;
+
+    /// Readies the model to transcribe about `duration` of audio soon: call it when
+    /// recording starts and every few seconds as the recording grows. Processors slow down
+    /// within seconds of idling, and an implementation may run its models on silence of
+    /// that length to wake them; the next transcriptions are faster, the transcripts the
+    /// same. Does nothing by default.
+    fn prepare(&mut self, duration: Duration) -> Result<(), Self::Error> {
+        let _ = duration;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

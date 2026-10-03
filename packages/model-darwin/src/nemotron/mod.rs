@@ -310,6 +310,18 @@ impl Transcriber for Nemotron {
             self.language(requested, &all),
         ))
     }
+
+    /// Transcribes `duration` of silence: the window functions an offline transcription of
+    /// that length runs (Neural Engine functions slow down within seconds of idling, each on
+    /// its own; decision `REC-0027`). [`Nemotron::stats`] still describes the last
+    /// transcription.
+    fn prepare(&mut self, duration: Duration) -> Result<(), NemotronError> {
+        let samples = (duration.as_secs_f64() * f64::from(self.config.sample_rate)) as usize;
+        let stats = self.stats;
+        self.tokens(&vec![0.0; samples.max(1)], None)?;
+        self.stats = stats;
+        Ok(())
+    }
 }
 
 impl StreamingTranscriber for Nemotron {

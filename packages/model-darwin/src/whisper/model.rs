@@ -363,6 +363,13 @@ impl Model {
         Ok(())
     }
 
+    /// Encodes `samples` of silence at the encoder length that holds them and runs one
+    /// decoder step.
+    pub(super) fn prepare(&mut self, samples: usize) -> Result<(), WhisperError> {
+        self.encode(&vec![0.0; samples.max(1)])?;
+        self.step(self.config.tokens.sot, 0)
+    }
+
     /// Encodes and decodes one window.
     pub(super) fn window(&mut self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
         self.stats = Stats {
