@@ -16,6 +16,7 @@ description: Write a decision record for the whole repo at `${repoRoot}/docs/dec
 | `transcribe-coreml` (`packages/coreml`)                   | `COREML`    |
 | `transcribe-model-darwin` (`packages/model-darwin`)       | `DARWIN`    |
 | `transcribe-models` (`packages/models`, Python)           | `MODELS`    |
+| `transcribe-cli` (`packages/cli`)                         | `CLI`       |
 
 Retired prefixes (never reused): `MODEL-MLX` (`transcribe-model-mlx`, renamed
 `transcribe-models`; its records are `MODELS-*` now), `MLX` (`transcribe-mlx`, deleted with
