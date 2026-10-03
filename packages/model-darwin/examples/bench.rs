@@ -14,7 +14,8 @@
 //! Neural Engine run at their highest clocks, but a dictation app transcribes after the
 //! model sat idle while the user spoke, when they have clocked down (lesson `REC-L-0005`).
 //!
-//! Per package, on its own compute units or `--units` for every model, two tables:
+//! Per package, on its own compute units or `--units` for every model (`--no-boost` turns
+//! off the busy CPU core while transcribing, decision `DARWIN-0003`), two tables:
 //!
 //! - **Resources and stages:** size (every file of the package); load time (first load in
 //!   the process; the first load of a Neural Engine model in an executable also compiles
@@ -115,10 +116,29 @@ fn machine_class() -> String {
     format!("{chip}, {gpu_cores}-core GPU, {memory}, macOS {macos}")
 }
 
-fn load_options(units: Option<ComputeUnits>) -> LoadOptions {
-    LoadOptions {
-        compute_units: units,
-        ..LoadOptions::default()
+/// What every package loads with: `--units` and `--no-boost`.
+#[derive(Clone, Copy)]
+struct Setup {
+    units: Option<ComputeUnits>,
+    boost: bool,
+}
+
+impl Setup {
+    fn load_options(self) -> LoadOptions {
+        LoadOptions {
+            compute_units: self.units,
+            boost: self.boost,
+            ..LoadOptions::default()
+        }
+    }
+
+    fn label(self) -> String {
+        let units = self.units.map_or("package", ComputeUnits::name);
+        if self.boost {
+            units.to_owned()
+        } else {
+            format!("{units}, no boost")
+        }
     }
 }
 
@@ -132,13 +152,8 @@ fn english() -> TranscribeOptions {
 /// Transcribes the clips of `set` in turn, repeatedly, for `seconds` after warming up on
 /// each, and prints a JSON line: the transcriptions, the loop's time and the clips' mean
 /// duration.
-fn sustained(
-    dir: &Path,
-    units: Option<ComputeUnits>,
-    set: &ClipSet,
-    seconds: f64,
-) -> Result<(), Box<dyn Error>> {
-    let mut model = AnyModel::load(dir, load_options(units))?;
+fn sustained(dir: &Path, setup: Setup, set: &ClipSet, seconds: f64) -> Result<(), Box<dyn Error>> {
+    let mut model = AnyModel::load(dir, setup.load_options())?;
     let options = english();
     for clip in &set.clips {
         model.transcribe(Audio::new(&clip.samples, 16_000), &options)?;
@@ -246,17 +261,17 @@ struct Rows {
 
 fn bench(
     dir: &Path,
-    units: Option<ComputeUnits>,
+    setup: Setup,
     sets: &[ClipSet],
     runs: usize,
     idle: Duration,
 ) -> Result<Rows, Box<dyn Error>> {
     let package = Package::open(dir)?;
     let name = &package.manifest().name;
-    let label = units.map_or("package", ComputeUnits::name);
+    let label = setup.label();
     let size: u64 = package.files().iter().map(|f| f.bytes).sum();
     let start = Instant::now();
-    let mut model = AnyModel::load(dir, load_options(units))?;
+    let mut model = AnyModel::load(dir, setup.load_options())?;
     let load = start.elapsed();
     let loaded = memory();
     let options = english();
@@ -326,8 +341,9 @@ fn bench(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let usage = "usage: bench [--units ane|gpu|cpu|all] [--runs N | --loop SECONDS] [--idle SECONDS] [--audio a.wav,dir,…] <package>...";
+    let usage = "usage: bench [--units ane|gpu|cpu|all] [--no-boost] [--runs N | --loop SECONDS] [--idle SECONDS] [--audio a.wav,dir,…] <package>...";
     let mut units = None;
+    let mut boost = true;
     let mut runs = 2;
     let mut idle = Duration::ZERO;
     let mut loop_seconds: Option<f64> = None;
@@ -347,6 +363,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .ok_or(usage)?,
                 )
             }
+            "--no-boost" => boost = false,
             "--runs" => runs = args.next().ok_or(usage)?.parse()?,
             "--loop" => loop_seconds = Some(args.next().ok_or(usage)?.parse()?),
             "--idle" => idle = Duration::from_secs_f64(args.next().ok_or(usage)?.parse()?),
@@ -369,8 +386,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|path| ClipSet::read(path))
         .collect::<Result<Vec<_>, _>>()?;
+    let setup = Setup { units, boost };
     if let Some(seconds) = loop_seconds {
-        return sustained(&packages[0], units, &sets[0], seconds);
+        return sustained(&packages[0], setup, &sets[0], seconds);
     }
 
     let mut resources = vec![
@@ -383,7 +401,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         format!("|---|---|{}", "---|".repeat(sets.len())),
     ];
     for dir in &packages {
-        let rows = bench(dir, units, &sets, runs, idle)?;
+        let rows = bench(dir, setup, &sets, runs, idle)?;
         resources.push(rows.resources);
         latency.push(rows.latency);
     }

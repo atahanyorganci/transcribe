@@ -30,6 +30,7 @@ pub use self::{
 };
 use crate::{
     ComputeUnits, Stats,
+    common::Boost,
     package::{Package, PackageError},
     parakeet::{Vocab, VocabError},
 };
@@ -62,6 +63,11 @@ pub struct CohereOptions {
     pub warmup: bool,
     /// Run every model on these compute units instead of the ones the package records.
     pub compute_units: Option<ComputeUnits>,
+    /// Keep one CPU core busy while transcribing, so the CPU's clocks are up when its share
+    /// of the work runs (front end, decoding or sampling between Neural Engine calls): after
+    /// the machine idled, transcriptions are up to 1.3× faster, for the energy of the busy
+    /// core (decision `DARWIN-0003`, lesson `REC-L-0005`).
+    pub boost: bool,
 }
 
 impl Default for CohereOptions {
@@ -69,6 +75,7 @@ impl Default for CohereOptions {
         Self {
             warmup: true,
             compute_units: None,
+            boost: true,
         }
     }
 }
@@ -78,6 +85,7 @@ pub struct Cohere {
     config: Config,
     info: ModelInfo,
     vocab: Vocab,
+    boost: bool,
     /// `Model` is `Send`, not `Sync`: the mutex is only ever taken through `&mut`.
     model: Mutex<Model>,
     stats: Stats,
@@ -121,6 +129,7 @@ impl Cohere {
             config,
             info,
             vocab,
+            boost: options.boost,
             model: Mutex::new(model),
             stats: Stats::default(),
         })
@@ -175,9 +184,12 @@ impl Transcriber for Cohere {
             .model
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let chunks = self.config.chunks(samples);
+        let first = chunks.first().map_or(0, |&(start, end)| end - start);
+        let _boost = Boost::start(self.boost, model.boost_delay(first));
         let mut stats = Stats::default();
         let mut segments = Vec::new();
-        for (start, end) in self.config.chunks(samples) {
+        for (start, end) in chunks {
             let output = model.chunk(&samples[start..end], &prompt)?;
             stats.add(&output.stats);
             stats.tokens += output.tokens.len();

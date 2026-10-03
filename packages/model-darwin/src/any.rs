@@ -21,6 +21,11 @@ pub struct LoadOptions {
     pub warmup: bool,
     /// Run every model on these compute units instead of the ones the package records.
     pub compute_units: Option<ComputeUnits>,
+    /// Keep one CPU core busy while transcribing, so the CPU's clocks are up when its share
+    /// of the work runs (front end, decoding or sampling between Neural Engine calls): after
+    /// the machine idled, transcriptions are up to 1.3× faster, for the energy of the busy
+    /// core (decision `DARWIN-0003`, lesson `REC-L-0005`).
+    pub boost: bool,
 }
 
 impl Default for LoadOptions {
@@ -28,6 +33,7 @@ impl Default for LoadOptions {
         Self {
             warmup: true,
             compute_units: None,
+            boost: true,
         }
     }
 }
@@ -67,6 +73,7 @@ impl AnyModel {
                 WhisperOptions {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
+                    boost: options.boost,
                     ..WhisperOptions::default()
                 },
             )?)),
@@ -75,6 +82,7 @@ impl AnyModel {
                 ParakeetOptions {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
+                    boost: options.boost,
                     ..ParakeetOptions::default()
                 },
             )?)),
@@ -83,6 +91,7 @@ impl AnyModel {
                 NemotronOptions {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
+                    boost: options.boost,
                 },
             )?)),
             cohere::ARCHITECTURE => Ok(Self::Cohere(Cohere::from_package(
@@ -90,6 +99,7 @@ impl AnyModel {
                 CohereOptions {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
+                    boost: options.boost,
                 },
             )?)),
             other => Err(AnyError::Architecture(other.to_owned())),

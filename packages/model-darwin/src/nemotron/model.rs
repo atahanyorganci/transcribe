@@ -14,12 +14,16 @@
 //! when a stream first uses it. `transcribe_models.nemotron.Nemotron` (Python) is its twin
 //! (decoding in `transcribe_models.decode.nemotron`).
 
-use std::{collections::HashMap, time::Instant};
+use std::{cell::RefCell, collections::HashMap, time::Instant};
 
 use transcribe_coreml::{ComputeUnits, DataType, Model as CoreMlModel, MultiArray};
 
 use super::{Config, NemotronError, NemotronOptions, Planner, Window};
-use crate::{Stats, package::Package};
+use crate::{
+    Stats,
+    common::{Boost, EncoderTimes},
+    package::Package,
+};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 2;
@@ -102,7 +106,10 @@ pub(super) struct Model {
     package: Box<Package>,
     units: Option<ComputeUnits>,
     warmup: bool,
+    boost: bool,
     functions: HashMap<(usize, usize), Function>,
+    /// Fastest encoder time per window size.
+    encoder_times: RefCell<EncoderTimes>,
     decoder: CoreMlModel,
 }
 
@@ -124,7 +131,9 @@ impl Model {
             package: Box::new(package.clone()),
             units,
             warmup: options.warmup,
+            boost: options.boost,
             functions: HashMap::new(),
+            encoder_times: RefCell::default(),
             config,
         };
         let chunk = model.config.attention_context[1] + 1;
@@ -155,6 +164,8 @@ impl Model {
             let prompt = self.prompt(None)?;
             let mut session = self.session(Planner::new(vec![size], chunk), prompt)?;
             self.run(&mut session, &samples, 0, true, &mut Vec::new())?;
+            // A first prediction is slow: it doesn't predict encoder times.
+            self.encoder_times.borrow_mut().forget(size);
         }
         Ok(())
     }
@@ -228,7 +239,11 @@ impl Model {
     ) -> Result<(), NemotronError> {
         let c = &self.config;
         let total = offset + samples.len();
+        let mut boost = None;
         while let Some(window) = session.planner.next(c, total, ended) {
+            boost.get_or_insert_with(|| {
+                Boost::start(self.boost, self.encoder_times.borrow().delay(window.size))
+            });
             let start = Instant::now();
             let function = self
                 .functions
@@ -265,6 +280,9 @@ impl Model {
             session.attn_cache = out.get("attn_cache_out")?;
             session.conv_cache = out.get("conv_cache_out")?;
             let enc = out.get("enc")?.to_f32()?;
+            self.encoder_times
+                .borrow_mut()
+                .record(window.size, start.elapsed());
             session.stats.windows += 1;
             session.stats.encode += start.elapsed();
             let start = Instant::now();

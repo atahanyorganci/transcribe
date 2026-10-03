@@ -17,7 +17,7 @@ use std::time::Instant;
 use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{CohereError, CohereOptions, Config};
-use crate::{Stats, package::Package};
+use crate::{Stats, common::EncoderTimes, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -51,6 +51,8 @@ pub(super) struct Model {
     mask: MultiArray,
     /// Timings of the current chunk.
     stats: Stats,
+    /// Fastest encoder time per bucket (samples).
+    encoder_times: EncoderTimes,
 }
 
 impl Model {
@@ -94,6 +96,7 @@ impl Model {
             state,
             config,
             stats: Stats::default(),
+            encoder_times: EncoderTimes::default(),
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -107,6 +110,8 @@ impl Model {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
                 model.step(first.unwrap_or(0), 0)?;
             }
+            // First predictions are slow: they don't predict encoder times.
+            model.encoder_times = EncoderTimes::default();
         }
         Ok(model)
     }
@@ -115,13 +120,7 @@ impl Model {
     /// that holds it, and writes its cross-attention keys and values into the decoder's
     /// state; the mask lets the decoder attend to the chunk's valid frames only.
     fn encode(&mut self, samples: &[f32]) -> Result<(), CohereError> {
-        let bucket = self
-            .buckets
-            .iter()
-            .find(|b| b.samples >= samples.len())
-            .ok_or_else(|| {
-                CohereError::Unsupported("chunk longer than the largest bucket".into())
-            })?;
+        let bucket = &self.buckets[self.bucket(samples.len())?];
         let start = Instant::now();
         let mut padded = vec![0f32; bucket.samples];
         padded[..samples.len()].copy_from_slice(samples);
@@ -151,8 +150,25 @@ impl Model {
             .map(|i| F16::from_f32(if i < valid { 0.0 } else { ATTN_MASK }))
             .collect();
         self.mask.write(&mask)?;
+        let samples = bucket.samples;
+        self.encoder_times.record(samples, start.elapsed());
         self.stats.encode += start.elapsed();
         Ok(())
+    }
+
+    /// Index of the shortest bucket that holds `samples`.
+    fn bucket(&self, samples: usize) -> Result<usize, CohereError> {
+        self.buckets
+            .iter()
+            .position(|b| b.samples >= samples)
+            .ok_or_else(|| CohereError::Unsupported("chunk longer than the largest bucket".into()))
+    }
+
+    /// When a [`crate::common::Boost`] should start before encoding a chunk of `samples`.
+    pub(super) fn boost_delay(&self, samples: usize) -> std::time::Duration {
+        self.bucket(samples).map_or(std::time::Duration::ZERO, |k| {
+            self.encoder_times.delay(self.buckets[k].samples)
+        })
     }
 
     /// Decodes `token` at `offset` (writing its keys and values); returns the logits.

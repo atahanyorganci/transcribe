@@ -10,12 +10,12 @@
 //! `transcribe_models.parakeet.Parakeet` (Python) is its twin (decoding in
 //! `transcribe_models.decode.parakeet`).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use transcribe_coreml::{Model as CoreMlModel, MultiArray};
 
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
-use crate::{Stats, package::Package};
+use crate::{Stats, common::EncoderTimes, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -35,6 +35,8 @@ pub(super) struct Model {
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
+    /// Fastest encoder time per bucket (samples).
+    encoder_times: EncoderTimes,
 }
 
 impl Model {
@@ -62,16 +64,19 @@ impl Model {
                 })
             })
             .collect::<Result<Vec<_>, ParakeetError>>()?;
-        let model = Self {
+        let mut model = Self {
             decoder: package.load_model("decoder", None, units)?,
             buckets,
             config,
+            encoder_times: EncoderTimes::default(),
         };
         if options.warmup {
             // The first prediction of a model sets it up on its device.
-            for bucket in &model.buckets {
-                model.chunk(&vec![0.0; bucket.samples])?;
+            for k in 0..model.buckets.len() {
+                model.chunk(&vec![0.0; model.buckets[k].samples])?;
             }
+            // First predictions are slow: they don't predict encoder times.
+            model.encoder_times = EncoderTimes::default();
         }
         Ok(model)
     }
@@ -80,18 +85,12 @@ impl Model {
     /// that holds them; returns the encoder output rows (`[frames, joint_hidden]`, row-major)
     /// and the valid frame count, and adds the front end's and encoder's times to `stats`.
     fn encode(
-        &self,
+        &mut self,
         samples: &[f32],
         stats: &mut Stats,
     ) -> Result<(Vec<f32>, usize), ParakeetError> {
         let start = Instant::now();
-        let bucket = self
-            .buckets
-            .iter()
-            .find(|b| b.samples >= samples.len())
-            .ok_or_else(|| {
-                ParakeetError::Unsupported("chunk longer than the largest bucket".into())
-            })?;
+        let bucket = &self.buckets[self.bucket(samples.len())?];
         let mut padded = vec![0f32; bucket.samples];
         padded[..samples.len()].copy_from_slice(samples);
         let audio = MultiArray::from_slice(&padded, &[bucket.samples])?;
@@ -107,12 +106,31 @@ impl Model {
             .predict(&[("mel", &mel), ("mel_length", &mel_length)])?;
         let frames = out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize;
         let enc = out.get("enc")?.to_f32()?;
+        let samples = bucket.samples;
+        self.encoder_times.record(samples, start.elapsed());
         stats.encode += start.elapsed();
         Ok((enc, frames))
     }
 
+    /// Index of the shortest bucket that holds `samples`.
+    fn bucket(&self, samples: usize) -> Result<usize, ParakeetError> {
+        self.buckets
+            .iter()
+            .position(|b| b.samples >= samples)
+            .ok_or_else(|| {
+                ParakeetError::Unsupported("chunk longer than the largest bucket".into())
+            })
+    }
+
+    /// When a [`crate::common::Boost`] should start before encoding `samples`.
+    pub(super) fn boost_delay(&self, samples: usize) -> Duration {
+        self.bucket(samples).map_or(Duration::ZERO, |k| {
+            self.encoder_times.delay(self.buckets[k].samples)
+        })
+    }
+
     /// Encodes and decodes one chunk.
-    pub(super) fn chunk(&self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
+    pub(super) fn chunk(&mut self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
         let mut stats = Stats {
             windows: 1,
             ..Stats::default()

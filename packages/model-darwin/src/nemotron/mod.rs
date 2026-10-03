@@ -74,6 +74,11 @@ pub struct NemotronOptions {
     pub warmup: bool,
     /// Run every model on these compute units instead of the ones the package records.
     pub compute_units: Option<ComputeUnits>,
+    /// Keep one CPU core busy while transcribing, so the CPU's clocks are up when its share
+    /// of the work runs (front end, decoding or sampling between Neural Engine calls): after
+    /// the machine idled, transcriptions are up to 1.3× faster, for the energy of the busy
+    /// core (decision `DARWIN-0003`, lesson `REC-L-0005`).
+    pub boost: bool,
 }
 
 impl Default for NemotronOptions {
@@ -81,6 +86,7 @@ impl Default for NemotronOptions {
         Self {
             warmup: true,
             compute_units: None,
+            boost: true,
         }
     }
 }

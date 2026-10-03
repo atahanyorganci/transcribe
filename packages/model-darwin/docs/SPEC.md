@@ -26,6 +26,7 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
   | `warmup` | `true` | Run every encoder length and the decoder once while loading. |
   | `short_windows` | `true` | Encode windows shorter than 30 s at 10 or 20 s where the package has those lengths (large-v3 and large-v3-turbo, [REC-0016](../../../docs/decisions/REC-0016-short-window-models.md)). |
   | `compute_units` | `None` | Run every model on these units instead of the package's. |
+  | `boost` | `true` | Keep one CPU core busy while transcribing, from shortly before the encoder ends, so the CPU's share of the work runs at high clocks after idle ([DARWIN-0003](decisions/DARWIN-0003-cpu-boost.md)). |
 
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`. Decoding follows
   `whisper.transcribe` with greedy decoding when `timestamps` is on, and `whisper.decode` in
@@ -46,7 +47,8 @@ Implements `transcribe_core::Transcriber` for packages of architecture `parakeet
   Loading checks the architecture and Core ML version (1), loads the models and, with
   `warmup`, runs every audio length once.
 - **`ParakeetOptions`:** `warmup` (default `true`), `chunk_samples` (`None`: chunks of the
-  largest audio length, 30 s, for longer audio), `compute_units` (`None`).
+  largest audio length, 30 s, for longer audio), `compute_units` (`None`), `boost` (`true`,
+  as Whisper's).
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` must be one of
   the model's languages and only sets `Transcript::language` (the model detects it);
   `Translate` is an error. Decoding equals NeMo's greedy TDT decoding on audio up to 30 s
@@ -69,7 +71,8 @@ Parakeet realtime EOU ([nemotron-package.md](../../../docs/spec/nemotron-package
   Loading checks the architecture and Core ML version (2), loads the models of the offline
   windows and, with `warmup`, runs every window size once. A stream's window loads (and,
   with `warmup`, runs once) when a stream first uses it.
-- **`NemotronOptions`:** `warmup` (default `true`), `compute_units` (`None`).
+- **`NemotronOptions`:** `warmup` (default `true`), `compute_units` (`None`), `boost`
+  (`true`, as Whisper's; per window, streamed or not).
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is a code of
   `ModelInfo::languages` or a locale (`de-DE`), and `None` lets Nemotron detect it
   (`Transcript::language` is then the detected one; Parakeet realtime EOU is English).
@@ -99,7 +102,8 @@ Implements `transcribe_core::Transcriber` for packages of architecture `cohere-a
   checks the architecture and Core ML version (1), loads the front end, the encoder segments
   and the decoder, creates the decoder's state and, with `warmup`, runs every audio length
   once.
-- **`CohereOptions`:** `warmup` (default `true`), `compute_units` (`None`).
+- **`CohereOptions`:** `warmup` (default `true`), `compute_units` (`None`), `boost` (`true`,
+  as Whisper's).
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is one of the
   14 languages, and `None` means English (the model can't detect it). Audio over 30 s is
   chunked as the reference does; one segment per chunk (no timestamps); `Translate` is an
@@ -126,8 +130,8 @@ Every model implements `transcribe_core::StreamingTranscriber`
 `AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
 manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and implements
 `Transcriber` and `StreamingTranscriber` with `AnyError` (streams are `AnyStream`), plus
-`stats()` and `streams_natively()`. `LoadOptions` (`warmup`, `compute_units`) maps to each
-model's options.
+`stats()` and `streams_natively()`. `LoadOptions` (`warmup`, `compute_units`, `boost`) maps
+to each model's options.
 
 ### `Package`
 

@@ -44,9 +44,11 @@ def powermetrics(samples: int) -> dict[str, float]:
     return {key: statistics.mean(float(v) for v in re.findall(p, out, re.M)) for key, p in patterns.items()}
 
 
-def measure(bench: Path, package: Path, clip: str, loop: float, samples: int) -> dict:
+def measure(bench: Path, package: Path, clip: str, loop: float, samples: int, boost: bool = True) -> dict:
     """Loops `bench` on `clip` and samples power once it is warmed up."""
     command = [str(bench), "--loop", str(loop), "--audio", clip, str(package)]
+    if not boost:
+        command.insert(1, "--no-boost")
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     assert process.stdout is not None
     for line in process.stdout:
@@ -68,6 +70,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--audio", default="testdata/jfk.wav,testdata/dictation")
     parser.add_argument("--loop", type=float, default=40.0, help="seconds of transcription per row")
     parser.add_argument("--samples", type=int, default=25, help="power samples (s) per row, below --loop")
+    parser.add_argument("--no-boost", action="store_true", help="without the busy CPU core (DARWIN-0003)")
     args = parser.parse_args(argv)
     bench = paths.repo_root() / "target/release/examples/bench"
     idle = powermetrics(15)
@@ -77,7 +80,7 @@ def main(argv: list[str] | None = None) -> None:
     print("|---|---|---|---|---|---|---|---|---|")
     for clip in args.audio.split(","):
         for package in args.packages:
-            p = measure(bench, package, clip, args.loop, args.samples)
+            p = measure(bench, package, clip, args.loop, args.samples, boost=not args.no_boost)
             energy = p["combined"] * p["seconds"] / 1000
             above = (p["combined"] - idle["combined"]) * p["seconds"] / 1000
             print(

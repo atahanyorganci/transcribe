@@ -29,6 +29,7 @@ pub use self::{
 };
 use crate::{
     ComputeUnits, Stats,
+    common::Boost,
     package::{Package, PackageError},
     transducer,
 };
@@ -64,6 +65,11 @@ pub struct ParakeetOptions {
     pub chunk_samples: Option<usize>,
     /// Run every model on these compute units instead of the ones the package records.
     pub compute_units: Option<ComputeUnits>,
+    /// Keep one CPU core busy while transcribing, so the CPU's clocks are up when its share
+    /// of the work runs (front end, decoding or sampling between Neural Engine calls): after
+    /// the machine idled, transcriptions are up to 1.3× faster, for the energy of the busy
+    /// core (decision `DARWIN-0003`, lesson `REC-L-0005`).
+    pub boost: bool,
 }
 
 impl Default for ParakeetOptions {
@@ -72,6 +78,7 @@ impl Default for ParakeetOptions {
             warmup: true,
             chunk_samples: None,
             compute_units: None,
+            boost: true,
         }
     }
 }
@@ -182,6 +189,7 @@ pub struct Parakeet {
     vocab: Vocab,
     punctuation: HashSet<String>,
     chunk_samples: usize,
+    boost: bool,
     /// `Model` is `Send`, not `Sync`: the mutex is only ever taken through `&mut`.
     model: Mutex<Model>,
     stats: Stats,
@@ -227,6 +235,7 @@ impl Parakeet {
         Ok(Self {
             punctuation: config.punctuation.iter().cloned().collect(),
             chunk_samples: options.chunk_samples.unwrap_or(largest).clamp(1, largest),
+            boost: options.boost,
             config,
             info,
             vocab,
@@ -237,6 +246,12 @@ impl Parakeet {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    fn model(&mut self) -> &mut Model {
+        self.model
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn vocab(&self) -> &Vocab {
@@ -257,15 +272,12 @@ impl Parakeet {
         }
         let frame_samples = self.config.frame_samples();
         let mut merged = Vec::new();
-        for (index, chunk) in chunks(samples, self.chunk_samples, self.config.chunk_overlap)
-            .into_iter()
-            .enumerate()
-        {
-            let output = self
-                .model
-                .get_mut()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .chunk(&samples[chunk.start..chunk.end])?;
+        let all = chunks(samples, self.chunk_samples, self.config.chunk_overlap);
+        let first = all.first().map_or(0, |c| c.end - c.start);
+        let delay = self.model().boost_delay(first);
+        let _boost = Boost::start(self.boost, delay);
+        for (index, chunk) in all.into_iter().enumerate() {
+            let output = self.model().chunk(&samples[chunk.start..chunk.end])?;
             self.stats.add(&output.stats);
             let tokens: Vec<Token> = output
                 .tokens

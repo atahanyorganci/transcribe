@@ -408,6 +408,7 @@ async fn pull(
             let options = LoadOptions {
                 warmup: true,
                 compute_units: None,
+                ..LoadOptions::default()
             };
             match run::load(&dir, &model.id, options).await {
                 Ok(_) => style::info(&format!("{} is ready", model.id)),

@@ -21,7 +21,7 @@ use transcribe_core::Task;
 use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
-use crate::{Stats, package::Package};
+use crate::{Stats, common::EncoderTimes, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -56,6 +56,8 @@ pub(super) struct Model {
     mask: MultiArray,
     /// Timings of the current window.
     stats: Stats,
+    /// Fastest encoder time per bucket (samples).
+    encoder_times: EncoderTimes,
 }
 
 /// The timestamp rules' state: tokens sampled, the last and penultimate of them, and the
@@ -211,6 +213,7 @@ impl Model {
             state,
             config,
             stats: Stats::default(),
+            encoder_times: EncoderTimes::default(),
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -218,6 +221,8 @@ impl Model {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
                 model.step(model.config.tokens.sot, 0)?;
             }
+            // First predictions are slow: they don't predict encoder times.
+            model.encoder_times = EncoderTimes::default();
         }
         Ok(model)
     }
@@ -225,12 +230,7 @@ impl Model {
     /// Encodes one window, zero-padded to the shortest encoder length that holds it, and
     /// writes its cross-attention keys and values into the decoder's state.
     fn encode(&mut self, window: &[f32]) -> Result<(), WhisperError> {
-        let bucket = self
-            .buckets
-            .iter()
-            .find(|b| b.samples >= window.len())
-            .or(self.buckets.last())
-            .expect("at least one encoder length");
+        let bucket = &self.buckets[self.bucket(window.len())];
         let mut padded = vec![0f32; bucket.samples];
         let n = window.len().min(bucket.samples);
         padded[..n].copy_from_slice(&window[..n]);
@@ -250,8 +250,24 @@ impl Model {
             .map(|i| F16::from_f32(if i < frames { 0.0 } else { ATTN_MASK }))
             .collect();
         self.mask.write(&mask)?;
+        let samples = bucket.samples;
+        self.encoder_times.record(samples, start.elapsed());
         self.stats.encode += start.elapsed();
         Ok(())
+    }
+
+    /// Index of the shortest encoder length that holds `samples`, or of the longest.
+    fn bucket(&self, samples: usize) -> usize {
+        self.buckets
+            .iter()
+            .position(|b| b.samples >= samples)
+            .unwrap_or(self.buckets.len() - 1)
+    }
+
+    /// When a [`crate::common::Boost`] should start before encoding a window of `samples`.
+    pub(super) fn boost_delay(&self, samples: usize) -> std::time::Duration {
+        self.encoder_times
+            .delay(self.buckets[self.bucket(samples)].samples)
     }
 
     /// Decodes `token` at `offset` (writing its keys and values); returns the logits.

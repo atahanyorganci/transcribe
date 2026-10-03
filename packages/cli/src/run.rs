@@ -56,6 +56,7 @@ pub async fn run(cli: &Cli) -> Result<()> {
     let options = LoadOptions {
         warmup: false,
         compute_units: settings.compute_units.value.map(compute_units),
+        ..LoadOptions::default()
     };
     let started = Instant::now();
     let model = load(&dir, &name, options).await?;
