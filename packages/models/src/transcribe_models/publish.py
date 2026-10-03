@@ -187,7 +187,7 @@ def card(directory: Path, manifest: dict, repo: str, reports: Path | None = None
     ]
     for name, model in manifest["models"].items():
         functions = ", ".join(f"`{f}`" for f in model["functions"]) or "one"
-        weights = model["compression"] or "float16, not compressed"
+        weights = model["compression"] or "not compressed"
         lines.append(f"| `{name}` | {UNITS[model['compute_units']]} | {functions} | {weights} |")
     lines += [
         "",
