@@ -6,7 +6,9 @@
 //!   `(mel, mel_length) -> (enc [1, frames, joint_hidden] f32, enc_length [1])`;
 //! - `decoder`: one greedy TDT step, `(enc [1, joint_hidden], label [1], h, c) -> (logits
 //!   [1, vocab_size + 1 + num_durations] f16, h_out, c_out)`: the host picks the best token
-//!   (blank included) and the best duration, and runs the loop.
+//!   (blank included) and the best duration, and runs the loop. Packages of Core ML
+//!   version 1 return the best token and duration (frames) instead, `(token [1] i32,
+//!   duration [1] i32, h_out, c_out)`.
 //!
 //! `transcribe_models.parakeet.Parakeet` (Python) is its twin (decoding in
 //! `transcribe_models.decode.parakeet`).
@@ -18,8 +20,11 @@ use transcribe_coreml::{DataType, Model as CoreMlModel, MultiArray};
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{Stats, common::EncoderTimes, package::Package};
 
-/// Version of the Core ML models' signatures this crate runs (`coreml_version`).
+/// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
 pub const COREML_VERSION: u32 = 2;
+/// Versions this crate runs: 1 (the decoder chooses the token and duration) and 2 (it
+/// returns logits, decision `REC-0028`).
+pub const COREML_VERSIONS: &[u32] = &[1, COREML_VERSION];
 
 pub(super) fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
@@ -46,9 +51,9 @@ impl Model {
         config: Config,
         options: &ParakeetOptions,
     ) -> Result<Self, ParakeetError> {
-        if config.coreml_version != COREML_VERSION {
+        if !COREML_VERSIONS.contains(&config.coreml_version) {
             return Err(ParakeetError::Unsupported(format!(
-                "Core ML version {} (this crate runs {COREML_VERSION}); re-export the model",
+                "Core ML version {} (this crate runs {COREML_VERSIONS:?}); re-export the model",
                 config.coreml_version
             )));
         }
@@ -174,28 +179,49 @@ impl Model {
         let label = MultiArray::from_slice(&[blank], &[1])?;
         let durations = &self.config.durations;
         let tokens_end = blank as usize + 1;
-        let logits_out = MultiArray::zeros(&[1, tokens_end + d.num_durations], DataType::Float16)?;
-        let mut logits = Vec::new();
+        // Version 2 returns logits; version 1 the token and duration.
+        let logits = self.config.coreml_version >= 2;
+        let choice = if logits {
+            (
+                "logits",
+                MultiArray::zeros(&[1, tokens_end + d.num_durations], DataType::Float16)?,
+            )
+        } else {
+            ("token", MultiArray::zeros(&[1], DataType::Int32)?)
+        };
+        let duration_out = MultiArray::zeros(&[1], DataType::Int32)?;
+        let mut scores = Vec::new();
         let (mut t, mut count, mut last_t) = (0usize, 0u32, None::<usize>);
         let mut tokens = Vec::new();
         while t < frames {
             frame.write(&enc[t * hidden..(t + 1) * hidden])?;
+            let mut outputs = vec![
+                (choice.0, &choice.1),
+                ("h_out", &h_next),
+                ("c_out", &c_next),
+            ];
+            if !logits {
+                outputs.push(("duration", &duration_out));
+            }
             stats.decoder_call(|| {
                 self.decoder.predict_into(
                     &[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)],
-                    &[
-                        ("logits", &logits_out),
-                        ("h_out", &h_next),
-                        ("c_out", &c_next),
-                    ],
+                    &outputs,
                 )
             })?;
-            logits_out.read_f32_into(&mut logits)?;
-            let token = argmax(&logits[..tokens_end]) as i32;
-            let mut duration = durations
-                .get(argmax(&logits[tokens_end..]))
-                .copied()
-                .unwrap_or(0) as usize;
+            let (token, mut duration) = if logits {
+                choice.1.read_f32_into(&mut scores)?;
+                let duration = durations.get(argmax(&scores[tokens_end..])).copied();
+                (
+                    argmax(&scores[..tokens_end]) as i32,
+                    duration.unwrap_or(0) as usize,
+                )
+            } else {
+                (
+                    choice.1.to_vec::<i32>()?[0],
+                    duration_out.to_vec::<i32>()?[0].max(0) as usize,
+                )
+            };
             if token == blank && duration == 0 {
                 duration = 1;
             }

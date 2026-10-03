@@ -24,7 +24,7 @@ use transcribe_core::{
 use self::model::Model;
 pub use self::{
     config::{Config, Dims},
-    model::COREML_VERSION,
+    model::{COREML_VERSION, COREML_VERSIONS},
     vocab::{Vocab, VocabError},
 };
 use crate::{

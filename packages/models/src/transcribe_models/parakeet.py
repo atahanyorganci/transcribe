@@ -388,9 +388,12 @@ class Parakeet(decode.Parakeet):
     def step(self, frame: np.ndarray, label: int, state) -> tuple[int, int, tuple[np.ndarray, np.ndarray]]:
         h, c = state
         out = self.decoder.predict({"enc": frame[None], "label": np.array([label], np.int32), "h": h, "c": c})
-        logits = out["logits"].reshape(-1)
-        token = int(np.argmax(logits[: self.blank + 1]))
-        duration = self.config["durations"][int(np.argmax(logits[self.blank + 1 :]))]
+        if "logits" in out:
+            logits = out["logits"].reshape(-1)
+            token = int(np.argmax(logits[: self.blank + 1]))
+            duration = self.config["durations"][int(np.argmax(logits[self.blank + 1 :]))]
+        else:  # coreml_version 1: the decoder chose them
+            token, duration = int(out["token"].reshape(-1)[0]), int(out["duration"].reshape(-1)[0])
         return token, duration, (out["h_out"].astype(np.float32), out["c_out"].astype(np.float32))
 
 

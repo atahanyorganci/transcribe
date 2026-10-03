@@ -90,15 +90,15 @@ pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// The version of an architecture's model signatures this build runs (the catalog's
+/// The versions of an architecture's model signatures this build runs (the catalog's
 /// `requires.graph`, the config's `coreml_version`).
-pub fn supported_graph(architecture: &str) -> Option<u32> {
+pub fn supported_graphs(architecture: &str) -> &'static [u32] {
     match architecture {
-        whisper::ARCHITECTURE => Some(whisper::COREML_VERSION),
-        parakeet::ARCHITECTURE => Some(parakeet::COREML_VERSION),
-        nemotron::ARCHITECTURE => Some(nemotron::COREML_VERSION),
-        cohere::ARCHITECTURE => Some(cohere::COREML_VERSION),
-        _ => None,
+        whisper::ARCHITECTURE => &[whisper::COREML_VERSION],
+        parakeet::ARCHITECTURE => parakeet::COREML_VERSIONS,
+        nemotron::ARCHITECTURE => &[nemotron::COREML_VERSION],
+        cohere::ARCHITECTURE => &[cohere::COREML_VERSION],
+        _ => &[],
     }
 }
 
@@ -112,7 +112,7 @@ impl Variant {
     /// Whether this build reads its package format and runs its architecture's models.
     pub fn supported(&self, architecture: &str) -> bool {
         self.requires.format == package::FORMAT
-            && supported_graph(architecture) == Some(self.requires.graph)
+            && supported_graphs(architecture).contains(&self.requires.graph)
     }
 
     /// The installed package's directory name: its repository's name.

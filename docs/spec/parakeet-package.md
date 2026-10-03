@@ -12,9 +12,10 @@ in [`parakeet-decoding.md`](../../packages/model-darwin/docs/spec/parakeet-decod
 - **Config:**
   - `sample_rate` (16,000), `hop_length` (160 samples per feature frame), `subsampling` (8:
     an encoder frame is 1,280 samples, 80 ms);
-  - `coreml_version`: the model signatures below are version 2 (version 1's decoder
-    returned the best token and duration; [REC-0028](../decisions/REC-0028-dictation-buckets.md));
-    readers reject other versions;
+  - `coreml_version`: the model signatures below are version 2
+    ([REC-0028](../decisions/REC-0028-dictation-buckets.md)); readers also run version 1,
+    whose decoder returns the best token and its duration in frames (`token [1] i32,
+    duration [1] i32` instead of `logits`), and reject other versions;
   - `dims`: `n_mels`, `d_model`, `n_layers`, `n_heads`, `ff_dim`, `conv_kernel`,
     `subsampling_channels`, `pred_hidden`, `pred_layers`, `joint_hidden`, `vocab_size`,
     `num_durations`;
