@@ -70,12 +70,13 @@ COMPRESSION = {
 
 
 class KMeansPalettes:
-    """`lut_function` for coremltools' custom palettization: its own k-means (what
-    `mode="kmeans"` runs per tensor: kmeans1d, deterministic, from 10,000 float16 values;
-    scikit-learn's threaded k-means below, not bit-reproducible, MODELS-L-0009), cached by
-    tensor contents, so the functions of a multifunction model, which share their weights,
-    are clustered once (coremltools can't palettize a multifunction model, and per-tensor
-    k-means doesn't use `num_kmeans_workers`)."""
+    """`lut_function` for coremltools' custom palettization: exact 1-D k-means (kmeans1d,
+    vendored in coremltools) over the tensor's distinct values weighted by their counts, for
+    every tensor. `mode="kmeans"` uses kmeans1d only from 10,000 float16 values and
+    scikit-learn's threaded k-means below, whose palettes differ from run to run
+    (MODELS-L-0009). Cached by tensor contents, so the functions of a multifunction model,
+    which share their weights, are clustered once (coremltools can't palettize a
+    multifunction model)."""
 
     def __init__(self, nbits: int):
         self.nbits = nbits
@@ -86,7 +87,7 @@ class KMeansPalettes:
 
         key = (weight.dtype.str, weight.shape, hashlib.sha256(weight.tobytes()).digest())
         if key not in self.cache:
-            lut, indices = _get_kmeans_lookup_table_and_weight(self.nbits, weight)
+            lut, indices = _get_kmeans_lookup_table_and_weight(self.nbits, weight, force_kmeans1d=True)
             self.cache[key] = (lut.astype(weight.dtype), indices.astype(np.uint8))
         return self.cache[key]
 
@@ -125,6 +126,23 @@ def save_multifunction(packages: dict[str, Path], out: Path) -> Path:
     return out
 
 
+def canonicalize(package: Path) -> None:
+    """Rewrites the spec of the converted model `package` in place, so that compiling it
+    gives the same bytes on every export (MODELS-L-0010): without user-defined metadata
+    (`ct.convert` records the coremltools and source versions and the conversion date there,
+    and Core ML's compiler writes the entries in random order), and with map entries sorted
+    (their serialized order varies from process to process, and the compiled model records
+    the spec's SHA-256 in `analytics/coremldata.bin`). The manifest records the coremltools
+    version."""
+    from coremltools.libmodelpackage import ModelPackage
+
+    path = Path(ModelPackage(str(package)).getRootModel().path())
+    spec = ct.proto.Model_pb2.Model()
+    spec.ParseFromString(path.read_bytes())
+    spec.description.metadata.userDefined.clear()
+    path.write_bytes(spec.SerializeToString(deterministic=True))
+
+
 def write(
     out: Path,
     *,
@@ -137,9 +155,10 @@ def write(
     models: list[Model],
     notices: list[Path] = (),
 ) -> dict:
-    """Writes the package to `out` (replaced if present), compiling every model, and returns
-    its manifest. `notices` (e.g. a license whose terms require a copy with the weights) are
-    copied to the package root and listed."""
+    """Writes the package to `out` (replaced if present), compiling every model from a
+    canonical spec (`canonicalize`, which changes the converted models in place), and
+    returns its manifest. `notices` (e.g. a license whose terms require a copy with the
+    weights) are copied to the package root and listed."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -152,6 +171,7 @@ def write(
             raise ValueError(f"{model.name}: unknown compute units {model.compute_units!r}")
         compiled = out / "coreml" / f"{model.name}.mlmodelc"
         compiled.parent.mkdir(exist_ok=True)
+        canonicalize(model.package)
         ct.models.utils.compile_model(str(model.package), str(compiled))
         entries[model.name] = {
             "path": compiled.relative_to(out).as_posix(),

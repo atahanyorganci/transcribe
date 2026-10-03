@@ -1,9 +1,10 @@
 ---
 id: MODELS-L-0009
-status: active
-graduated-to: ""
+status: graduated
+graduated-to: "packages/models/tests/test_package.py::test_palettes_are_exact_below_10000_values"
 provenance:
   - branch feat/streaming (issue #5), 2026-10-02
+  - issue #29, branch fix/deterministic-palettes (the fix and its test)
 ---
 
 # 6-bit exports are not bit-reproducible: coremltools clusters tensors under 10,000 values with scikit-learn's threaded k-means
@@ -28,15 +29,25 @@ almost always agree, but a centroid on a rounding boundary flips a bit. On a 9,2
 tensor, 20 calls in one process gave 20 different float64 palettes and one float16
 palette; kmeans1d gave one, with 10 % lower squared error (5.51e-6 against 6.08e-6).
 
+The packages with such tensors (2026-10-03): Parakeet TDT v2 and v3 and Nemotron 3.5 ASR
+(27 each: 24 depthwise convolutions `[1024, 1, 9]`, 3 subsampling convolutions
+`[256, 1, 3, 3]`) and Cohere Transcribe (3 subsampling convolutions). Whisper's palettized
+tensors all have 10,000 values or more.
+
+The `coremldata.bin` difference has a cause of its own:
+[MODELS-L-0010](MODELS-L-0010-compile-reproducibility.md).
+
 ## Rule
 
 A package's `reference.json` belongs to that build of the package: re-exporting can change
 marginal tokens, so references are always rewritten with the package (the exporter does).
-Exports should call `_get_kmeans_lookup_table_and_weight(..., force_kmeans1d=True)` for
-every palettized tensor, which is deterministic and exact.
+Exports call `_get_kmeans_lookup_table_and_weight(..., force_kmeans1d=True)` for every
+palettized tensor, which is deterministic and exact.
 
-## Why it is not a test yet
+## Graduated
 
-Forcing kmeans1d changes every 6-bit package (the tensors of 2,048 to 9,999 values), so it
-comes with a re-export and evaluation of all of them (issue to file with this lesson); then
-a test exports a tiny model twice and compares the files.
+`package.KMeansPalettes` forces kmeans1d (vendored in coremltools as
+`coremltools._deps.kmeans1d`; no new dependency).
+`test_palettes_are_exact_below_10000_values` asserts that a `[1024, 9]` float16 tensor's
+palette and indices equal kmeans1d's exact clustering of its distinct values, and
+`test_exports_are_reproducible` that two exports in two processes are byte-identical.

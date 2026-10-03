@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import coremltools as ct
@@ -19,9 +21,11 @@ from transcribe_models import package, paths
 N = 64  # a 64 × 64 weight: above the 2,048 values compression skips
 
 
-def affine(factor: float, out: Path) -> Path:
-    """`y = x @ W.T * factor` for `x` `[1, N]` float32, saved as an `.mlpackage`."""
-    weight = (np.arange(N * N, dtype=np.float32).reshape(N, N) % 17 - 8) / 8
+def affine(factor: float, out: Path, weight: np.ndarray | None = None) -> Path:
+    """`y = x @ W.T * factor` for `x` `[1, N]` float32, saved as an `.mlpackage`; `W` is
+    `[N, N]` with 17 distinct values unless `weight` is given."""
+    if weight is None:
+        weight = (np.arange(N * N, dtype=np.float32).reshape(N, N) % 17 - 8) / 8
 
     @mb.program(input_specs=[mb.TensorSpec((1, N), dtype=types.fp32)], opset_version=ct.target.iOS18)
     def prog(x):
@@ -148,12 +152,72 @@ def test_palettes_are_clustered_once_per_weight() -> None:
     palettes = package.KMeansPalettes(6)
     weight = np.random.default_rng(1).standard_normal((N, N)).astype(np.float16)
     lut, indices = palettes(weight)
-    # Below 10,000 values coremltools clusters with scikit-learn, which returns [64, 1].
-    assert lut.shape[0] == 64 and lut.dtype == np.float16 and indices.dtype == np.uint8
+    assert lut.shape == (64,) and lut.dtype == np.float16
+    assert indices.shape == (N * N,) and indices.dtype == np.uint8
     assert palettes(weight.copy())[0] is lut  # same contents: cached
     assert len(palettes.cache) == 1
     palettes(weight * 2)
     assert len(palettes.cache) == 2
+
+
+def test_palettes_are_exact_below_10000_values() -> None:
+    """Every tensor is clustered by kmeans1d: exact 1-D k-means over its distinct values,
+    weighted by their counts. coremltools picks it itself only from 10,000 float16 values,
+    and scikit-learn's threaded k-means below isn't reproducible (MODELS-L-0009)."""
+    from coremltools._deps import _kmeans1d
+
+    # Nemotron's depthwise convolutions: 1,024 channels × 9 taps.
+    weight = np.random.default_rng(2).standard_normal((1024, 9)).astype(np.float16)
+    lut, indices = package.KMeansPalettes(6)(weight)
+    values, inverse, counts = np.unique(weight, return_inverse=True, return_counts=True)
+    exact = _kmeans1d.cluster(values, 64, weights=counts)
+    np.testing.assert_array_equal(lut, np.array(exact.centroids).astype(np.float16))
+    np.testing.assert_array_equal(indices, np.array(exact.clusters)[inverse.reshape(-1)])
+
+
+RANDOM_WEIGHT = np.random.default_rng(3).standard_normal((N, N)).astype(np.float32)
+
+
+def export(out: Path) -> dict:
+    """Writes a package to `out` as an exporter does: a palettized model with a random
+    weight (`single`, with coremltools' metadata) and a multifunction model (`multi`)."""
+    work = out.with_name(f"{out.name}-work")
+    work.mkdir()
+    single = package.compress(affine(2.0, work / "s.mlpackage", RANDOM_WEIGHT), work / "s6.mlpackage", "pal6")
+    functions = {"double": affine(2.0, work / "d.mlpackage"), "negate": affine(-1.0, work / "n.mlpackage")}
+    (work / "vocab.txt").write_text("hello\n")
+    return package.write(
+        out,
+        name="x",
+        architecture="x",
+        license="MIT",
+        source="tests",
+        config={},
+        vocabulary=("test", work / "vocab.txt"),
+        models=[
+            package.Model("single", single, "cpu", compression=package.COMPRESSION["pal6"]),
+            package.Model("multi", package.save_multifunction(functions, work / "m.mlpackage"), "cpu", [*functions]),
+        ],
+    )
+
+
+def test_exports_are_reproducible(tmp_path: Path) -> None:
+    """Exports in two processes are byte-identical: palettes from kmeans1d, and models
+    compiled from canonical specs (MODELS-L-0010). Core ML's compiler writes coremltools'
+    metadata (with the conversion date) in random order, and records the SHA-256 of the
+    spec, whose serialization varies between processes."""
+    script = (
+        "import sys, pathlib; sys.path.insert(0, sys.argv[1]); "
+        "import test_package as t; t.export(pathlib.Path(sys.argv[2]))"
+    )
+    for run in ("a", "b"):
+        subprocess.run([sys.executable, "-c", script, str(Path(__file__).parent), str(tmp_path / run)], check=True)
+    a, b = (manifests.read(tmp_path / run) for run in ("a", "b"))
+    assert a == b
+    assert b"coremltools" not in (tmp_path / "a" / "coreml" / "single.mlmodelc" / "coremldata.bin").read_bytes()
+    x = np.ones((1, N), np.float32)
+    y = package.load(tmp_path / "a", "single").predict({"x": x})["y"]
+    np.testing.assert_allclose(y, 2 * x @ RANDOM_WEIGHT.T, atol=0.05 * np.abs(y).max())
 
 
 def test_repo_root(tmp_path: Path) -> None:

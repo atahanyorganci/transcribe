@@ -88,17 +88,27 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   | `int8` | int8, linear symmetric, one scale per output channel | `-int8` |
   | `fp16` | float16 | `-fp16` |
 
-  The k-means is coremltools' own (kmeans1d over the tensor's distinct float16 values for
-  tensors of 10,000 values or more, which is deterministic; scikit-learn's threaded k-means
-  below, whose centroids can differ in the last bit between runs, so 6-bit exports are not
-  bit-reproducible: [MODELS-L-0009](../lessons/MODELS-L-0009-kmeans-reproducibility.md)),
-  called through a custom `lut_function` that caches results by tensor contents
+  The k-means is kmeans1d (vendored in coremltools), exact 1-D k-means over the tensor's
+  distinct values weighted by their counts, for every tensor (`force_kmeans1d`: coremltools
+  picks it itself only from 10,000 float16 values, and below runs scikit-learn's threaded
+  k-means, whose palettes differ from run to run:
+  [MODELS-L-0009](../lessons/MODELS-L-0009-kmeans-reproducibility.md)), called through a
+  custom `lut_function` that caches results by tensor contents
   (`package.KMeansPalettes`): coremltools can't palettize a multifunction model,
   and per-tensor k-means doesn't use its worker processes, so each length's function is
   compressed separately and the cache clusters the shared weights once. Identical
   compressed weights are then stored once in the multifunction model. Per-channel scales
   (more accurate palettes) are not used: they made the Parakeet encoder 14× slower on the
   Neural Engine ([MODELS-L-0004](../lessons/MODELS-L-0004-palette-channel-scale.md)).
+
+- **Reproducibility:** the same checkpoint, code, dependencies and macOS give byte-identical
+  packages (`test_exports_are_reproducible`, and `whisper-tiny.en` and
+  `parakeet-tdt-0.6b-v3` exported twice), so a package's hashes identify its build. Besides
+  the palettes, `package.write` compiles every model from a canonical spec
+  (`package.canonicalize`): without coremltools' user-defined metadata, which carries the
+  conversion date and which Core ML's compiler writes in random order, and with map entries
+  sorted, because the compiled model records the spec's SHA-256
+  ([MODELS-L-0010](../lessons/MODELS-L-0010-compile-reproducibility.md)).
 
 - **Lengths** after k stride-2 stages are computed in one expression from the input length
   (`ceil(n / 2^k)`): the Neural Engine can drop chained stages
