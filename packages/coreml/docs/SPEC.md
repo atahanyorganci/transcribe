@@ -12,6 +12,8 @@ targets other than macOS.
 - **`Model`:** `Model::load(path, &ModelOptions { compute_units, function })` loads a
   compiled model directory; `inputs()`, `outputs()`, `states()` describe it (`Feature`:
   name, data type, shape); `predict(&[(name, &MultiArray)]) -> Outputs`;
+  `predict_into(inputs, outputs)` writes the named outputs into the caller's arrays
+  (`outputBackings`, [COREML-0001](decisions/COREML-0001-output-backings.md));
   `new_state()` and `predict_with_state(inputs, &mut State)` for stateful models.
 - **`ComputeUnits`:** `CpuOnly`, `CpuAndGpu`, `CpuAndNeuralEngine`, `All` (`MLComputeUnits`);
   short names `cpu`, `gpu`, `ane`, `all` (`name`, `parse`), as in package manifests.
@@ -62,5 +64,5 @@ and a multifunction model.
 ## Examples
 
 `examples/calls.rs` times predictions of compiled models on zero inputs (`--units`,
-`--function`, `--calls`, `--idle`): load time, median and 90th percentile per call, for
+`--function`, `--calls`, `--idle`, `--backings` for `predict_into`): load time, median and 90th percentile per call, for
 comparing variants of small models whose per-call latency dominates.

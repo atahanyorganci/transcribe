@@ -3,13 +3,14 @@
 //!
 //! ```sh
 //! cargo run --release -p transcribe-coreml --example calls -- \
-//!     [--units cpu|gpu|ane|all] [--function NAME] [--calls N] [--idle SECONDS] model.mlmodelc ...
+//!     [--units cpu|gpu|ane|all] [--function NAME] [--calls N] [--idle SECONDS] [--backings] \
+//!     model.mlmodelc ...
 //! ```
 //!
 //! Per model: the load time, then the median and 90th percentile of `--calls` predictions
 //! (default 200) after 20 warm-up calls; with `--idle`, each timed call follows that pause
 //! (clocks drop when the machine idles, lesson `REC-L-0005`). Stateful models get a fresh
-//! state.
+//! state. `--backings` writes the outputs into preallocated arrays (`Model::predict_into`).
 
 use std::{
     error::Error,
@@ -26,11 +27,12 @@ fn quantile(values: &mut [f64], q: f64) -> f64 {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let usage = "usage: calls [--units cpu|gpu|ane|all] [--function NAME] [--calls N] [--idle SECONDS] <model.mlmodelc>...";
+    let usage = "usage: calls [--units cpu|gpu|ane|all] [--function NAME] [--calls N] [--idle SECONDS] [--backings] <model.mlmodelc>...";
     let mut units = ComputeUnits::CpuAndNeuralEngine;
     let mut function = None;
     let mut calls = 200;
     let mut idle = Duration::ZERO;
+    let mut backings = false;
     let mut paths = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -45,6 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--function" => function = Some(args.next().ok_or(usage)?),
             "--calls" => calls = args.next().ok_or(usage)?.parse()?,
             "--idle" => idle = Duration::from_secs_f64(args.next().ok_or(usage)?.parse()?),
+            "--backings" => backings = true,
             _ if arg.starts_with("--") => return Err(usage.into()),
             _ => paths.push(PathBuf::from(arg)),
         }
@@ -74,9 +77,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
         let named: Vec<(&str, &MultiArray)> = inputs.iter().map(|(n, a)| (n.as_str(), a)).collect();
         let mut state = (!model.states().is_empty()).then(|| model.new_state());
+        let outputs = model
+            .outputs()
+            .into_iter()
+            .map(|f| {
+                let data_type = f.data_type.unwrap_or(DataType::Float32);
+                Ok((f.name, MultiArray::zeros(&f.shape, data_type)?))
+            })
+            .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+        let outputs: Vec<(&str, &MultiArray)> =
+            outputs.iter().map(|(n, a)| (n.as_str(), a)).collect();
         let mut call = || -> Result<(), Box<dyn Error>> {
             match state.as_mut() {
                 Some(state) => model.predict_with_state(&named, state)?,
+                None if backings => model.predict_into(&named, &outputs)?,
                 None => model.predict(&named)?,
             };
             Ok(())
