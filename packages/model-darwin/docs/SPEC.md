@@ -33,8 +33,8 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
 - **Errors (`WhisperError`):** `CoreMl`, `Audio` (wrong sample rate), `Package`, `Vocab`,
   `Unsupported` (architecture, Core ML version), `UnsupportedLanguage(code)`,
   `TranslateUnsupported` (English-only checkpoints).
-- **Also:** `stats()` (windows, encoder and decoder time and tokens of the last
-  transcription), `config()`, `vocab()`.
+- **Also:** `stats()` (windows, front-end, encoder and decoding time, decoder calls and
+  the time inside them, and tokens of the last transcription), `config()`, `vocab()`.
 - `Whisper` is a `Send + Sync` handle to Core ML models; `transcribe` takes `&mut self`.
 
 ### `Parakeet`

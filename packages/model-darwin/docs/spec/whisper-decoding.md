@@ -81,8 +81,10 @@ As `whisper.transcribe` with temperature 0 and without conditioning on previous 
 
 ## Statistics
 
-`Whisper::stats()` describes the last call: windows, encoder time, decoder time (language
-detection, prompt and sampling) and generated tokens.
+`Whisper::stats()` describes the last call: windows, front-end time, encoder time (with the
+hand-over of the cross-attention keys and values to the decoder's state), decoding time
+(language detection, prompt and sampling), decoder calls and the time inside them, and
+generated tokens.
 
 ## Known differences from openai-whisper
 

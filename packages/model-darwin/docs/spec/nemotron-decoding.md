@@ -111,8 +111,9 @@ right half of the STFT (16 ms) and the compute.
 
 ## Statistics
 
-`Nemotron::stats()` (after a transcription or a finished stream): windows, encoder time
-(front end included), decoding time, tokens (language tags and utterance ends included).
+`Nemotron::stats()` (after a transcription or a finished stream): windows, front-end time,
+encoder time, decoding time, decoder calls and the time inside them, tokens (language tags
+and utterance ends included).
 
 ## Known differences from NeMo
 

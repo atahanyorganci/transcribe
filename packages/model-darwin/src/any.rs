@@ -157,7 +157,7 @@ impl StreamingTranscriber for AnyModel {
         Ok(match self {
             Self::Whisper(m) => AnyStream::Whisper(m.stream(options)?),
             Self::Parakeet(m) => AnyStream::Parakeet(m.stream(options)?),
-            Self::Nemotron(m) => AnyStream::Nemotron(m.stream(options)?),
+            Self::Nemotron(m) => AnyStream::Nemotron(Box::new(m.stream(options)?)),
             Self::Cohere(m) => AnyStream::Cohere(m.stream(options)?),
         })
     }
@@ -168,7 +168,8 @@ impl StreamingTranscriber for AnyModel {
 pub enum AnyStream<'a> {
     Whisper(Retranscribe<'a, Whisper>),
     Parakeet(Retranscribe<'a, Parakeet>),
-    Nemotron(NemotronStream<'a>),
+    /// Boxed: a native stream carries its encoder caches and decoder state.
+    Nemotron(Box<NemotronStream<'a>>),
     Cohere(Retranscribe<'a, Cohere>),
 }
 

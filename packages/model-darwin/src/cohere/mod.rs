@@ -179,9 +179,7 @@ impl Transcriber for Cohere {
         let mut segments = Vec::new();
         for (start, end) in self.config.chunks(samples) {
             let output = model.chunk(&samples[start..end], &prompt)?;
-            stats.windows += 1;
-            stats.encode += output.encode;
-            stats.decode += output.decode;
+            stats.add(&output.stats);
             stats.tokens += output.tokens.len();
             let text = self.vocab.decode(&output.tokens).trim().to_owned();
             if !text.is_empty() {

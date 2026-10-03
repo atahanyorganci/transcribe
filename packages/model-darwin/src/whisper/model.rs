@@ -15,13 +15,13 @@
 //! run on the host ([`sample`]). The Python twin is `transcribe_models.whisper.Whisper`
 //! (decoding in `transcribe_models.decode.whisper`).
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use transcribe_core::Task;
 use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
-use crate::package::Package;
+use crate::{Stats, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -54,6 +54,8 @@ pub(super) struct Model {
     offset: MultiArray,
     /// The current window's `cross_mask`.
     mask: MultiArray,
+    /// Timings of the current window.
+    stats: Stats,
 }
 
 /// The timestamp rules' state: tokens sampled, the last and penultimate of them, and the
@@ -208,6 +210,7 @@ impl Model {
             decoder,
             state,
             config,
+            stats: Stats::default(),
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -231,8 +234,11 @@ impl Model {
         let mut padded = vec![0f32; bucket.samples];
         let n = window.len().min(bucket.samples);
         padded[..n].copy_from_slice(&window[..n]);
+        let start = Instant::now();
         let audio = MultiArray::from_slice(&padded, &[bucket.samples])?;
         let mel = bucket.frontend.predict(&[("audio", &audio)])?.get("mel")?;
+        self.stats.frontend += start.elapsed();
+        let start = Instant::now();
         let out = bucket.encoder.predict(&[("mel", &mel)])?;
         let cross_k = out.get("cross_k")?;
         let frames = cross_k.shape().get(1).copied().unwrap_or(0);
@@ -244,6 +250,7 @@ impl Model {
             .map(|i| F16::from_f32(if i < frames { 0.0 } else { ATTN_MASK }))
             .collect();
         self.mask.write(&mask)?;
+        self.stats.encode += start.elapsed();
         Ok(())
     }
 
@@ -251,22 +258,25 @@ impl Model {
     fn step(&mut self, token: u32, offset: usize) -> Result<Vec<f32>, WhisperError> {
         self.token.write(&[token as i32])?;
         self.offset.write(&[offset as i32])?;
-        let out = self.decoder.predict_with_state(
-            &[
-                ("token", &self.token),
-                ("offset", &self.offset),
-                ("cross_mask", &self.mask),
-            ],
-            &mut self.state,
-        )?;
+        let (decoder, state) = (&self.decoder, &mut self.state);
+        let inputs = [
+            ("token", &self.token),
+            ("offset", &self.offset),
+            ("cross_mask", &self.mask),
+        ];
+        let out = self
+            .stats
+            .decoder_call(|| decoder.predict_with_state(&inputs, state))?;
         Ok(out.get("logits")?.to_f32()?)
     }
 
     /// Encodes and decodes one window.
     pub(super) fn window(&mut self, request: WindowRequest) -> Result<WindowOutput, WhisperError> {
-        let start = Instant::now();
+        self.stats = Stats {
+            windows: 1,
+            ..Stats::default()
+        };
         self.encode(&request.samples)?;
-        let encode = start.elapsed();
         let start = Instant::now();
         let mut output = self.decode(
             request.language,
@@ -274,8 +284,8 @@ impl Model {
             request.max_tokens,
             request.timestamps,
         )?;
-        output.encode = encode;
-        output.decode = start.elapsed();
+        self.stats.decode += start.elapsed();
+        output.stats = self.stats;
         Ok(output)
     }
 
@@ -310,8 +320,7 @@ impl Model {
             tokens: Vec::new(),
             sum_logprob: 0.0,
             no_speech_prob: no_speech_prob as f32,
-            encode: Duration::ZERO,
-            decode: Duration::ZERO,
+            stats: Stats::default(),
         };
         let mut state = SamplerState::default();
         let mut sum_logprob = 0f64;

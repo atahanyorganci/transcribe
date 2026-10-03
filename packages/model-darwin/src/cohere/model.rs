@@ -12,12 +12,12 @@
 //! `transcribe_models.cohere.Cohere` (Python) is its twin (decoding in
 //! `transcribe_models.decode.cohere`).
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{CohereError, CohereOptions, Config};
-use crate::package::Package;
+use crate::{Stats, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -38,8 +38,7 @@ struct Bucket {
 /// Tokens and timings of one chunk.
 pub(super) struct ChunkOutput {
     pub tokens: Vec<u32>,
-    pub encode: Duration,
-    pub decode: Duration,
+    pub stats: Stats,
 }
 
 pub(super) struct Model {
@@ -50,6 +49,8 @@ pub(super) struct Model {
     token: MultiArray,
     offset: MultiArray,
     mask: MultiArray,
+    /// Timings of the current chunk.
+    stats: Stats,
 }
 
 impl Model {
@@ -92,6 +93,7 @@ impl Model {
             decoder,
             state,
             config,
+            stats: Stats::default(),
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -120,6 +122,7 @@ impl Model {
             .ok_or_else(|| {
                 CohereError::Unsupported("chunk longer than the largest bucket".into())
             })?;
+        let start = Instant::now();
         let mut padded = vec![0f32; bucket.samples];
         padded[..samples.len()].copy_from_slice(samples);
         let audio = MultiArray::from_slice(&padded, &[bucket.samples])?;
@@ -128,6 +131,8 @@ impl Model {
             .frontend
             .predict(&[("audio", &audio), ("length", &length)])?;
         let (mut hidden, mel_length) = (features.get("mel")?, features.get("mel_length")?);
+        self.stats.frontend += start.elapsed();
+        let start = Instant::now();
         let last = bucket.encoders.len() - 1;
         for (k, segment) in bucket.encoders.iter().enumerate() {
             let input = if k == 0 { "mel" } else { "hidden" };
@@ -146,6 +151,7 @@ impl Model {
             .map(|i| F16::from_f32(if i < valid { 0.0 } else { ATTN_MASK }))
             .collect();
         self.mask.write(&mask)?;
+        self.stats.encode += start.elapsed();
         Ok(())
     }
 
@@ -153,14 +159,15 @@ impl Model {
     fn step(&mut self, token: u32, offset: usize) -> Result<Vec<f32>, CohereError> {
         self.token.write(&[token as i32])?;
         self.offset.write(&[offset as i32])?;
-        let out = self.decoder.predict_with_state(
-            &[
-                ("token", &self.token),
-                ("offset", &self.offset),
-                ("cross_mask", &self.mask),
-            ],
-            &mut self.state,
-        )?;
+        let (decoder, state) = (&self.decoder, &mut self.state);
+        let inputs = [
+            ("token", &self.token),
+            ("offset", &self.offset),
+            ("cross_mask", &self.mask),
+        ];
+        let out = self
+            .stats
+            .decoder_call(|| decoder.predict_with_state(&inputs, state))?;
         Ok(out.get("logits")?.to_f32()?)
     }
 
@@ -171,9 +178,11 @@ impl Model {
         samples: &[f32],
         prompt: &[u32],
     ) -> Result<ChunkOutput, CohereError> {
-        let start = Instant::now();
+        self.stats = Stats {
+            windows: 1,
+            ..Stats::default()
+        };
         self.encode(samples)?;
-        let encode = start.elapsed();
         let start = Instant::now();
         let mut logits = Vec::new();
         for (offset, &token) in prompt.iter().enumerate() {
@@ -193,10 +202,10 @@ impl Model {
             logits = self.step(token, offset)?;
             offset += 1;
         }
+        self.stats.decode += start.elapsed();
         Ok(ChunkOutput {
             tokens,
-            encode,
-            decode: start.elapsed(),
+            stats: self.stats,
         })
     }
 }

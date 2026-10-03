@@ -15,7 +15,7 @@ use std::time::Instant;
 use transcribe_coreml::{Model as CoreMlModel, MultiArray};
 
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
-use crate::package::Package;
+use crate::{Stats, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -78,8 +78,13 @@ impl Model {
 
     /// Encodes `samples` (at most the largest bucket), zero-padded to the shortest bucket
     /// that holds them; returns the encoder output rows (`[frames, joint_hidden]`, row-major)
-    /// and the valid frame count.
-    fn encode(&self, samples: &[f32]) -> Result<(Vec<f32>, usize), ParakeetError> {
+    /// and the valid frame count, and adds the front end's and encoder's times to `stats`.
+    fn encode(
+        &self,
+        samples: &[f32],
+        stats: &mut Stats,
+    ) -> Result<(Vec<f32>, usize), ParakeetError> {
+        let start = Instant::now();
         let bucket = self
             .buckets
             .iter()
@@ -95,30 +100,38 @@ impl Model {
             .frontend
             .predict(&[("audio", &audio), ("length", &length)])?;
         let (mel, mel_length) = (features.get("mel")?, features.get("mel_length")?);
+        stats.frontend += start.elapsed();
+        let start = Instant::now();
         let out = bucket
             .encoder
             .predict(&[("mel", &mel), ("mel_length", &mel_length)])?;
         let frames = out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize;
-        Ok((out.get("enc")?.to_f32()?, frames))
+        let enc = out.get("enc")?.to_f32()?;
+        stats.encode += start.elapsed();
+        Ok((enc, frames))
     }
 
     /// Encodes and decodes one chunk.
     pub(super) fn chunk(&self, samples: &[f32]) -> Result<ChunkOutput, ParakeetError> {
+        let mut stats = Stats {
+            windows: 1,
+            ..Stats::default()
+        };
+        let (enc, frames) = self.encode(samples, &mut stats)?;
         let start = Instant::now();
-        let (enc, frames) = self.encode(samples)?;
-        let encode = start.elapsed();
-        let start = Instant::now();
-        let tokens = self.decode(&enc, frames)?;
-        Ok(ChunkOutput {
-            tokens,
-            encode,
-            decode: start.elapsed(),
-        })
+        let tokens = self.decode(&enc, frames, &mut stats)?;
+        stats.decode += start.elapsed();
+        Ok(ChunkOutput { tokens, stats })
     }
 
     /// Greedy TDT decoding of one chunk, one decoder call per step: NeMo's label looping
     /// (batch 1), as `packages/model-darwin/docs/spec/parakeet-decoding.md` specifies.
-    fn decode(&self, enc: &[f32], frames: usize) -> Result<Vec<(u32, u32, u32)>, ParakeetError> {
+    fn decode(
+        &self,
+        enc: &[f32],
+        frames: usize,
+        stats: &mut Stats,
+    ) -> Result<Vec<(u32, u32, u32)>, ParakeetError> {
         let d = &self.config.dims;
         let hidden = d.joint_hidden;
         let blank = self.config.blank as i32;
@@ -132,12 +145,10 @@ impl Model {
         let mut tokens = Vec::new();
         while t < frames {
             frame.write(&enc[t * hidden..(t + 1) * hidden])?;
-            let out = self.decoder.predict(&[
-                ("enc", &frame),
-                ("label", &label),
-                ("h", &h),
-                ("c", &c),
-            ])?;
+            let out = stats.decoder_call(|| {
+                self.decoder
+                    .predict(&[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)])
+            })?;
             let token = out.get("token")?.to_vec::<i32>()?[0];
             let mut duration = out.get("duration")?.to_vec::<i32>()?[0].max(0) as usize;
             if token == blank && duration == 0 {

@@ -81,7 +81,8 @@ between chunks.
 
 ## Statistics
 
-`Parakeet::stats()`: chunks (`windows`), encoder time, decoding time and tokens.
+`Parakeet::stats()`: chunks (`windows`), front-end time, encoder time, decoding time,
+decoder calls and the time inside them, and tokens.
 
 ## Known differences from NeMo
 

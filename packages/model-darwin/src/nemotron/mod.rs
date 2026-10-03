@@ -445,10 +445,8 @@ impl TranscriptionStream for NemotronStream<'_> {
 
 fn session_stats(session: &Session, tokens: usize) -> Stats {
     Stats {
-        windows: session.windows,
-        encode: session.encode,
-        decode: session.decode,
         tokens,
+        ..session.stats
     }
 }
 

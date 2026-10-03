@@ -14,15 +14,12 @@
 //! when a stream first uses it. `transcribe_models.nemotron.Nemotron` (Python) is its twin
 //! (decoding in `transcribe_models.decode.nemotron`).
 
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Instant};
 
 use transcribe_coreml::{ComputeUnits, DataType, Model as CoreMlModel, MultiArray};
 
 use super::{Config, NemotronError, NemotronOptions, Planner, Window};
-use crate::package::Package;
+use crate::{Stats, package::Package};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 2;
@@ -88,9 +85,8 @@ pub(super) struct Session {
     attn_cache: MultiArray,
     conv_cache: MultiArray,
     prompt: Option<MultiArray>,
-    pub windows: usize,
-    pub encode: Duration,
-    pub decode: Duration,
+    /// Timings so far (`tokens` unset).
+    pub stats: Stats,
 }
 
 impl Session {
@@ -214,9 +210,7 @@ impl Model {
             prompt: prompt
                 .map(|p| MultiArray::from_slice(&p, &[1, d.num_prompts]))
                 .transpose()?,
-            windows: 0,
-            encode: Duration::ZERO,
-            decode: Duration::ZERO,
+            stats: Stats::default(),
         })
     }
 
@@ -254,6 +248,8 @@ impl Model {
                 .frontend
                 .predict(&[("audio", &audio), ("end", &end), ("mel_valid", &mel_valid)])?
                 .get("mel")?;
+            session.stats.frontend += start.elapsed();
+            let start = Instant::now();
             let mut inputs = vec![
                 ("mel", &mel),
                 ("lead", &lead),
@@ -269,14 +265,20 @@ impl Model {
             session.attn_cache = out.get("attn_cache_out")?;
             session.conv_cache = out.get("conv_cache_out")?;
             let enc = out.get("enc")?.to_f32()?;
-            session.windows += 1;
-            session.encode += start.elapsed();
+            session.stats.windows += 1;
+            session.stats.encode += start.elapsed();
             let start = Instant::now();
-            self.decode(&enc, &window, &mut session.greedy, tokens)?;
+            self.decode(
+                &enc,
+                &window,
+                &mut session.greedy,
+                tokens,
+                &mut session.stats,
+            )?;
             if let Some(frame) = session.greedy.restart(c)? {
                 session.planner.restart(c, frame);
             }
-            session.decode += start.elapsed();
+            session.stats.decode += start.elapsed();
         }
         Ok(())
     }
@@ -293,6 +295,7 @@ impl Model {
         window: &Window,
         state: &mut Greedy,
         tokens: &mut Vec<(u32, u32)>,
+        stats: &mut Stats,
     ) -> Result<(), NemotronError> {
         let hidden = self.config.dims.joint_hidden;
         let k = self.config.decoder_frames;
@@ -315,12 +318,14 @@ impl Model {
             rows.fill(0.0);
             rows[..n * hidden].copy_from_slice(&enc[row * hidden..(row + n) * hidden]);
             block.write(&rows)?;
-            let out = self.decoder.predict(&[
-                ("enc", &block),
-                ("label", &state.label),
-                ("h", &state.h),
-                ("c", &state.c),
-            ])?;
+            let out = stats.decoder_call(|| {
+                self.decoder.predict(&[
+                    ("enc", &block),
+                    ("label", &state.label),
+                    ("h", &state.h),
+                    ("c", &state.c),
+                ])
+            })?;
             let best = out.get("tokens")?.to_vec::<i32>()?;
             let Some(emitted) = best[..n].iter().position(|&token| token != blank) else {
                 state.t += n;

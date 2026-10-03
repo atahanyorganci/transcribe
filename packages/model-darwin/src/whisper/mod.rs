@@ -106,8 +106,7 @@ struct WindowOutput {
     sum_logprob: f32,
     /// Probability of `<|nospeech|>` after `<|startoftranscript|>`.
     no_speech_prob: f32,
-    encode: Duration,
-    decode: Duration,
+    stats: Stats,
 }
 
 impl WindowOutput {
@@ -284,9 +283,7 @@ impl Whisper {
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .window(request)?;
-        self.stats.windows += 1;
-        self.stats.encode += output.encode;
-        self.stats.decode += output.decode;
+        self.stats.add(&output.stats);
         self.stats.tokens += output.tokens.len();
         Ok(output)
     }

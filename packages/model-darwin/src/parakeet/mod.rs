@@ -266,9 +266,7 @@ impl Parakeet {
                 .get_mut()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .chunk(&samples[chunk.start..chunk.end])?;
-            self.stats.windows += 1;
-            self.stats.encode += output.encode;
-            self.stats.decode += output.decode;
+            self.stats.add(&output.stats);
             let tokens: Vec<Token> = output
                 .tokens
                 .into_iter()
@@ -387,8 +385,7 @@ impl Transcriber for Parakeet {
 /// One encoded and decoded chunk: `(id, frame, duration)` tokens and timings.
 struct ChunkOutput {
     tokens: Vec<(u32, u32, u32)>,
-    encode: Duration,
-    decode: Duration,
+    stats: Stats,
 }
 
 impl StreamingTranscriber for Parakeet {

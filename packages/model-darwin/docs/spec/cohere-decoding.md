@@ -56,8 +56,9 @@ As the reference's feature extractor (`CohereAsrFeatureExtractor`):
 
 ## Statistics
 
-`Cohere::stats()`: chunks (`windows`), encoder time (front end included), decoding time
-(prompt and greedy steps), tokens.
+`Cohere::stats()`: chunks (`windows`), front-end time, encoder time (with the hand-over of
+the cross-attention keys and values to the decoder's state), decoding time (prompt and
+greedy steps), decoder calls and the time inside them, tokens.
 
 ## Known differences from transformers
 
