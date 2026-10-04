@@ -6,6 +6,10 @@
 //!   in segments of layers. The first takes `(mel, mel_length)`, later ones `(hidden,
 //!   mel_length)`; the last returns `(cross_k, cross_v [dec_layers, frames, dec_model])`, the
 //!   others `hidden_out`;
+//! - `prompt` (Neural Engine, Core ML version 2), the same functions: the decoder over the
+//!   whole prompt, `(tokens [1, prompt_tokens], cross_k, cross_v, cross_mask [1, 1, 1,
+//!   frames]) -> (logits [1, vocab], k, v [dec_layers, prompt_tokens, dec_model])`; the host
+//!   writes `k`, `v` into the decoder's caches;
 //! - `decoder` (Neural Engine), stateful, one token per call: `(token [1, 1], offset [1],
 //!   cross_mask [1, 1, 1, max_frames]) -> logits [1, vocab]`.
 //!
@@ -24,8 +28,11 @@ use crate::{
     profile::{guard, span},
 };
 
-/// Version of the Core ML models' signatures this crate runs (`coreml_version`).
-pub const COREML_VERSION: u32 = 1;
+/// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
+pub const COREML_VERSION: u32 = 2;
+/// Versions this crate runs: 1 (the prompt token by token; caches blended with a one-hot
+/// mask) and 2 (a `prompt` model; caches written in place, decision `REC-0029`).
+pub const COREML_VERSIONS: &[u32] = &[1, COREML_VERSION];
 /// Added to the cross-attention scores of frames past the chunk.
 const ATTN_MASK: f32 = -10_000.0;
 
@@ -38,8 +45,19 @@ struct Bucket {
     samples: usize,
     frontend: CoreMlModel,
     encoders: Vec<CoreMlModel>,
+    /// The prompt block (version 2).
+    prompt: Option<CoreMlModel>,
     /// The front end's audio input, padded in place for every chunk.
     audio: MultiArray,
+}
+
+/// The last encoded chunk, for the prompt block: its bucket, the encoder's cross-attention
+/// keys and values (Core ML's arrays, passed on without copying) and its valid frames.
+struct Encoded {
+    bucket: usize,
+    cross_k: MultiArray,
+    cross_v: MultiArray,
+    valid: usize,
 }
 
 /// Tokens and timings of one chunk.
@@ -62,6 +80,7 @@ pub(super) struct Model {
     encoder_times: EncoderTimes,
     /// The last step's logits.
     logits: Vec<f32>,
+    encoded: Option<Encoded>,
     /// The front end's length input.
     length: MultiArray,
 }
@@ -72,9 +91,9 @@ impl Model {
         config: Config,
         options: &CohereOptions,
     ) -> Result<Self, CohereError> {
-        if config.coreml_version != COREML_VERSION {
+        if !COREML_VERSIONS.contains(&config.coreml_version) {
             return Err(CohereError::Unsupported(format!(
-                "Core ML version {} (this crate runs {COREML_VERSION}); re-export the model",
+                "Core ML version {} (this crate runs {COREML_VERSIONS:?}); re-export the model",
                 config.coreml_version
             )));
         }
@@ -92,6 +111,10 @@ impl Model {
                             package.load_model(&format!("encoder_{k}"), function.clone(), units)
                         })
                         .collect::<Result<_, _>>()?,
+                    prompt: config
+                        .prompt_tokens
+                        .map(|_| package.load_model("prompt", function.clone(), units))
+                        .transpose()?,
                     audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
@@ -110,6 +133,7 @@ impl Model {
             stats: Stats::default(),
             encoder_times: EncoderTimes::default(),
             logits: Vec::new(),
+            encoded: None,
             length: MultiArray::zeros(&[1], DataType::Int32)?,
         };
         if options.warmup {
@@ -120,8 +144,12 @@ impl Model {
                 .values()
                 .next()
                 .and_then(|p| p.first().copied());
+            let prompt = model.config.prompts.values().next().cloned();
             for k in 0..model.buckets.len() {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
+                if let Some(prompt) = &prompt {
+                    model.prompt(prompt)?;
+                }
                 model.step(first.unwrap_or(0), 0)?;
             }
             // First predictions are slow: they don't predict encoder times.
@@ -167,10 +195,15 @@ impl Model {
                 hidden = span("encoder.output", || out.get("hidden_out"))?;
             } else {
                 let _handover = guard("encoder.handover");
-                self.state
-                    .copy_region_from("cross_k", &out.get("cross_k")?)?;
-                self.state
-                    .copy_region_from("cross_v", &out.get("cross_v")?)?;
+                let (cross_k, cross_v) = (out.get("cross_k")?, out.get("cross_v")?);
+                self.state.copy_region_from("cross_k", &cross_k)?;
+                self.state.copy_region_from("cross_v", &cross_v)?;
+                self.encoded = Some(Encoded {
+                    bucket: self.bucket(samples.len())?,
+                    cross_k,
+                    cross_v,
+                    valid: self.config.valid_frames(samples.len()),
+                });
             }
         }
         let valid = self.config.valid_frames(samples.len());
@@ -222,16 +255,61 @@ impl Model {
         Ok(())
     }
 
-    /// Encodes `samples` of silence in the bucket that holds them (the largest if none
-    /// does) and runs one decoder step on `token`.
-    pub(super) fn prepare(&mut self, samples: usize, token: u32) -> Result<(), CohereError> {
-        let largest = self.buckets.last().map_or(1, |b| b.samples);
-        self.encode(&vec![0.0; samples.clamp(1, largest)])?;
-        self.step(token, 0)
+    /// The prompt block (version 2 packages, prompts of `prompt_tokens`): the whole prompt
+    /// at offsets 0 to `prompt.len() - 1` in one call over the last encoded chunk, its keys
+    /// and values written into the decoder's caches and the logits after it into
+    /// [`Model::logits`]. `false` (nothing done) if the package has no prompt block.
+    fn prompt(&mut self, prompt: &[u32]) -> Result<bool, CohereError> {
+        let Some(encoded) = &self.encoded else {
+            return Ok(false);
+        };
+        let Some(model) = &self.buckets[encoded.bucket].prompt else {
+            return Ok(false);
+        };
+        if self.config.prompt_tokens != Some(prompt.len()) {
+            return Ok(false);
+        }
+        let (tokens, mask) = span("decoder.input", || {
+            let tokens: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
+            let frames = encoded.cross_k.shape().get(1).copied().unwrap_or(0);
+            let mask: Vec<F16> = (0..frames)
+                .map(|i| F16::from_f32(if i < encoded.valid { 0.0 } else { ATTN_MASK }))
+                .collect();
+            Ok::<_, CohereError>((
+                MultiArray::from_slice(&tokens, &[1, prompt.len()])?,
+                MultiArray::from_slice(&mask, &[1, 1, 1, frames])?,
+            ))
+        })?;
+        let inputs = [
+            ("tokens", &tokens),
+            ("cross_k", &encoded.cross_k),
+            ("cross_v", &encoded.cross_v),
+            ("cross_mask", &mask),
+        ];
+        let out = self
+            .stats
+            .decoder_call(|| span("decoder.prompt", || model.predict(&inputs)))?;
+        span("decoder.output", || {
+            self.state.copy_region_from("k_cache", &out.get("k")?)?;
+            self.state.copy_region_from("v_cache", &out.get("v")?)?;
+            out.get("logits")?.read_f32_into(&mut self.logits)
+        })?;
+        Ok(true)
     }
 
-    /// Greedy decoding of one chunk: the prompt token by token from offset 0, then the best
-    /// token (the first on ties) until end-of-text or the last decoder position.
+    /// Encodes `samples` of silence in the bucket that holds them (the largest if none
+    /// does) and runs the prompt block (if the package has one) and one decoder step on
+    /// `prompt`'s first token.
+    pub(super) fn prepare(&mut self, samples: usize, prompt: &[u32]) -> Result<(), CohereError> {
+        let largest = self.buckets.last().map_or(1, |b| b.samples);
+        self.encode(&vec![0.0; samples.clamp(1, largest)])?;
+        self.prompt(prompt)?;
+        self.step(prompt.first().copied().unwrap_or(0), 0)
+    }
+
+    /// Greedy decoding of one chunk: the prompt from offset 0 (in one call with a prompt
+    /// block, else token by token), then the best token (the first on ties) until
+    /// end-of-text or the last decoder position.
     pub(super) fn chunk(
         &mut self,
         samples: &[f32],
@@ -243,8 +321,10 @@ impl Model {
         };
         self.encode(samples)?;
         let start = Instant::now();
-        for (offset, &token) in prompt.iter().enumerate() {
-            self.step(token, offset)?;
+        if !self.prompt(prompt)? {
+            for (offset, &token) in prompt.iter().enumerate() {
+                self.step(token, offset)?;
+            }
         }
         let mut tokens = Vec::new();
         let mut offset = prompt.len();

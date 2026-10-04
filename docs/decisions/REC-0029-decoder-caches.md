@@ -7,7 +7,7 @@ supersedes: []
 superseded-by: []
 ---
 
-# REC-0029: Stateful decoders write each token's keys and values in place, and Whisper's caches hold the positions a window can use
+# REC-0029: Stateful decoders write each token's keys and values in place, Whisper's caches hold the positions a window can use, and Cohere decodes its prompt in one call
 
 ## Question
 
@@ -29,6 +29,11 @@ Can a step do less?
 - **C. In-place writes:** `cache[layer, offset] = k`, a `slice_update` with a dynamic
   offset on the state.
 - **D. B and C.**
+- **E. A prompt block** (Cohere's 10-token prompt, 10 decoder calls per chunk): a stateless
+  `prompt` model, one function per input length, takes the encoder's cross-attention keys
+  and values as inputs and returns the prompt's self-attention keys and values and the
+  last logits; the host writes the rows into the decoder's caches. Not one stateful model
+  with a block input: two stateful functions can't share a state (MODELS-L-0006).
 
 ## Decision
 
@@ -36,12 +41,17 @@ Can a step do less?
 run version 1 packages, whose caches have `n_text_ctx` positions). The logits are the
 same as A's (30 steps on random cross-attention states, bit for bit) and every re-exported
 package's references equal the previous ones byte for byte, so transcripts don't change.
-Cohere's decoder takes C only: its reference decodes up to 1,024 positions.
+Cohere's decoder takes C (its reference decodes up to 1,024 positions, so the caches keep
+them) and E (`coreml_version` 2, `prompt_tokens` 10). Whisper's prompt (3–4 tokens) stays
+token by token: E would save two or three of ~35 steps.
 
 ## Consequences
 
 - Whisper packages re-exported: decoder steps 13–18 % faster (large-v3 not yet measured;
   its cache is 8× turbo's).
+- Cohere re-exported: steps 41 % faster, one prompt call instead of ten; its references
+  equal the previous ones byte for byte. The prompt functions add 96 MiB to the package
+  and 286 MiB of Neural Engine memory while loaded.
 - A window can't decode past 256 positions; `max_tokens_per_segment` is limited to the
   positions left after the prompt, as it was to `n_text_ctx`.
 - The exporter asserts the caches hold the longest prompt and `max_tokens`.
@@ -75,3 +85,16 @@ Profile of a dictation clip before (back to back; `examples/profile`): turbo 254
 encoder 137 (54 %) + decoder steps 113 (45 %, 35 calls) + sampling 2.3 + the cross-attention
 hand-over 0.4 + front end 0.7; the Neural Engine's interval for a step 2.97 ms (Instruments,
 Core AI template).
+
+Cohere Transcribe against `main`'s package, same binary, dictation clips back to back
+(`bench`, fastest of 2, two interleaved runs):
+
+| | Decoder ms per call | Calls per token | JFK | Median clip | Neural Engine MiB |
+|---|---|---|---|---|---|
+| `main` (version 1) | 4.713 / 4.732 | 1.31 | 262 / 263 ms | 229 / 230 ms | 4,558 |
+| C and E (version 2) | 2.778 / 2.760 | 1.03 | 168 / 167 ms | 127 / 126 ms | 4,844 |
+
+Profile of a clip with C and E: 160 ms = four encoder segments 64 ms + 33 decoder steps
+92 ms + the prompt call 2.1 ms + front end 1.0 ms. Word error rate (`transcribe-eval`):
+LibriSpeech-20 0.80 %, FLEURS de 4.26 %, fr 9.13 %, es 2.73 %, ja (CER) 2.81 %;
+`main`'s package the same day: de 4.26 %, ja 2.81 % (REC-0020 recorded 3.79 % and 2.60 %).

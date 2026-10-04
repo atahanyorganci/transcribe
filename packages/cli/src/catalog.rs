@@ -97,7 +97,7 @@ pub fn supported_graphs(architecture: &str) -> &'static [u32] {
         whisper::ARCHITECTURE => whisper::COREML_VERSIONS,
         parakeet::ARCHITECTURE => parakeet::COREML_VERSIONS,
         nemotron::ARCHITECTURE => &[nemotron::COREML_VERSION],
-        cohere::ARCHITECTURE => &[cohere::COREML_VERSION],
+        cohere::ARCHITECTURE => cohere::COREML_VERSIONS,
         _ => &[],
     }
 }

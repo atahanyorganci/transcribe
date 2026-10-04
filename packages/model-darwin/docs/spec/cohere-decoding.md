@@ -41,7 +41,9 @@ As the reference's feature extractor (`CohereAsrFeatureExtractor`):
    frames (`ceil(samples / 160 / 8)`) and −10000 for the rest; stale frames past them are
    masked. The decoder state lives as long as the model: every self-attention slot a chunk
    attends to is written in that chunk first.
-2. **Prompt.** The language's 10-token prompt, token by token from offset 0.
+2. **Prompt.** The language's 10-token prompt from offset 0: in one `prompt` call over the
+   chunk's `encoder_3` outputs (version 2 packages), whose keys and values are written into
+   the decoder's caches at offsets 0–9; token by token through the decoder otherwise.
 3. **Greedy.** The best token of the last logits (float16 from the decoder; the first on
    ties) until `eos`, or until the last decoder position (`dec_positions`) is written. The
    chunk's tokens exclude the prompt and `eos`.

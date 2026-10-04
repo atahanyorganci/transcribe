@@ -124,6 +124,12 @@ class Cohere:
         there): the next token's logits `[vocab]`."""
         raise NotImplementedError
 
+    def prompt_logits(self, prompt: list[int]) -> np.ndarray | None:
+        """The whole prompt at offsets 0 to `len(prompt) - 1` in one call, if the package can
+        (version 2): its self-attention keys and values written into the decoder's caches,
+        and the logits after its last token; `None` to step through it."""
+        return None
+
     # Decoding --------------------------------------------------------------------------
 
     def chunks(self, audio: np.ndarray) -> list[tuple[int, int]]:
@@ -138,14 +144,18 @@ class Cohere:
         return prompts[code]
 
     def decode_chunk(self, samples: np.ndarray, prompt: list[int]) -> list[int]:
-        """Greedy decoding of one chunk: the prompt token by token from offset 0, then the
-        best token (the first on ties) until end-of-text or the last decoder position.
+        """Greedy decoding of one chunk: the prompt from offset 0 (at once, or token by
+        token), then the best token (the first on ties) until end-of-text or the last decoder
+        position.
         Returns the generated tokens without end-of-text."""
         self.encode(samples)
-        logits = None
-        for offset, token in enumerate(prompt):
-            logits = self.step(token, offset)
+        logits = self.prompt_logits(prompt)
+        if logits is not None:
             self.stats.decoder_calls += 1
+        else:
+            for offset, token in enumerate(prompt):
+                logits = self.step(token, offset)
+                self.stats.decoder_calls += 1
         tokens = []
         offset = len(prompt)
         while True:

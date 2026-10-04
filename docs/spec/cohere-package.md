@@ -12,8 +12,9 @@ is in [`cohere-decoding.md`](../../packages/model-darwin/docs/spec/cohere-decodi
   `▁` for spaces, 256 byte-fallback pieces (`<0xE3>`), and special tokens (`<|en|>`, …).
 - **Config:**
   - `sample_rate` (16,000), `hop_length` (160), `subsampling` (8);
-  - `coreml_version`: the model signatures below are version 1; readers reject other
-    versions;
+  - `coreml_version`: the model signatures below are version 2; readers also run version
+    1 (no `prompt` model, no `prompt_tokens`: the prompt goes through the decoder token by
+    token) and reject other versions;
   - `dims`: the encoder's `n_mels`, `d_model`, `n_layers`, `n_heads`, `ff_dim`,
     `conv_kernel`, `subsampling_channels`, the decoder's `dec_model`, `dec_layers`,
     `dec_heads`, `dec_ff_dim`, `dec_positions` (1,024) and `vocab_size`;
@@ -23,7 +24,9 @@ is in [`cohere-decoding.md`](../../packages/model-darwin/docs/spec/cohere-decodi
     samples);
   - `eos` (3), `special_tokens` (skipped in text), `prompts` (language → the 10-token
     decoder prompt, with punctuation), `languages`, `default_language` (`en`: the model has
-    no language detection), `no_space_languages` (`ja`, `zh`).
+    no language detection), `no_space_languages` (`ja`, `zh`);
+  - `prompt_tokens` (version 2): the length of every prompt (10), the `prompt` model's
+    input.
 - **Models** (functions `audio_<n>` for every bucket `n`):
   - `frontend` (float32, `cpu`): `(audio [n] f32, length [1] i32) -> (mel [1, n_mels,
     n / 160 + 1] f32, mel_length [1] i32)`: pre-emphasis, centered STFT, the reference's
@@ -38,14 +41,21 @@ is in [`cohere-decoding.md`](../../packages/model-darwin/docs/spec/cohere-decodi
     decoder layer's cross-attention keys and values. T is the bucket's encoder frames;
     every stage's valid length is computed from `mel_length` in one expression
     ([MODELS-L-0007](../../packages/models/docs/lessons/MODELS-L-0007-ane-chained-floor.md)).
+  - `prompt` (6-bit palettes, `ane`; version 2): the decoder over a whole prompt in one
+    call, `(tokens [1, prompt_tokens] i32, cross_k, cross_v [dec_layers, T, dec_model] f16
+    (`encoder_3`'s outputs), cross_mask [1, 1, 1, T] f16) -> (logits [1, vocab] f16, k, v
+    [dec_layers, prompt_tokens, dec_model] f16)`: the logits after the last prompt token and
+    every layer's self-attention keys and values at offsets 0 to `prompt_tokens − 1`, which
+    the caller writes into the decoder's `k_cache` and `v_cache` before stepping on
+    ([REC-0029](../decisions/REC-0029-decoder-caches.md)).
   - `decoder` (6-bit palettes, `ane`), stateful, one token per call: `(token [1, 1] i32,
     offset [1] i32, cross_mask [1, 1, 1, max_frames] f16) -> logits [1, vocab] f16`. States
-    (float16): `k_cache`, `v_cache` `[dec_layers, dec_positions, dec_model]` (written at
-    `offset`, attention causal over `position <= offset`); `cross_k`, `cross_v`
+    (float16): `k_cache`, `v_cache` `[dec_layers, dec_positions, dec_model]` (the token's row
+    written in place at `offset`, attention causal over `position <= offset`); `cross_k`, `cross_v`
     `[dec_layers, max_frames, dec_model]`, which the caller fills from `encoder_3` before
     decoding a chunk. `cross_mask` is 0 for the chunk's valid encoder frames, −10000 for the
     rest. Attention is written out.
-- **Weights:** 6-bit palettes per tensor (encoder segments and decoder), or int8 / float16
+- **Weights:** 6-bit palettes per tensor (encoder segments, prompt and decoder), or int8 / float16
   in `-int8` / `-fp16` packages.
 - **Exporter tests:** `reference.json` next to the package (not part of it) holds the Python
   decoder's transcripts with the package's models on their compute units (`"device":

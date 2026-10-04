@@ -26,7 +26,7 @@ use transcribe_core::{
 use self::model::Model;
 pub use self::{
     config::{Config, Dims},
-    model::COREML_VERSION,
+    model::{COREML_VERSION, COREML_VERSIONS},
 };
 use crate::{
     ComputeUnits, Stats,
@@ -226,16 +226,16 @@ impl Transcriber for Cohere {
     /// of idling, each on its own; decision `REC-0027`).
     fn prepare(&mut self, duration: Duration) -> Result<(), CohereError> {
         let samples = (duration.as_secs_f64() * f64::from(self.config.sample_rate)) as usize;
-        let token = self
+        let prompt = self
             .config
             .prompts
             .get(&self.config.default_language)
-            .and_then(|prompt| prompt.first().copied())
-            .unwrap_or(0);
+            .cloned()
+            .unwrap_or_default();
         self.model
             .get_mut()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .prepare(samples, token)
+            .prepare(samples, &prompt)
     }
 }
 

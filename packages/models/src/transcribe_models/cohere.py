@@ -10,11 +10,18 @@ The package (`docs/spec/cohere-package.md`) has three models:
 * `encoder` (6-bit palettes), same functions: `(mel, mel_length) -> (cross_k, cross_v
   [dec_layers, frames, dec_model] f16)`: the FastConformer encoder (length-masked), the
   decoder's projection of it, and every decoder layer's cross-attention keys and values;
+* `prompt` (Neural Engine), same functions: the decoder over the whole prompt at once,
+  `(tokens [1, prompt_tokens] i32, cross_k, cross_v [dec_layers, frames, dec_model] f16,
+  cross_mask [1, 1, 1, frames] f16) -> (logits [1, vocab] f16, k, v [dec_layers,
+  prompt_tokens, dec_model] f16)`: the last position's logits and the prompt's
+  self-attention keys and values, which the host writes into the decoder's caches; one
+  call instead of one per prompt token (REC-0029);
 * `decoder` (stateful, Neural Engine), one token per call: `(token [1, 1] i32, offset [1] i32,
   cross_mask [1, 1, 1, max_frames] f16) -> logits [1, vocab] f16`, with states `k_cache`,
-  `v_cache` `[dec_layers, dec_positions, dec_model]` (self-attention, written at `offset`)
-  and `cross_k`, `cross_v` `[dec_layers, max_frames, dec_model]` (filled from the encoder
-  once per chunk, frames past the chunk's masked by `cross_mask`).
+  `v_cache` `[dec_layers, dec_positions, dec_model]` (self-attention, the token's row
+  written in place at `offset`) and `cross_k`, `cross_v` `[dec_layers, max_frames,
+  dec_model]` (filled from the encoder once per chunk, frames past the chunk's masked by
+  `cross_mask`).
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from transcribe_models import manifest as manifests
 from transcribe_models import package as cpkg
 from transcribe_models import paths
 from transcribe_models import reference as refs
@@ -40,7 +48,7 @@ from transcribe_models.parakeet import Weights, convert
 from transcribe_models.reference import cohere as rc
 
 # Version of the Core ML models' signatures (`coreml_version` in config.json).
-COREML_VERSION = 1
+COREML_VERSION = 2
 SAMPLE_RATE = 16_000
 N_FFT = 512
 HOP_LENGTH = 160
@@ -306,7 +314,6 @@ class Decoder(Weights):
         x = x + F.embedding(offset, self.p("model.decoder.pos_emb.weight"))[None]
         x = self._ln("model.decoder.embedding_layernorm", x)
         slots = torch.arange(positions)
-        write = (slots == offset).reshape(1, positions, 1).to(x.dtype)
         mask = torch.where(slots <= offset, 0.0, ATTN_MASK).reshape(1, 1, 1, positions)
         for i in range(d.dec_layers):
             b = f"model.decoder.layers.{i}"
@@ -314,8 +321,8 @@ class Decoder(Weights):
             q = self._linear(f"{b}.self_attn.q_proj", h)
             k = self._linear(f"{b}.self_attn.k_proj", h)
             v = self._linear(f"{b}.self_attn.v_proj", h)
-            self.k_cache[i : i + 1] = self.k_cache[i : i + 1] * (1 - write) + k * write
-            self.v_cache[i : i + 1] = self.v_cache[i : i + 1] * (1 - write) + v * write
+            self.k_cache[i : i + 1, offset : offset + 1] = k
+            self.v_cache[i : i + 1, offset : offset + 1] = v
             a = _attention(q, self.k_cache[i : i + 1], self.v_cache[i : i + 1], d.dec_heads, d.dec_model, mask)
             x = x + self._linear(f"{b}.self_attn.o_proj", a)
             h = self._ln(f"{b}.post_attention_layernorm", x)
@@ -326,6 +333,49 @@ class Decoder(Weights):
             x = x + self._linear(f"{b}.mlp.fc2", F.relu(self._linear(f"{b}.mlp.fc1", h)))
         x = self._ln("model.decoder.norm", x)
         return self._linear("proj_out", x)[0]  # [1, vocab]
+
+
+class Prompt(Weights):
+    """The decoder over a prompt of `n` tokens at offsets 0 to `n - 1` in one call, with one
+    chunk's cross-attention keys and values as inputs: `(tokens [1, n], cross_k, cross_v
+    [dec_layers, frames, dec_model], cross_mask [1, 1, 1, frames]) -> (logits [1, vocab],
+    k, v [dec_layers, n, dec_model])`, the last position's logits and every layer's
+    self-attention keys and values, as `Decoder` would leave them in its caches."""
+
+    def __init__(self, sd: dict[str, torch.Tensor], dims: rc.Dims, n: int):
+        super().__init__(sd, ("model.decoder.", "proj_out."), clone=False)
+        self.dims = dims
+        causal = torch.triu(torch.full((n, n), ATTN_MASK), diagonal=1)
+        self.register_buffer("causal", causal.reshape(1, 1, n, n))
+        self.register_buffer("positions", torch.arange(n))
+
+    _ln = Decoder._ln
+    _linear = Decoder._linear
+
+    def forward(self, tokens, cross_k, cross_v, cross_mask):
+        d = self.dims
+        x = F.embedding(tokens, self.p("model.decoder.embed_tokens.weight"))  # [1, n, D]
+        x = x + F.embedding(self.positions, self.p("model.decoder.pos_emb.weight"))[None]
+        x = self._ln("model.decoder.embedding_layernorm", x)
+        ks, vs = [], []
+        for i in range(d.dec_layers):
+            b = f"model.decoder.layers.{i}"
+            h = self._ln(f"{b}.input_layernorm", x)
+            q = self._linear(f"{b}.self_attn.q_proj", h)
+            k = self._linear(f"{b}.self_attn.k_proj", h)
+            v = self._linear(f"{b}.self_attn.v_proj", h)
+            ks.append(k)
+            vs.append(v)
+            a = _attention(q, k, v, d.dec_heads, d.dec_model, self.causal)
+            x = x + self._linear(f"{b}.self_attn.o_proj", a)
+            h = self._ln(f"{b}.post_attention_layernorm", x)
+            q = self._linear(f"{b}.encoder_attn.q_proj", h)
+            a = _attention(q, cross_k[i : i + 1], cross_v[i : i + 1], d.dec_heads, d.dec_model, cross_mask)
+            x = x + self._linear(f"{b}.encoder_attn.o_proj", a)
+            h = self._ln(f"{b}.final_layernorm", x)
+            x = x + self._linear(f"{b}.mlp.fc2", F.relu(self._linear(f"{b}.mlp.fc1", h)))
+        x = self._ln("model.decoder.norm", x[:, -1:])
+        return self._linear("proj_out", x)[0], torch.cat(ks), torch.cat(vs)
 
 
 # Conversion ----------------------------------------------------------------------------
@@ -347,9 +397,12 @@ def segments(dims: rc.Dims) -> list[tuple[int, int]]:
     return [(a, min(a + SEGMENT_LAYERS, dims.n_layers)) for a in range(0, dims.n_layers, SEGMENT_LAYERS)]
 
 
-def convert_models(sd: dict, dims: rc.Dims, filters: np.ndarray, tmp: Path, compression: str = "pal6"):
-    """The models: the front end, the encoder segments `encoder_<k>` and the decoder;
-    `compression` applies to the encoder and the decoder."""
+def convert_models(
+    sd: dict, dims: rc.Dims, filters: np.ndarray, tmp: Path, prompt_tokens: int, compression: str = "pal6"
+):
+    """The models: the front end, the encoder segments `encoder_<k>`, the prompt block for
+    prompts of `prompt_tokens` and the decoder; `compression` applies to the encoder, the
+    prompt and the decoder."""
     i32 = np.int32
     palettes = cpkg.KMeansPalettes(6)
     names = [function_name(n) for n in AUDIO_BUCKETS]
@@ -395,6 +448,37 @@ def convert_models(sd: dict, dims: rc.Dims, filters: np.ndarray, tmp: Path, comp
             del encoder
         multi = cpkg.save_multifunction(functions, tmp / f"encoder_{k}.mlpackage")
         models.append(cpkg.Model(f"encoder_{k}", multi, "ane", names, description))
+    prompts = {}
+    for samples in AUDIO_BUCKETS:
+        t = encoder_frames(samples)
+        cross = (dims.dec_layers, t, dims.dec_model)
+        path = convert(
+            Prompt(sd, dims, prompt_tokens),
+            (
+                torch.zeros(1, prompt_tokens, dtype=torch.int32),
+                torch.zeros(cross),
+                torch.zeros(cross),
+                torch.zeros(1, 1, 1, t),
+            ),
+            [
+                ct.TensorType("tokens", shape=(1, prompt_tokens), dtype=i32),
+                ct.TensorType("cross_k", shape=cross, dtype=np.float16),
+                ct.TensorType("cross_v", shape=cross, dtype=np.float16),
+                ct.TensorType("cross_mask", shape=(1, 1, 1, t), dtype=np.float16),
+            ],
+            [
+                ct.TensorType("logits", dtype=np.float16),
+                ct.TensorType("k", dtype=np.float16),
+                ct.TensorType("v", dtype=np.float16),
+            ],
+            ct.precision.FLOAT16,
+            tmp / f"prompt_{samples}.mlpackage",
+        )
+        prompts[function_name(samples)] = cpkg.compress(
+            path, tmp / f"prompt_{samples}-{compression}.mlpackage", compression, palettes
+        )
+    multi = cpkg.save_multifunction(prompts, tmp / "prompt.mlpackage")
+    models.append(cpkg.Model("prompt", multi, "ane", names, description))
     max_frames = encoder_frames(MAX_CLIP)
     i32t = torch.int32
     example = (torch.zeros(1, 1, dtype=i32t), torch.zeros(1, dtype=i32t), torch.zeros(1, 1, 1, max_frames))
@@ -447,8 +531,15 @@ class Cohere(decode.Cohere):
             for n in self.buckets
         }
         self.decoder = cpkg.load(directory, "decoder", None, units.get("decoder"))
+        # Version 2 packages decode the prompt in one call.
+        self.prompts = {}
+        if "prompt" in manifests.read(directory)["models"]:
+            self.prompts = {
+                n: cpkg.load(directory, "prompt", function_name(n), units.get("prompt")) for n in self.buckets
+            }
         self.state = self.decoder.make_state()
         self.cross_mask = None
+        self.chunk = None
 
     def encode(self, samples: np.ndarray) -> None:
         n = next(b for b in self.buckets if b >= len(samples))
@@ -470,6 +561,21 @@ class Cohere(decode.Cohere):
         mask = np.full((1, 1, 1, max_frames), ATTN_MASK, np.float32)
         mask[..., : valid_frames(len(samples))] = 0.0
         self.cross_mask = mask.astype(np.float16)
+        self.chunk = (n, out["cross_k"], out["cross_v"], self.cross_mask[..., :frames])
+
+    def prompt_logits(self, prompt: list[int]) -> np.ndarray | None:
+        if not self.prompts or len(prompt) != self.config["prompt_tokens"]:
+            return None
+        n, cross_k, cross_v, mask = self.chunk
+        out = self.prompts[n].predict(
+            {"tokens": np.array([prompt], np.int32), "cross_k": cross_k, "cross_v": cross_v, "cross_mask": mask}
+        )
+        d = self.config["dims"]
+        for name, rows in (("k_cache", out["k"]), ("v_cache", out["v"])):
+            full = np.zeros((d["dec_layers"], d["dec_positions"], d["dec_model"]), np.float32)
+            full[:, : len(prompt)] = rows
+            self.state.write_state(name, full)
+        return np.array(out["logits"], dtype=np.float32, copy=True).reshape(-1)
 
     def step(self, token: int, offset: int) -> np.ndarray:
         out = self.decoder.predict(
@@ -520,6 +626,14 @@ class TorchCohere(decode.Cohere):
 # Export ----------------------------------------------------------------------------------
 
 
+def prompt_tokens(prompts: dict[str, list[int]]) -> int:
+    """The length every prompt has (the `prompt` model's input)."""
+    lengths = {len(prompt) for prompt in prompts.values()}
+    if len(lengths) != 1:
+        raise ValueError(f"prompts of several lengths {sorted(lengths)}: the prompt model takes one")
+    return lengths.pop()
+
+
 def package_config(processor, dims: rc.Dims) -> dict:
     """`config.json` of a package."""
     tokenizer = processor.tokenizer
@@ -538,6 +652,8 @@ def package_config(processor, dims: rc.Dims) -> dict:
         "eos": int(tokenizer.eos_token_id),
         "special_tokens": sorted(int(i) for i in tokenizer.all_special_ids),
         "prompts": rc.prompts(processor),
+        # Every language's prompt has this many tokens; the `prompt` model takes them at once.
+        "prompt_tokens": prompt_tokens(rc.prompts(processor)),
         "languages": rc.LANGUAGES,
         "default_language": rc.DEFAULT_LANGUAGE,
         "no_space_languages": rc.NO_SPACE_LANGUAGES,
@@ -680,7 +796,7 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        models = convert_models(sd, dims, rc.mel_filters(processor), tmp, compression)
+        models = convert_models(sd, dims, rc.mel_filters(processor), tmp, config["prompt_tokens"], compression)
         del sd
         vocab = rc.vocabulary_file(processor, tmp / "vocab.sentencepiece")
         manifest = cpkg.write(

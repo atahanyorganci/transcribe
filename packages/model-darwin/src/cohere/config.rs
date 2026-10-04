@@ -13,7 +13,7 @@ pub struct Config {
     /// Feature frames per encoder frame (8: 80 ms).
     pub subsampling: usize,
     /// Version of the Core ML models' signatures; this crate runs
-    /// [`super::COREML_VERSION`].
+    /// [`super::COREML_VERSIONS`].
     pub coreml_version: u32,
     pub dims: Dims,
     /// Encoder input lengths (samples), ascending: the functions `audio_<n>`.
@@ -34,6 +34,9 @@ pub struct Config {
     pub special_tokens: Vec<u32>,
     /// Language -> decoder prompt.
     pub prompts: HashMap<String, Vec<u32>>,
+    /// The length of every prompt, which the `prompt` model takes at once (version 2).
+    #[serde(default)]
+    pub prompt_tokens: Option<usize>,
     /// ISO 639-1 codes of the 14 languages.
     pub languages: Vec<String>,
     /// The language when a request names none (`en`).
