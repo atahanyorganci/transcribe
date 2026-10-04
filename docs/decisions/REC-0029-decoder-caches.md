@@ -47,8 +47,9 @@ token by token: E would save two or three of ~35 steps.
 
 ## Consequences
 
-- Whisper packages re-exported: decoder steps 13–18 % faster (large-v3 not yet measured;
-  its cache is 8× turbo's).
+- Whisper packages re-exported (tiny.en, base.en, small, large-v3-turbo, large-v3; the
+  other sizes still run as version 1): decoder steps 13–18 % faster, and 31 MB less
+  process memory for large-v3's caches.
 - Cohere re-exported: steps 41 % faster, one prompt call instead of ten; its references
   equal the previous ones byte for byte. The prompt functions add 96 MiB to the package
   and 286 MiB of Neural Engine memory while loaded.
@@ -80,6 +81,7 @@ fastest of 2):
 | whisper-base.en | 1.381 → 1.145 | 77 → 70 ms |
 | whisper-small | 3.981 → 3.261 | 236 → 211 ms |
 | whisper-large-v3-turbo | 3.198 → 2.787 | 191 → 177 ms |
+| whisper-large-v3 | 19.112 → 15.669 | 861 → 752 ms |
 
 Profile of a dictation clip before (back to back; `examples/profile`): turbo 254 ms =
 encoder 137 (54 %) + decoder steps 113 (45 %, 35 calls) + sampling 2.3 + the cross-attention
@@ -98,3 +100,7 @@ Profile of a clip with C and E: 160 ms = four encoder segments 64 ms + 33 decode
 92 ms + the prompt call 2.1 ms + front end 1.0 ms. Word error rate (`transcribe-eval`):
 LibriSpeech-20 0.80 %, FLEURS de 4.26 %, fr 9.13 %, es 2.73 %, ja (CER) 2.81 %;
 `main`'s package the same day: de 4.26 %, ja 2.81 % (REC-0020 recorded 3.79 % and 2.60 %).
+
+Whisper large-v3 after D, profile of a dictation clip (back to back): 811 ms = decoder steps
+656 ms (81 %, 15.7 ms each) + encoder 147 ms + the cross-attention hand-over to the decoder's
+state 4.1 ms + sampling 2.7 ms + front end 0.7 ms.
