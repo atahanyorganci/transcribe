@@ -128,6 +128,18 @@ energy per transcription. Measures idle power, then for each clip and package ru
 `bench --loop` (a release build of the example) and samples CPU, GPU and Neural Engine
 power with `powermetrics` (passwordless `sudo`) once it has warmed up; prints ms per
 transcription, mean power per unit, joules per transcription, in total and above idle.
+A directory of clips is transcribed in turn; `--no-boost` turns off the busy CPU core
+(DARWIN-0003) and `--bench PATH` measures another build's `bench`.
+
+### `transcribe-trace`
+
+`transcribe-trace <package> [--audio CLIP|DIR] [--loop SECONDS] [--skip SECONDS] [--boost]
+[--keep PATH]`: where Core ML's time goes inside predictions. Records the Rust `bench --loop`
+with Instruments (`xctrace`, the "Core AI" template), then prints from the trace the Neural
+Engine's hardware time per prediction of every compiled program (`ane-hw-intervals`) and
+the CPU's hottest frames, leaf and anywhere in the stack (`time-profile`), after `--skip`
+seconds of loading. The busy CPU core is off unless `--boost` (it would fill the CPU
+samples). Needs Xcode's command-line tools.
 
 ### `transcribe-publish`
 

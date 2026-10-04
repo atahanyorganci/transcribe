@@ -27,6 +27,7 @@ publish = ["huggingface_hub>=1.33"]
 transcribe-export = "transcribe_models.cli:main"
 transcribe-eval = "transcribe_models.eval.cli:main"
 transcribe-power = "transcribe_models.power:main"
+transcribe-trace = "transcribe_models.trace:main"
 transcribe-publish = "transcribe_models.publish:main"
 
 [build-system]

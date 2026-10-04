@@ -67,6 +67,7 @@ uv run transcribe-eval models/nemotron-3.5-asr-0.6b --set fleurs-ja --language a
 uv run transcribe-eval models/nemotron-3.5-asr-0.6b --latency 0.32 --reference   # streamed in 320 ms chunks
 uv run transcribe-eval models/cohere-transcribe-03-2026 --reference --baseline transformers/cohere-transcribe-03-2026
 uv run transcribe-power models/parakeet-tdt-0.6b-v3   # joules per transcription (sudo powermetrics)
+uv run transcribe-trace models/parakeet-tdt-0.6b-v3   # Neural Engine time per program, CPU hotspots (Instruments)
 
 # Publish packages exported at a clean commit on Hugging Face (yorganci/<model>-<6bit|int8>-coreml),
 # release them in the catalog (yorganci/transcribe-catalog; snapshot: catalog.json), then
