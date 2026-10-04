@@ -22,7 +22,9 @@
 //!
 //! - **Resources and stages:** size (every file of the package); load time (first load in
 //!   the process; the first load of a Neural Engine model in an executable also compiles
-//!   it, lesson `REC-L-0004`); process memory after loading and the process's peak, both
+//!   it, lesson `REC-L-0004`); the slowest warm-up transcription (each clip's first: it
+//!   pays for loading an input length the model hadn't loaded, decision `DARWIN-0004`);
+//!   process memory after loading and the process's peak, both
 //!   for the physical footprint and for the Neural Engine memory the process owns, which
 //!   the footprint doesn't include (`rusage_info_v6`; bench one package per process to
 //!   compare peaks); and, over every clip's fastest run, front-end and encoder ms per
@@ -282,11 +284,14 @@ fn bench(
 
     let mut latency = Vec::new();
     let mut totals = Stats::default();
+    let mut first_run = Duration::ZERO;
     for set in sets {
         let mut times = Vec::new();
         for clip in &set.clips {
             let audio = Audio::new(&clip.samples, 16_000);
+            let start = Instant::now();
             model.transcribe(audio, &options)?;
+            first_run = first_run.max(start.elapsed());
             let mut best: Option<(Duration, Stats)> = None;
             for _ in 0..runs {
                 match prepare {
@@ -329,9 +334,10 @@ fn bench(
     drop(model);
     let per = |d: Duration, n: usize| ms(d) / n.max(1) as f64;
     let resources = format!(
-        "| {name} | {label} | {:.0} | {:.2} | {:.0} / {:.0} | {:.0} / {:.0} | {:.2} | {:.2} | {:.3} | {:.2} | {:.3} |",
+        "| {name} | {label} | {:.0} | {:.2} | {:.0} | {:.0} / {:.0} | {:.0} / {:.0} | {:.2} | {:.2} | {:.3} | {:.2} | {:.3} |",
         mib(size),
         load.as_secs_f64(),
+        ms(first_run),
         mib(loaded.footprint),
         mib(peak.peak_footprint),
         mib(loaded.neural),
@@ -407,8 +413,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let mut resources = vec![
-        "| package | compute units | size MiB | load s | footprint MiB (loaded / peak) | Neural Engine MiB (loaded / peak) | front end ms/window | encoder ms/window | decoder ms/call | decoder calls/token | host ms/call |".to_owned(),
-        "|---|---|---|---|---|---|---|---|---|---|---|".to_owned(),
+        "| package | compute units | size MiB | load s | first run ms (max) | footprint MiB (loaded / peak) | Neural Engine MiB (loaded / peak) | front end ms/window | encoder ms/window | decoder ms/call | decoder calls/token | host ms/call |".to_owned(),
+        "|---|---|---|---|---|---|---|---|---|---|---|---|".to_owned(),
     ];
     let headers: Vec<String> = sets.iter().map(ClipSet::header).collect();
     let mut latency = vec![
