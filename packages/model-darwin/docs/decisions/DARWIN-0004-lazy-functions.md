@@ -89,8 +89,8 @@ The condition: the compile cache holds ~3 GB of programs per executable (REC-L-0
 dropped length that has left it compiles again when needed. Cohere Transcribe (16 Neural
 Engine programs, 4.5 GiB) did: its first transcription at a dropped length took 46 s. So a
 model drops lengths only if its Neural Engine models' files times their functions come to
-at most 3 GiB (`common::lengths_on_demand`): Parakeet v3 1.8 GiB, Whisper large-v3 2.1 GiB,
-turbo 1.5 GiB; Cohere keeps every length (A). Lengths a transcription loaded stay loaded
+at most 3 GiB (`common::lengths_on_demand`): Parakeet v3 1.8 GiB, Whisper large-v3 2.1 GiB
+(2.7 GiB with REC-0031's prompt model), turbo 1.5 GiB (1.6); Cohere keeps every length (A). Lengths a transcription loaded stay loaded
 (D isn't needed: Core ML frees idle functions' Neural Engine memory, and reloading a dropped
 function costs 0.2–0.9 s against 28–48 ms for Core ML's own reload).
 
