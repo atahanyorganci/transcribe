@@ -24,10 +24,11 @@ def read(directory: Path) -> dict:
 
 def files(manifest: dict) -> list[dict]:
     """Every file entry of a package (`path`, `bytes`, `sha256`): config, vocabulary, the
-    models' files and the notices; `manifest.json` itself is not one."""
+    models' files, the weights files and the notices; `manifest.json` itself is not one."""
     entries = [manifest["config"], manifest["vocabulary"]]
     for model in manifest["models"].values():
         entries += model["files"]
+    entries += list(manifest.get("weights", {}).values())
     return entries + manifest.get("notices", [])
 
 

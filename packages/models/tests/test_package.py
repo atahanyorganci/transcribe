@@ -106,6 +106,30 @@ def test_writes_a_package_that_loads(written: tuple[Path, dict]) -> None:
     assert package.size(manifest) == sum(f["bytes"] for m in models.values() for f in m["files"])
 
 
+def test_writes_weights_files(tmp_path: Path) -> None:
+    (tmp_path / "vocab.txt").write_text("hello\n")
+    (tmp_path / "decoder.bin").write_bytes(b"\x01\x02\x03")
+    out = tmp_path / "pkg"
+    manifest = package.write(
+        out,
+        name="scale",
+        architecture="scale",
+        terms=TERMS,
+        source="tests",
+        config={},
+        vocabulary=("test", tmp_path / "vocab.txt"),
+        models=[package.Model("identity", affine(1.0, tmp_path / "identity.mlpackage"), "cpu")],
+        weights=[package.Weights("decoder", "test-int8", tmp_path / "decoder.bin", "test weights")],
+    )
+    entry = manifest["weights"]["decoder"]
+    assert entry["kind"] == "test-int8" and entry["path"] == "weights/decoder.bin" and entry["bytes"] == 3
+    assert entry in manifests.files(manifest)
+    assert manifests.verify(out) == manifest
+    assert (out / "NOTICE").read_text().endswith("- decoder (decoder.bin, read by the runtime): test weights\n")
+    models = sum(f["bytes"] for m in manifest["models"].values() for f in m["files"])
+    assert package.size(manifest) == models + 3
+
+
 def test_rejects_other_formats(written: tuple[Path, dict]) -> None:
     out, manifest = written
     (out / "manifest.json").write_text(json.dumps({**manifest, "format": 2}))

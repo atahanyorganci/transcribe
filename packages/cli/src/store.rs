@@ -221,10 +221,12 @@ impl Drop for Staging {
     }
 }
 
-/// Every file a manifest lists: config, vocabulary, the models' files and the notices.
+/// Every file a manifest lists: config, vocabulary, the models' and weights files and the
+/// notices.
 fn files(manifest: &Manifest) -> Vec<&FileEntry> {
     let mut files = vec![&manifest.config, &manifest.vocabulary.file];
     files.extend(manifest.models.values().flat_map(|m| &m.files));
+    files.extend(manifest.weights.values().map(|w| &w.file));
     files.extend(&manifest.notices);
     files
 }

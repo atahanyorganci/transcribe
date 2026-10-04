@@ -9,7 +9,9 @@
 //! - **vocabulary** (`vocab.<kind>`), e.g. tiktoken ([`Package::vocabulary`]);
 //! - **models** (`coreml/<name>.mlmodelc/…`): compiled Core ML models with their weights,
 //!   each with the compute units the exporter chose and, for multifunction models, their
-//!   functions ([`Package::model`], [`Package::load_model`]).
+//!   functions ([`Package::model`], [`Package::load_model`]);
+//! - **weights** (`weights/<file>`, optional): files the runtime reads itself, e.g. a
+//!   transducer decoder's int8 weights ([`Package::weights`]).
 //!
 //! [`Package::open`] reads and validates the manifest; [`Package::verify`] checks file
 //! hashes, e.g. after a download.
@@ -59,6 +61,14 @@ pub enum PackageError {
     VocabularyKind { expected: String, actual: String },
     #[error("the package has no model `{0}`")]
     MissingModel(String),
+    #[error("the package has no weights `{0}`")]
+    MissingWeights(String),
+    #[error("weights `{name}` are {actual}, expected {expected}")]
+    WeightsKind {
+        name: String,
+        expected: String,
+        actual: String,
+    },
     #[error(transparent)]
     CoreMl(#[from] transcribe_coreml::Error),
 }
@@ -84,6 +94,9 @@ pub struct Manifest {
     pub minimum_macos: String,
     /// Model name (defined by the architecture) -> compiled model.
     pub models: BTreeMap<String, ModelEntry>,
+    /// Weights name (defined by the architecture) -> a file the runtime reads itself.
+    #[serde(default)]
+    pub weights: BTreeMap<String, WeightsEntry>,
     /// Files whose terms require a copy with the weights (e.g. a license), at the package
     /// root.
     #[serde(default)]
@@ -115,6 +128,15 @@ pub struct FileEntry {
     pub bytes: u64,
     /// Lowercase hex.
     pub sha256: String,
+}
+
+/// A weights file of a package, read by the runtime (not Core ML).
+#[derive(Clone, Debug, Deserialize)]
+pub struct WeightsEntry {
+    /// Format of the file, defined with the architecture, e.g. `transducer-int8`.
+    pub kind: String,
+    #[serde(flatten)]
+    pub file: FileEntry,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -223,11 +245,30 @@ impl Package {
         )?)
     }
 
-    /// Every file of the package: config, vocabulary, the models' files and the notices.
+    /// The contents of weights file `name`, which must be of `kind`.
+    pub fn weights(&self, name: &str, kind: &str) -> Result<Vec<u8>, PackageError> {
+        let weights = self
+            .manifest
+            .weights
+            .get(name)
+            .ok_or_else(|| PackageError::MissingWeights(name.to_owned()))?;
+        if weights.kind != kind {
+            return Err(PackageError::WeightsKind {
+                name: name.to_owned(),
+                expected: kind.to_owned(),
+                actual: weights.kind.clone(),
+            });
+        }
+        self.read_checked(&weights.file)
+    }
+
+    /// Every file of the package: config, vocabulary, the models' and weights files and the
+    /// notices.
     pub fn files(&self) -> Vec<&FileEntry> {
         let m = &self.manifest;
         let mut files = vec![&m.config, &m.vocabulary.file];
         files.extend(m.models.values().flat_map(|model| &model.files));
+        files.extend(m.weights.values().map(|weights| &weights.file));
         files.extend(&m.notices);
         files
     }
@@ -329,6 +370,7 @@ fn validate(manifest: &Manifest) -> Result<(), PackageError> {
         }
         files.extend(&model.files);
     }
+    files.extend(manifest.weights.values().map(|weights| &weights.file));
     files.extend(&manifest.notices);
     let mut seen = std::collections::BTreeSet::new();
     for file in files {

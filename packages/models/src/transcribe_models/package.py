@@ -62,6 +62,19 @@ class Model:
     compression: str | None = None
 
 
+@dataclass
+class Weights:
+    """A weights file the runtime reads itself (not a Core ML model), e.g. the transducer
+    decoder's int8 weights (REC-0030): written to `weights/<file name>` and listed under the
+    manifest's `weights`."""
+
+    name: str
+    kind: str
+    file: Path
+    # How the weights changed from the source's, for `NOTICE`.
+    description: str
+
+
 # Weight compression of a converted model: name -> description recorded in the manifest.
 # The encoders are compute-bound on the Neural Engine, so compression shrinks them without
 # changing their speed; a Whisper decoder step reads all its weights, so it gets faster.
@@ -159,7 +172,7 @@ class Terms:
     attribution: str
 
 
-def notice(name: str, terms: Terms, source: str, models: list[Model]) -> str:
+def notice(name: str, terms: Terms, source: str, models: list[Model], weights: list[Weights] = ()) -> str:
     """`NOTICE` of a package: the attribution, the source and license, and how the package
     changed the source weights."""
     changes = (
@@ -171,6 +184,7 @@ def notice(name: str, terms: Terms, source: str, models: list[Model]) -> str:
     lines = [name, "", terms.attribution.strip(), "", f"Source: {source}", f"License: {terms.license} (LICENSE)", ""]
     lines += [textwrap.fill(changes, 88), ""]
     lines += [f"- {model.name}: {model.compression or 'not compressed'}" for model in models]
+    lines += [f"- {w.name} ({w.file.name}, read by the runtime): {w.description}" for w in weights]
     return "\n".join(lines) + "\n"
 
 
@@ -204,11 +218,13 @@ def write(
     config: dict,
     vocabulary: tuple[str, Path],
     models: list[Model],
+    weights: list[Weights] = (),
 ) -> dict:
     """Writes the package to `out` (replaced if present), compiling every model from a
-    canonical spec (`canonicalize`, which changes the converted models in place), and
-    returns its manifest. The license text (`LICENSE`) and `NOTICE` (`notice`) are written to
-    the package root and listed as notices; the manifest records the exporter."""
+    canonical spec (`canonicalize`, which changes the converted models in place), copying
+    `weights` files to `weights/`, and returns its manifest. The license text (`LICENSE`)
+    and `NOTICE` (`notice`) are written to the package root and listed as notices; the
+    manifest records the exporter."""
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     (out / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -230,8 +246,14 @@ def write(
             "compression": model.compression,
             "files": [file_entry(out, p) for p in sorted(compiled.rglob("*")) if p.is_file()],
         }
+    weight_entries = {}
+    for w in weights:
+        path = out / "weights" / w.file.name
+        path.parent.mkdir(exist_ok=True)
+        shutil.copyfile(w.file, path)
+        weight_entries[w.name] = {"kind": w.kind, **file_entry(out, path)}
     shutil.copyfile(LICENSES / terms.text, out / "LICENSE")
-    (out / "NOTICE").write_text(notice(name, terms, source, models), encoding="utf-8")
+    (out / "NOTICE").write_text(notice(name, terms, source, models, weights), encoding="utf-8")
     manifest = {
         "format": FORMAT,
         "name": name,
@@ -244,6 +266,7 @@ def write(
         "coremltools": ct.__version__,
         "minimum_macos": MINIMUM_MACOS,
         "models": entries,
+        **({"weights": weight_entries} if weight_entries else {}),
         "notices": [file_entry(out, out / "LICENSE"), file_entry(out, out / "NOTICE")],
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -251,8 +274,9 @@ def write(
 
 
 def size(manifest: dict) -> int:
-    """Bytes of every file of a package's models."""
-    return sum(f["bytes"] for m in manifest["models"].values() for f in m["files"])
+    """Bytes of every file of a package's models and weights files."""
+    models = sum(f["bytes"] for m in manifest["models"].values() for f in m["files"])
+    return models + sum(w["bytes"] for w in manifest.get("weights", {}).values())
 
 
 class Runner:
