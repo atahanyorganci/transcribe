@@ -76,7 +76,11 @@ fn reproduces_reference_transcripts() {
                     eprintln!("skipping {}: missing", audio.display());
                     continue;
                 }
-                let samples = read_wav(&audio);
+                let mut samples = read_wav(&audio);
+                // A case of the clip's first `seconds` (a window at the shortest length).
+                if let Some(seconds) = case["seconds"].as_f64() {
+                    samples.truncate((seconds * f64::from(SAMPLE_RATE)) as usize);
+                }
                 let timestamps = case["timestamps"].as_bool().unwrap();
                 let options = TranscribeOptions {
                     timestamps,
@@ -86,9 +90,10 @@ fn reproduces_reference_transcripts() {
                     .transcribe(Audio::new(&samples, SAMPLE_RATE), &options)
                     .unwrap();
                 let name = format!(
-                    "{}, {} (timestamps: {timestamps}, short windows: {short_windows})",
+                    "{}, {} ({:?} s, timestamps: {timestamps}, short windows: {short_windows})",
                     model.display(),
-                    audio.display()
+                    audio.display(),
+                    case["seconds"].as_f64(),
                 );
                 assert_eq!(
                     transcript.language.as_deref(),

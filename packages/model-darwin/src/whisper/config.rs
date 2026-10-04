@@ -15,6 +15,13 @@ pub struct Config {
     /// 1): `dims.n_text_ctx`.
     #[serde(default)]
     pub decoder_positions: Option<usize>,
+    /// Tokens of the `prompt` model's block (version 3, multilingual packages: 3,
+    /// `<|startoftranscript|>`, language, task; decision `REC-0031`); `None` without one.
+    #[serde(default)]
+    pub prompt_tokens: Option<usize>,
+    /// The encoder length (samples) the `prompt` model takes: the shortest.
+    #[serde(default)]
+    pub prompt_samples: Option<usize>,
     /// Encoder input lengths (samples) the package has, ascending; the last is
     /// `chunk_samples` (30 s). Only large-v3 and large-v3-turbo have shorter ones
     /// (decision `REC-0016`).

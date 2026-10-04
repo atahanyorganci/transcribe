@@ -1,7 +1,8 @@
 """OpenAI Whisper: PyTorch modules for coremltools (built on openai-whisper's), the export
 of Whisper packages, and `Whisper`, the Python twin of the Rust decoder.
 
-The package (`docs/spec/whisper-package.md`, Core ML models) has three models:
+The package (`docs/spec/whisper-package.md`, Core ML models) has three models, and a fourth
+on multilingual checkpoints:
 
 * `frontend` (float32, CPU), one function per encoder window `audio_<samples>` (10, 20 and
   30 s): `audio [n] -> mel [1, n_mels, n / 160]`, `whisper.log_mel_spectrogram` with the
@@ -15,7 +16,18 @@ The package (`docs/spec/whisper-package.md`, Core ML models) has three models:
   decoder_positions, n_text_state]` (the token's keys and values written in place at
   `offset`) and `cross_k`, `cross_v` `[n_text_layer, n_audio_ctx, n_text_state]`, which the
   host fills from the encoder once per window. `cross_mask` is 0 for the window's frames
-  and -10000 for the rest of the state.
+  and -10000 for the rest of the state;
+* `prompt` (multilingual checkpoints; float16, the decoder's 6-bit weights, Neural Engine),
+  stateless, for the shortest encoder length (`prompt_samples`: 10 s for large-v3 and
+  large-v3-turbo, 30 s for the others): the decoder over the prompt's first
+  `PROMPT_TOKENS` tokens (start of transcript, language, task) in one call, `(tokens [1, 3]
+  i32, cross_k, cross_v [n_text_layer, frames, n_text_state] f16) -> (logits [3, n_vocab]
+  f16, k, v [n_text_layer, 3, n_text_state] f16)`, every position's logits and the keys and
+  values the decoder would leave in its caches. The hosts pass the encoder's outputs as its
+  inputs and write `k` and `v` into the caches: three calls of a 15.7 ms large-v3 step
+  become one of 13.7 ms (REC-0031). One length only: each function holds its own copy of
+  the decoder's weights on the Neural Engine; over all 1,500 positions (padded inputs) the
+  call took 34.8 ms.
 
 The self-attention caches hold `DECODER_POSITIONS` (256) positions, not `n_text_ctx` (448):
 a window decodes at most `max_tokens` (224) after a prompt of at most 4 tokens. Writing the
@@ -45,13 +57,20 @@ import torch
 import torch.nn.functional as F
 import whisper
 
+from transcribe_models import manifest as manifests
 from transcribe_models import package as cpkg
 from transcribe_models import paths
 from transcribe_models import reference as refs
 from transcribe_models.decode import whisper as dw
 from transcribe_models.reference import whisper as rw
 
-COREML_VERSION = 2
+# 3: multilingual packages add the `prompt` model (REC-0031); 2: in-place caches of
+# `DECODER_POSITIONS` (REC-0029).
+COREML_VERSION = 3
+# Tokens the prompt model takes: start of transcript, language and task.
+PROMPT_TOKENS = 3
+# Seconds of the reference clip in the short-window reference case: one window at 10 s.
+SHORT_CASE_SECONDS = 8.0
 # Positions of the decoder's self-attention caches: the longest prompt (4 tokens:
 # start of transcript, language, task, no timestamps) and `max_tokens` (224).
 DECODER_POSITIONS = 256
@@ -182,6 +201,38 @@ class Decoder(torch.nn.Module):
         return dec.ln(x)[0] @ dec.token_embedding.weight.T  # [1, n_vocab]
 
 
+class Prompt(torch.nn.Module):
+    """openai-whisper's `TextDecoder` over `n` tokens at offsets 0 to n - 1 in one call, with
+    one encoder length's cross-attention keys and values as inputs (every frame valid):
+    `(tokens [1, n], cross_k, cross_v [layers, frames, d]) -> (logits [n, n_vocab], k, v
+    [layers, n, d])`: every position's logits (the first picks the language and gives the
+    no-speech probability) and the keys and values `Decoder` would leave in its caches."""
+
+    def __init__(self, model: whisper.Whisper, n: int):
+        super().__init__()
+        d = model.dims
+        self.decoder = model.decoder
+        self.heads, self.d, self.n = d.n_text_head, d.n_text_state, n
+        causal = torch.triu(torch.full((n, n), ATTN_MASK), diagonal=1)
+        self.register_buffer("causal", causal.reshape(1, 1, n, n))
+
+    def forward(self, tokens, cross_k, cross_v):
+        dec = self.decoder
+        x = dec.token_embedding(tokens) + dec.positional_embedding[: self.n][None]  # [1, n, D]
+        ks, vs = [], []
+        for i, block in enumerate(dec.blocks):
+            h = block.attn_ln(x)
+            q, k, v = block.attn.query(h), block.attn.key(h), block.attn.value(h)
+            ks.append(k)
+            vs.append(v)
+            x = x + block.attn.out(_attention(q, k, v, self.heads, self.d, self.causal))
+            q = block.cross_attn.query(block.cross_attn_ln(x))
+            a = _attention(q, cross_k[i : i + 1], cross_v[i : i + 1], self.heads, self.d)
+            x = x + block.cross_attn.out(a)
+            x = x + block.mlp(block.mlp_ln(x))
+        return dec.ln(x)[0] @ dec.token_embedding.weight.T, torch.cat(ks), torch.cat(vs)
+
+
 # Conversion ----------------------------------------------------------------------------
 
 
@@ -267,11 +318,34 @@ def convert_models(
     decoder = cpkg.compress(decoder, tmp / f"decoder-{compression}.mlpackage", compression, palettes)
     names = list(frontends)
     description = cpkg.COMPRESSION[compression]
-    return [
+    models = [
         cpkg.Model("frontend", cpkg.save_multifunction(frontends, tmp / "frontend.mlpackage"), "cpu", names),
         cpkg.Model("encoder", cpkg.save_multifunction(encoders, tmp / "encoder.mlpackage"), "ane", names, description),
         cpkg.Model("decoder", decoder, "ane", compression=description),
     ]
+    if reference.is_multilingual:
+        n = PROMPT_TOKENS
+        window = (d.n_text_layer, buckets[0] // HOP_LENGTH // 2, d.n_text_state)  # the shortest length
+        example = (torch.zeros(1, n, dtype=i32), torch.zeros(window), torch.zeros(window))
+        prompt = _convert(
+            _exported(Prompt(reference, n), example),
+            [
+                ct.TensorType("tokens", shape=(1, n), dtype=np.int32),
+                ct.TensorType("cross_k", shape=window, dtype=np.float16),
+                ct.TensorType("cross_v", shape=window, dtype=np.float16),
+            ],
+            [
+                ct.TensorType("logits", dtype=np.float16),
+                ct.TensorType("k", dtype=np.float16),
+                ct.TensorType("v", dtype=np.float16),
+            ],
+            ct.precision.FLOAT16,
+            tmp / "prompt.mlpackage",
+        )
+        # The decoder's palettes (`palettes` caches them by tensor): the same weights.
+        prompt = cpkg.compress(prompt, tmp / f"prompt-{compression}.mlpackage", compression, palettes)
+        models.append(cpkg.Model("prompt", prompt, "ane", compression=description))
+    return models
 
 
 # Python twin of the Rust decoder -------------------------------------------------------
@@ -279,8 +353,9 @@ def convert_models(
 
 class Whisper(dw.Whisper):
     """A Whisper package: the decoding of `decode.whisper.Whisper` with the package's Core ML
-    models, one token per decoder call. `encode` writes the window's cross-attention keys
-    and values into the decoder's state and returns the window's cross-attention mask."""
+    models, one token per decoder call and the prompt in one call where the package has a
+    `prompt` model. `encode` writes the window's cross-attention keys and values into the
+    decoder's state and returns the window's cross-attention mask."""
 
     def __init__(self, directory: Path, short_windows: bool = True, compute_units: dict[str, str] | None = None):
         super().__init__(directory, short_windows)
@@ -293,6 +368,9 @@ class Whisper(dw.Whisper):
         }
         self.decoder = cpkg.load(directory, "decoder", None, units.get("decoder"))
         self.state = self.decoder.make_state()
+        has_prompt = "prompt" in manifests.read(directory)["models"] and self.config.get("prompt_tokens")
+        self.prompt_model = cpkg.load(directory, "prompt", None, units.get("prompt")) if has_prompt else None
+        self.encoded = None  # (encoder length, cross_k, cross_v) of the window, for the prompt model
 
     def encode(self, window: np.ndarray) -> np.ndarray:
         n = min((b for b in self.buckets if b >= len(window)), default=self.config["chunk_samples"])
@@ -307,6 +385,7 @@ class Whisper(dw.Whisper):
             full = np.zeros((d["n_text_layer"], d["n_audio_ctx"], d["n_text_state"]), np.float32)
             full[:, :frames] = out[name]
             self.state.write_state(name, full)
+        self.encoded = (n, np.asarray(out["cross_k"], np.float16), np.asarray(out["cross_v"], np.float16))
         mask = np.full((1, 1, 1, d["n_audio_ctx"]), ATTN_MASK, np.float32)
         mask[..., :frames] = 0.0
         return mask
@@ -322,6 +401,27 @@ class Whisper(dw.Whisper):
             state=self.state,
         )
         return np.array(out["logits"], dtype=np.float32, copy=True).reshape(-1)
+
+    def prompt_block(self, tokens: list[int], cross_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        """The prompt model on the window's encoder outputs if the window was encoded at the
+        prompt model's length (`prompt_samples`), as the Rust decoder runs it; its keys and
+        values written into the decoder's caches. None otherwise."""
+        if self.prompt_model is None:
+            return None
+        if self.encoded[0] != self.config.get("prompt_samples"):
+            return None  # the window wasn't encoded at the prompt model's length
+        _, cross_k, cross_v = self.encoded
+        out = self.prompt_model.predict(
+            {"tokens": np.array([tokens], np.int32), "cross_k": cross_k, "cross_v": cross_v}
+        )
+        d = self.dims
+        for name, rows in (("k_cache", out["k"]), ("v_cache", out["v"])):
+            # Rows past the prompt are stale and masked, as in the Rust decoder's caches.
+            full = np.asarray(self.state.read_state(name), np.float32).copy()
+            full[:, : len(tokens)] = rows
+            self.state.write_state(name, full)
+        logits = np.array(out["logits"], dtype=np.float32, copy=True).reshape(len(tokens), d["n_vocab"])
+        return logits[0], logits[-1]
 
 
 # Export ----------------------------------------------------------------------------------
@@ -383,24 +483,32 @@ def verify(out: Path, name: str) -> None:
 def reference_cases(out: Path) -> dict:
     """`reference.json`: transcripts by the Python twin (Core ML, the package's compute
     units): the reference clip without and with timestamps, with 30 s windows and, if the
-    package has shorter encoder lengths, with short windows; the long-form clip with
-    timestamps in the last of those modes (the default)."""
+    package has shorter encoder lengths, with short windows, then also its first
+    `SHORT_CASE_SECONDS` without timestamps (a window at the shortest length, which the
+    prompt model takes); the long-form clip with timestamps in the last of those modes (the
+    default)."""
     root = paths.repo_root()
     results = []
     config = json.loads((out / "config.json").read_text())
     modes = (False, True) if len(config["audio_buckets"]) > 1 else (False,)
     for short_windows in modes:
         exported = Whisper(out, short_windows=short_windows)
-        cases = [(refs.REFERENCE_AUDIO, False), (refs.REFERENCE_AUDIO, True)]
+        cases = [(refs.REFERENCE_AUDIO, False, None), (refs.REFERENCE_AUDIO, True, None)]
+        if short_windows:
+            cases.append((refs.REFERENCE_AUDIO, False, SHORT_CASE_SECONDS))
         if short_windows == modes[-1] and (root / refs.LONG_AUDIO).exists():
-            cases.append((refs.LONG_AUDIO, True))
-        for audio_path, timestamps in cases:
-            transcript = exported.transcribe(refs.read_wav(root / audio_path), timestamps=timestamps)
+            cases.append((refs.LONG_AUDIO, True, None))
+        for audio_path, timestamps, seconds in cases:
+            audio = refs.read_wav(root / audio_path)
+            if seconds is not None:
+                audio = audio[: int(seconds * SAMPLE_RATE)]
+            transcript = exported.transcribe(audio, timestamps=timestamps)
             results.append(
                 {
                     "device": "coreml",
                     "short_windows": short_windows,
                     "audio": audio_path,
+                    **({"seconds": seconds} if seconds is not None else {}),
                     "timestamps": timestamps,
                     "language": transcript.language,
                     "text": transcript.text,
@@ -445,6 +553,7 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
             "chunk_samples": CHUNK_SAMPLES,
             "coreml_version": COREML_VERSION,
             "decoder_positions": DECODER_POSITIONS,
+            **({"prompt_tokens": PROMPT_TOKENS, "prompt_samples": buckets[0]} if reference.is_multilingual else {}),
             "audio_buckets": list(buckets),
             "dims": dataclasses.asdict(reference.dims),
             **rw.decoding_config(reference),

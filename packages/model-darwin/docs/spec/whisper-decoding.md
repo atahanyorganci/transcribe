@@ -31,11 +31,17 @@ same rules step for step, and the Rust tests reproduce its transcripts token for
      a window attends to is written in that window first, and stale cross frames are
      masked.
 2. **Prompt.** `<|startoftranscript|>`, then on multilingual models the language and the
-   task token, then `<|notimestamps|>` unless timestamps are on, decoded token by token
-   from offset 0.
+   task token, then `<|notimestamps|>` unless timestamps are on, from offset 0. With a
+   `prompt` model (version 3, multilingual) and a window encoded at `prompt_samples`, its
+   first `prompt_tokens` tokens (start of transcript, language, task) are decoded in one
+   call, the rest token by token; otherwise every token is a decoder step.
    - Without a language, the most likely language token among `config.languages` in the
      `<|startoftranscript|>` logits is chosen (ties go to the last code in sorted order),
-     then the rest of the prompt follows.
+     then the rest of the prompt follows. With a `prompt` model, the block first assumes
+     English: its first position doesn't see the later tokens, so its logits are the
+     `<|startoftranscript|>` logits; if they pick another language, the block runs again
+     with it (only its last position's logits replace the first call's)
+     ([REC-0031](../../../../docs/decisions/REC-0031-whisper-prompt.md)).
    - The `<|startoftranscript|>` logits also give the no-speech probability: softmax at
      `tokens.no_speech`, in float64.
 3. **Sample.** On the host, in float64: the last logits (float16 from the decoder) plus the

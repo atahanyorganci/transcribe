@@ -29,11 +29,13 @@ use crate::{
 };
 
 /// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
-pub const COREML_VERSION: u32 = 2;
+pub const COREML_VERSION: u32 = 3;
 /// Versions this crate runs: 1 (self-attention caches of `n_text_ctx` positions, blended
-/// with a one-hot mask) and 2 (`decoder_positions`, written in place, decision `REC-0029`);
-/// the signatures are the same.
-pub const COREML_VERSIONS: &[u32] = &[1, COREML_VERSION];
+/// with a one-hot mask), 2 (`decoder_positions`, written in place, decision `REC-0029`) and
+/// 3 (multilingual packages add a `prompt` model, decision `REC-0031`).
+pub const COREML_VERSIONS: &[u32] = &[1, 2, COREML_VERSION];
+/// The language a prompt block assumes when it has to detect one (`REC-0031`).
+const GUESSED_LANGUAGE: &str = "en";
 /// Additive attention mask of the cross-attention frames past the window.
 const ATTN_MASK: f32 = -10_000.0;
 /// `max_initial_timestamp` (1 s) in timestamp steps of 20 ms.
@@ -78,6 +80,12 @@ pub(super) struct Model {
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
+    /// The prompt block (version 3, multilingual), for windows encoded at
+    /// `config.prompt_samples`.
+    prompt: Option<CoreMlModel>,
+    /// The last window's encoder length (samples) and cross-attention keys and values
+    /// (Core ML's arrays, passed on to the prompt block without copying).
+    encoded: Option<(usize, MultiArray, MultiArray)>,
     state: State,
     /// `[n_vocab]` logit bias: `-inf` for suppressed tokens, 0 elsewhere.
     suppress: Vec<f64>,
@@ -299,6 +307,12 @@ impl Model {
             .collect::<Result<Vec<_>, WhisperError>>()?;
         let decoder = package.load_model("decoder", None, units)?;
         let state = decoder.new_state();
+        let prompt = match (config.prompt_tokens, config.prompt_samples) {
+            (Some(_), Some(_)) if config.coreml_version >= 3 => {
+                Some(package.load_model("prompt", None, units)?)
+            }
+            _ => None,
+        };
         let n_vocab = config.dims.n_vocab;
         let bias = |tokens: &[&[u32]]| {
             let mut values = vec![0f64; n_vocab];
@@ -320,6 +334,8 @@ impl Model {
             units,
             buckets,
             decoder,
+            prompt,
+            encoded: None,
             state,
             config,
             stats: Stats::default(),
@@ -336,6 +352,7 @@ impl Model {
             // and load again when a window or `prepare` needs them (DARWIN-0004).
             for k in (0..model.buckets.len()).rev() {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
+                model.warm_prompt()?;
                 model.step(model.config.tokens.sot, 0)?;
                 if k > 0 && on_demand {
                     model.buckets[k].models.unload();
@@ -373,11 +390,11 @@ impl Model {
             models.encoder.predict(&[("mel", &mel)])
         })?;
         let handover = guard("encoder.handover");
-        let cross_k = out.get("cross_k")?;
+        let (cross_k, cross_v) = (out.get("cross_k")?, out.get("cross_v")?);
         let frames = cross_k.shape().get(1).copied().unwrap_or(0);
         self.state.copy_region_from("cross_k", &cross_k)?;
-        self.state
-            .copy_region_from("cross_v", &out.get("cross_v")?)?;
+        self.state.copy_region_from("cross_v", &cross_v)?;
+        self.encoded = Some((samples, cross_k, cross_v));
         let ctx = self.config.dims.n_audio_ctx;
         let mask: Vec<F16> = (0..ctx)
             .map(|i| F16::from_f32(if i < frames { 0.0 } else { ATTN_MASK }))
@@ -431,10 +448,65 @@ impl Model {
         Ok(())
     }
 
-    /// Encodes `samples` of silence at the encoder length that holds them and runs one
-    /// decoder step.
+    /// The prompt block's tokens if the package has a prompt model and the last window was
+    /// encoded at its length.
+    fn block_tokens(&self) -> Option<usize> {
+        let samples = self.encoded.as_ref().map(|(samples, ..)| *samples);
+        self.config.prompt_tokens.filter(|_| {
+            self.prompt.is_some()
+                && self.config.multilingual
+                && samples.is_some()
+                && samples == self.config.prompt_samples
+        })
+    }
+
+    /// The prompt block (version 3): `prompt` at offsets 0 to `prompt.len() - 1` in one call
+    /// against the last window's encoder outputs, its keys and values written into the
+    /// decoder's caches. The logits of the last position go into [`Model::logits`], the
+    /// first position's (after `<|startoftranscript|>`) into `first`.
+    fn prompt_block(&mut self, prompt: &[u32], first: &mut Vec<f32>) -> Result<(), WhisperError> {
+        let (Some(model), Some((_, cross_k, cross_v))) = (&self.prompt, &self.encoded) else {
+            return Err(WhisperError::Unsupported("no prompt model".into()));
+        };
+        let tokens = span("decoder.input", || {
+            let tokens: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
+            MultiArray::from_slice(&tokens, &[1, prompt.len()])
+        })?;
+        let inputs = [
+            ("tokens", &tokens),
+            ("cross_k", cross_k),
+            ("cross_v", cross_v),
+        ];
+        let out = self
+            .stats
+            .decoder_call(|| span("decoder.prompt", || model.predict(&inputs)))?;
+        span("decoder.output", || {
+            self.state.copy_region_from("k_cache", &out.get("k")?)?;
+            self.state.copy_region_from("v_cache", &out.get("v")?)?;
+            out.get("logits")?.read_f32_into(&mut self.logits)?;
+            let vocab = self.config.dims.n_vocab;
+            first.clear();
+            first.extend_from_slice(&self.logits[..vocab]);
+            self.logits.drain(..(prompt.len() - 1) * vocab);
+            Ok::<_, WhisperError>(())
+        })
+    }
+
+    /// Runs the prompt block once if it applies to the last window (its first prediction
+    /// sets it up).
+    fn warm_prompt(&mut self) -> Result<(), WhisperError> {
+        if let Some(n) = self.block_tokens() {
+            let prompt = super::prompt(&self.config, GUESSED_LANGUAGE, Task::Transcribe, true);
+            self.prompt_block(&prompt[..n], &mut Vec::new())?;
+        }
+        Ok(())
+    }
+
+    /// Encodes `samples` of silence at the encoder length that holds them and runs the
+    /// prompt block (if the package has one) and one decoder step.
     pub(super) fn prepare(&mut self, samples: usize) -> Result<(), WhisperError> {
         self.encode(&vec![0.0; samples.max(1)])?;
+        self.warm_prompt()?;
         self.step(self.config.tokens.sot, 0)
     }
 
@@ -458,9 +530,9 @@ impl Model {
         Ok(output)
     }
 
-    /// Prompts token by token (detecting the language from the `<|startoftranscript|>`
-    /// logits on multilingual models without a `language`), then decodes greedily with
-    /// [`sample`].
+    /// Prompts (in one call with a prompt block, else token by token; the
+    /// `<|startoftranscript|>` logits detect the language on multilingual models without a
+    /// `language`), then decodes greedily with [`sample`].
     fn decode(
         &mut self,
         language: Option<String>,
@@ -469,16 +541,48 @@ impl Model {
         timestamps: bool,
     ) -> Result<WindowOutput, WhisperError> {
         let tokens = self.config.tokens;
-        self.step(tokens.sot, 0)?;
-        let first = self.logits.clone();
-        let language = match language {
-            None if self.config.multilingual => super::best_language(&self.config, &first),
-            language => language.unwrap_or_else(|| "en".to_owned()),
+        let (language, prompt, first) = match self.block_tokens() {
+            // One call for the block (`REC-0031`). Detecting the language, the block assumes
+            // `GUESSED_LANGUAGE`: its first position doesn't see the later tokens, so its
+            // logits are `<|startoftranscript|>`'s, and the block runs again if they pick
+            // another language.
+            Some(n) => {
+                let guess = language
+                    .clone()
+                    .unwrap_or_else(|| GUESSED_LANGUAGE.to_owned());
+                let mut prompt = super::prompt(&self.config, &guess, task, timestamps);
+                let mut first = Vec::new();
+                self.prompt_block(&prompt[..n], &mut first)?;
+                let language = match language {
+                    Some(language) => language,
+                    None => {
+                        let detected = super::best_language(&self.config, &first);
+                        if detected != guess {
+                            prompt = super::prompt(&self.config, &detected, task, timestamps);
+                            self.prompt_block(&prompt[..n], &mut Vec::new())?;
+                        }
+                        detected
+                    }
+                };
+                for (offset, &token) in prompt.iter().enumerate().skip(n) {
+                    self.step(token, offset)?;
+                }
+                (language, prompt, first)
+            }
+            None => {
+                self.step(tokens.sot, 0)?;
+                let first = self.logits.clone();
+                let language = match language {
+                    None if self.config.multilingual => super::best_language(&self.config, &first),
+                    language => language.unwrap_or_else(|| "en".to_owned()),
+                };
+                let prompt = super::prompt(&self.config, &language, task, timestamps);
+                for (offset, &token) in prompt.iter().enumerate().skip(1) {
+                    self.step(token, offset)?;
+                }
+                (language, prompt, first)
+            }
         };
-        let prompt = super::prompt(&self.config, &language, task, timestamps);
-        for (offset, &token) in prompt.iter().enumerate().skip(1) {
-            self.step(token, offset)?;
-        }
         self.scores.clear();
         self.scores.extend(first.iter().map(|&l| f64::from(l)));
         let no_speech_prob =

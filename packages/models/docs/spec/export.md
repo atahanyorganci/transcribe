@@ -89,6 +89,7 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   | Transducer decoder steps (Parakeet, cache-aware RNN-T) | — | int8 per row, the duration rows float32 (`weights.decoder`) | the runtime's CPU, natively |
   | Cohere decoder (stateful) | float16 | `--compression` | `ane` |
   | Whisper decoder | float16 | `--compression` (default 6-bit palettes) | `ane` |
+  | Whisper prompt model (multilingual) | float16 | as the decoder (its palettes) | `ane` |
 
 - **Compression** (`--compression`, `package.compress`) of Whisper's encoder and decoder
   and of Parakeet's and the cache-aware models' encoders, and of Cohere's encoder segments and decoder; weights below 2,048 values (norms, biases) stay float16. The

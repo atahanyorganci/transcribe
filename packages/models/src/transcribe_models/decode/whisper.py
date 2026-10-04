@@ -185,6 +185,10 @@ def sample(
     return token, float(scores[token] - _logsumexp(scores))
 
 
+# The language a prompt block assumes when it has to detect one (REC-0031).
+GUESSED_LANGUAGE = "en"
+
+
 class Whisper:
     """A Whisper package's decoding. Subclasses load the models and implement `encode` (one
     window) and `step` (one token)."""
@@ -224,6 +228,12 @@ class Whisper:
         logits, `[n_vocab]` float32."""
         raise NotImplementedError
 
+    def prompt_block(self, tokens: list[int], cross) -> tuple[np.ndarray, np.ndarray] | None:
+        """Decodes `tokens` at offsets 0 to len - 1 in one call (packages with a prompt model,
+        `config["prompt_tokens"]` long); returns the logits of the first and the last position,
+        or None without a prompt model."""
+        return None
+
     # Decoding --------------------------------------------------------------------------
 
     def best_language(self, logits: np.ndarray) -> str:
@@ -252,18 +262,36 @@ class Whisper:
         timestamps: bool = False,
         margins: bool = False,
     ) -> Window:
-        """Prompts token by token (on a multilingual model without a `language`, the
-        `<|startoftranscript|>` logits pick it), then decodes greedily with `sample`
-        (`SuppressTokens`, `SuppressBlank`, and `ApplyTimestampRules` if `timestamps`)."""
-        sot = self.tokens["sot"]
-        first = self.step(sot, 0, cross)
-        if language is None and self.multilingual:
-            language = self.best_language(first)
-        language = language or "en"
-        prompt = self.prompt(language, task, timestamps)
-        logits = first
-        for offset, token in enumerate(prompt[1:], 1):
-            logits = self.step(token, offset, cross)
+        """Prompts (in one call with a prompt block, else token by token; on a multilingual
+        model without a `language`, the `<|startoftranscript|>` logits pick it), then decodes
+        greedily with `sample` (`SuppressTokens`, `SuppressBlank`, and `ApplyTimestampRules`
+        if `timestamps`)."""
+        n = self.config.get("prompt_tokens") if self.multilingual else None
+        guess = language or GUESSED_LANGUAGE
+        prompt = self.prompt(guess, task, timestamps)
+        block = self.prompt_block(prompt[:n], cross) if n else None
+        if block is not None:
+            # REC-0031: detecting the language, the block assumes `GUESSED_LANGUAGE`; its first
+            # position doesn't see the later tokens, so its logits are those of
+            # `<|startoftranscript|>`, and the block runs again if they pick another language.
+            first, logits = block
+            if language is None:
+                language = self.best_language(first)
+                if language != guess:
+                    prompt = self.prompt(language, task, timestamps)
+                    _, logits = self.prompt_block(prompt[:n], cross)
+            for offset, token in enumerate(prompt[n:], n):
+                logits = self.step(token, offset, cross)
+        else:
+            sot = self.tokens["sot"]
+            first = self.step(sot, 0, cross)
+            if language is None and self.multilingual:
+                language = self.best_language(first)
+            language = language or "en"
+            prompt = self.prompt(language, task, timestamps)
+            logits = first
+            for offset, token in enumerate(prompt[1:], 1):
+                logits = self.step(token, offset, cross)
         window = Window(language=language, tokens=[])
         e = np.exp(first.astype(np.float64) - first.max())
         window.no_speech_prob = float(e[self.tokens["no_speech"]] / e.sum())

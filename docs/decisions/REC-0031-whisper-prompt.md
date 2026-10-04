@@ -1,6 +1,6 @@
 ---
 id: REC-0031
-status: open
+status: proposed
 provenance:
   - branch perf/investigation, 2026-10-03 (spikes/whisper-prompt, spikes/lazy-functions, examples/calls)
   - docs/decisions/REC-0029-decoder-caches.md (Cohere's prompt model)
@@ -8,7 +8,7 @@ supersedes: []
 superseded-by: []
 ---
 
-# REC-0031: Whisper decodes a window's prompt in one call of a stateless prompt model, as Cohere does
+# REC-0031: Multilingual Whisper packages decode a window's prompt in one call of a stateless prompt model for the shortest encoder length
 
 ## Question
 
@@ -82,20 +82,63 @@ Times: `examples/calls`, median, two runs agreeing within 0.1 ms. Memory:
 
 ## Decision
 
-Open. B (or C) holds the transcripts and saves 33 ms per large-v3 window, but it buys 4 % of
-large-v3's time with 52 % more package (575 MB) and 575 MiB more Neural Engine memory per
-loaded length, because the prompt model can't share the decoder's weights; turbo's case is
-cheaper (114 MB) for 3 %. Before deciding: whether one multifunction model can hold the
-stateful decoder and the stateless prompt functions, which would store the weights once on
-disk (MODELS-L-0006 saw models whose functions all had states fail to load; one stateful
-function among stateless ones is untested; the Neural Engine copy remains either way); and
-the lazy loading of DARWIN-0004, which keeps only one length's prompt function loaded.
+**C, with B's model for the shortest encoder length only** (`coreml_version` 3, multilingual
+packages): a stateless `prompt` model, one function for `prompt_samples` (10 s for
+large-v3 and large-v3-turbo, 30 s for the others), takes the window's encoder outputs as
+they are and returns the logits of the three prompt positions and their keys and values,
+which the host writes into the decoder's caches; the prompt model has the decoder's 6-bit
+palettes. Detecting the language, the block assumes English and runs again if the
+`<|startoftranscript|>` logits of its first position pick another language. Windows at
+other lengths, and English-only packages, prompt token by token.
+
+One length because each function holds its own copy of the decoder's weights on the Neural
+Engine (large-v3: 575 MiB), and three would put large-v3 past the compile cache's 3 GB
+(DARWIN-0004: it would keep every length loaded). Not one function over all 1,500 audio
+positions: it was built first and measured, and the padded inputs (2 × 123 MB for large-v3)
+made the call 34.8 ms against the three steps' 47, plus the copy into them; a stateful
+model's two buffers can't be passed to another model without copies either (Core ML's lock
+on a state's buffers isn't recursive: lending the second inside the first aborts).
 
 ## Consequences
 
-- With B, Whisper packages gain a `prompt` model (or functions) per encoder length and a
-  config field for the prompt length, a `coreml_version` bump, and the Python twin a prompt
-  hook, as Cohere's (REC-0029).
-- English-only sizes gain nothing with timestamps (a one-token prompt).
-- A 30 s window's prompt model takes 30 s of cross-attention keys and values as inputs
-  (large-v3 245 MB); the spike measured the 10 s length only.
+- Multilingual Whisper packages gain a `prompt` model and `prompt_tokens`, `prompt_samples`
+  in the config (`coreml_version` 3; readers still run versions 1 and 2): small,
+  large-v3-turbo and large-v3 are re-exported; base and medium stay version 1 until they are.
+- Dictation clips at the shortest length save two decoder steps per window; 20 and 30 s
+  windows (long audio) don't.
+- The prompt model adds the decoder's weights once more to the package and to the Neural
+  Engine memory while loaded.
+- A transcript can change where the block's float16 graph and the steps' differ at a near
+  tie.
+
+## Evidence: implementation
+
+Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1. The re-exported
+packages against themselves without the prompt model (the same files, `prompt_tokens`
+removed from the config), so only the prompt differs.
+
+Profile of a dictation clip, back to back (`examples/profile`): the prompt call 15.5 ms on
+large-v3 and 2.5 ms on large-v3-turbo, against three steps of 15.7 and 2.8 ms; it runs for
+the 14 of 20 clips encoded at 10 s (0.7 calls per clip). large-v3 per clip 813 → 794 ms.
+
+`examples/bench`, JFK and the dictation set after 1 s idle:
+
+| Package | Total (21 clips) | Dictation median | Calls per token | Neural Engine MiB (after load / peak) |
+|---|---|---|---|---|
+| whisper-small (30 s prompt) | 4,628 → 4,581 ms | 224 → 222 ms | 1.09 → 1.03 | 286 → 388 / 286 → 388 |
+| whisper-large-v3-turbo | 5,027 → 4,939 ms | 188 → 180 ms | 1.09 → 1.05 | 608 → 721 / 1,810 → 1,924 |
+| whisper-large-v3 | 17,123 → 16,737 ms | 792 → 779 ms | 1.08 → 1.04 | 1,135 → 1,710 / 2,470 → 3,045 |
+
+The first design, one function over all 1,500 positions with padded host arrays as inputs,
+measured large-v3's prompt call at 34.8 ms and the hand-over 3.7 ms longer (the copies):
+17,030 → 17,031 ms, no gain.
+
+Transcripts: every re-exported package's `reference.json` equals `main`'s (version 1)
+except where a new case was added (the first 8 s of JFK with short windows, which the
+prompt model decodes); the Rust decoders reproduce them. Word error rate with and without
+the prompt model (`transcribe-eval`): large-v3-turbo FLEURS de / fr / es, language
+detected, 3.79 / 10.32 / 5.08 % both (short windows: the same, REC-L-0006's repetitions
+included); large-v3 LibriSpeech-20 1.40 % both (short windows 0.80 % both).
+
+Package sizes: small 275 MiB, large-v3-turbo 697 MiB, large-v3 1,685 MiB (the prompt model
+adds the decoder's size: 114 MB for turbo, 575 MB for large-v3).

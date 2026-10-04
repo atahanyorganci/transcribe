@@ -16,9 +16,10 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
 
 - **Construction:** `Whisper::load(dir, WhisperOptions)` or
   `Whisper::from_package(Package, WhisperOptions)`. Loading checks the architecture, the
-  Core ML version (`coreml_version` 1 or 2) and the file sizes, loads the decoder on its
-  recorded compute units, creates its state and, with `warmup`, runs every encoder length
-  once; encoder lengths load as [input lengths](#input-lengths) says.
+  Core ML version (`coreml_version` 1, 2 or 3) and the file sizes, loads the decoder (and
+  the `prompt` model of version 3 multilingual packages) on their recorded compute units,
+  creates the decoder's state and, with `warmup`, runs every encoder length once; encoder
+  lengths load as [input lengths](#input-lengths) says.
 - **`WhisperOptions`:**
 
   | Field | Default | Meaning |
