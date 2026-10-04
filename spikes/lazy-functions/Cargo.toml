@@ -1,0 +1,12 @@
+[package]
+name = "lazy-functions-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+# Not a workspace member: a spike, built on its own (README.md).
+[workspace]
+
+[dependencies]
+transcribe-coreml = { path = "../../packages/coreml" }
