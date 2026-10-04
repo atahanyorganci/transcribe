@@ -44,9 +44,10 @@ Implements `transcribe_core::Transcriber` for packages of architecture `parakeet
 ([parakeet-package.md](../../../docs/spec/parakeet-package.md)).
 
 - **Construction:** `Parakeet::load(dir, ParakeetOptions)` or `Parakeet::from_package`.
-  Loading checks the architecture and Core ML version (1 or 2), loads the decoder and, with
-  `warmup`, runs every audio length once; audio lengths load as
-  [input lengths](#input-lengths) says.
+  Loading checks the architecture and Core ML version (1, 2 or 3), loads the decoder step (a
+  Core ML model, or version 3's int8 weights, run natively:
+  [native-decoder.md](../../../docs/spec/native-decoder.md)) and, with `warmup`, runs every
+  audio length once; audio lengths load as [input lengths](#input-lengths) says.
 - **`ParakeetOptions`:** `warmup` (default `true`), `chunk_samples` (`None`: chunks of the
   largest audio length, 30 s, for longer audio), `compute_units` (`None`), `boost` (`true`,
   as Whisper's).
@@ -69,7 +70,7 @@ Parakeet realtime EOU ([nemotron-package.md](../../../docs/spec/nemotron-package
 [REC-0021](../../../docs/decisions/REC-0021-cache-aware-streams.md)).
 
 - **Construction:** `Nemotron::load(dir, NemotronOptions)` or `Nemotron::from_package`.
-  Loading checks the architecture and Core ML version (2), loads the models of the offline
+  Loading checks the architecture and Core ML version (2 or 3), loads the models of the offline
   windows and, with `warmup`, runs every window size once. A stream's window loads (and,
   with `warmup`, runs once) when a stream first uses it.
 - **`NemotronOptions`:** `warmup` (default `true`), `compute_units` (`None`), `boost`
@@ -156,7 +157,9 @@ to each model's options.
 
 `profile::start()` and `profile::finish()` record, on the calling thread, the time of each
 step of the pipelines between them as named spans (`frontend.input`, `frontend.predict`,
-`encoder.predict`, `encoder.handover`, `decoder.predict`, `decoder.sample`, …), each with
+`encoder.load`, `encoder.predict`, `encoder.handover`, `decoder.predict` (a Core ML decoder
+call, or the native step's prediction network), `decoder.joint` (the native step's joint),
+`decoder.sample`, …), each with
 its total and count; off, a span costs a thread-local check.
 
 ### `Package`

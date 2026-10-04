@@ -58,9 +58,12 @@ attention context; there are no chunks to merge.
 ## Greedy decoding
 
 From frame 0, blank label, zero LSTM state, over every kept encoder frame of every window
-in order (the state carries across windows). One decoder call takes the next K =
-`config.decoder_frames` frames (zero rows past the window's kept frames) and returns the
-best token of each, with the prediction network on the last emitted label:
+in order (the state carries across windows). The decoder gives the best token of the next
+frames with the prediction network on the last emitted label: the
+[native step](../../../../docs/spec/native-decoder.md) (version 3) runs `predict` after
+each emitted token and `joint` on one frame at a time; a Core ML `decoder` call (version 2)
+takes the next K = `config.decoder_frames` frames (zero rows past the window's kept
+frames). Over the n frames looked at:
 
 - if every one of the n available frames is blank, the frame advances by n;
 - otherwise the frame advances to the first non-blank one, whose token is emitted at that
@@ -112,16 +115,22 @@ right half of the STFT (16 ms) and the compute.
 ## Statistics
 
 `Nemotron::stats()` (after a transcription or a finished stream): windows, front-end time,
-encoder time, decoding time, decoder calls and the time inside them, tokens (language tags
-and utterance ends included).
+encoder time, decoding time, decoder calls (the native step's `joint` calls, one per frame
+looked at; Core ML calls of K frames) and the time inside them (with the native step's
+`predict`), tokens (language tags and utterance ends included).
 
 ## Known differences from NeMo
 
-- The encoder and decoder compute in float16 on the Neural Engine with compressed encoder
-  weights, so tokens are not NeMo's float32 tokens one for one; punctuation differs most.
-  WER against NeMo float32 (offline, same lookahead, Apple M4): LibriSpeech-20 2.20 % against
-  2.00 %; FLEURS de / fr / es / ja (CER) 12.32 / 15.87 / 8.20 / 11.91 % against 10.90 / 14.68
-  / 8.20 / 10.39 %; the 62 s clip 2.11 % against 2.11 %. Streams:
+- The encoder computes in float16 on the Neural Engine with compressed weights and the
+  decoder step in int8 (version 3), so tokens are not NeMo's float32 tokens one for one;
+  punctuation differs most.
+  WER against NeMo float32 (offline, same lookahead, Apple M4; version 2 packages with a
+  float16 Core ML decoder): LibriSpeech-20 2.20 % against 2.00 %; FLEURS de / fr / es / ja
+  (CER) 12.32 / 15.87 / 8.20 / 11.91 % against 10.90 / 14.68 / 8.20 / 10.39 %; the 62 s clip
+  2.11 % against 2.11 %. Version 3 (int8 decoder step) against version 2 on the same day:
+  LibriSpeech-20 2.20 / 2.00 %, FLEURS de 12.32 / 12.32 %, fr 15.48 / 15.48 %, es 8.59 /
+  9.38 %, ja (CER) 10.82 / 10.61 %; Parakeet realtime EOU LibriSpeech-20 2.00 / 2.00 %.
+  Streams:
   [REC-0021](../../../../docs/decisions/REC-0021-cache-aware-streams.md#evidence).
 - NeMo starts the segment after a tag with the tag (`<en-US> Stuff it …`); here tags are
   dropped.

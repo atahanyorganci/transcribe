@@ -45,6 +45,8 @@ pub enum ParakeetError {
     Audio(#[from] AudioError),
     #[error(transparent)]
     Package(#[from] PackageError),
+    #[error(transparent)]
+    Decoder(#[from] crate::NativeDecoderError),
     #[error("parsing the vocabulary: {0}")]
     Vocab(#[from] VocabError),
     #[error("unsupported model: {0}")]

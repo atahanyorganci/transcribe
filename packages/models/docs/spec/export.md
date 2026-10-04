@@ -57,10 +57,14 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   openai-whisper's own modules for Whisper's encoder and decoder blocks (attention in the
   decoder written out), ports for Parakeet (`parakeet.Frontend`, `Encoder`, whose
   relative-position scores take a form per encoder length,
-  [MODELS-0003](../decisions/MODELS-0003-encoder-attention.md); `Decoder`) and
-  the cache-aware models (`nemotron.Frontend`, `Encoder` for one window with an attention
-  context, its caches in and out and an optional prompt, `Decoder` over a block of frames) and Cohere (`cohere.Frontend`, `Encoder` for a segment
-  of layers, the stateful `Decoder`).
+  [MODELS-0003](../decisions/MODELS-0003-encoder-attention.md)) and the cache-aware models
+  (`nemotron.Frontend`, `Encoder` for one window with an attention context, its caches in
+  and out and an optional prompt; `Decoder`, the float32 step the checks against NeMo run)
+  and Cohere (`cohere.Frontend`, `Encoder` for a segment of layers, the stateful `Decoder`).
+  The transducers' decoder steps aren't converted: `native_decoder.write_decoder` quantizes
+  NeMo's prediction network and joint into `weights/decoder.safetensors`, which the runtimes
+  run natively ([native-decoder.md](../../../../docs/spec/native-decoder.md),
+  [REC-0030](../../../../docs/decisions/REC-0030-native-decoder.md)).
   NeMo's modules don't convert: coremltools fails on their shape arithmetic.
 - **Tracing:** `torch.export` (static shapes) for stateless models, `torch.jit.trace` for
   the stateful Whisper decoder (coremltools converts states from TorchScript buffers).
@@ -82,8 +86,7 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   |---|---|---|---|
   | Front ends (log-mel) | float32 | — | `cpu` (1 ms per 15 s) |
   | Encoders | float16 | `--compression` (default 6-bit palettes) | `ane` |
-  | Parakeet decoder step | float16 | float16 | `ane` (0.44 ms from Python; the CPU in float32 takes 0.81 ms) |
-  | Cache-aware RNN-T decoder (joint over 8 frames) | float16 | float16 | `ane` |
+  | Transducer decoder steps (Parakeet, cache-aware RNN-T) | — | int8 per row, the duration rows float32 (`weights.decoder`) | the runtime's CPU, natively |
   | Cohere decoder (stateful) | float16 | `--compression` | `ane` |
   | Whisper decoder | float16 | `--compression` (default 6-bit palettes) | `ane` |
 
@@ -149,7 +152,8 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
    output, JFK tokens), then the Core ML encoder's cross keys against the port's (mean
    relative difference below 0.15, the last frame below 0.25).
 3. `reference.json`: the twin's transcripts, which the Rust decoder reproduces token for
-   token. Whisper: JFK without and with timestamps in 30 s windows and, where the package
+   token (for the transducers, with the native decoder step both compute to the bit).
+   Whisper: JFK without and with timestamps in 30 s windows and, where the package
    has the short lengths, short windows; the long-form clip with timestamps in the last of
    those modes. Parakeet: JFK without and with timestamps; the long-form clip with and
    without timestamps (chunked). Cache-aware models: JFK in English without and with

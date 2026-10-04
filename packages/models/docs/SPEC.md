@@ -27,7 +27,11 @@ uv workspace.
     `fp16`) and `KMeansPalettes` (k-means cached across the functions of a model).
   - `load(dir, name, function, compute_units)`: a `Runner` whose `predict` keeps every
     input alive and copies the outputs ([MODELS-L-0002](lessons/MODELS-L-0002-coremltools-inputs.md));
-    `size(manifest)`, the bytes of a package's models.
+    `size(manifest)`, the bytes of a package's models and weights files; `Weights`, a weights
+    file the runtime reads itself (the manifest's `weights`).
+- **`transcribe_models.native_decoder`:** the transducers' int8 decoder step
+  ([native-decoder.md](../../../docs/spec/native-decoder.md)): `write_decoder` (the
+  exporters' weights file), `Decoder` (the twins' step, bit for bit the Rust decoder's).
 - **`transcribe_models.whisper`, `transcribe_models.parakeet`, `transcribe_models.nemotron`,
   `transcribe_models.cohere`:** per architecture, the PyTorch modules converted,
   `export(name, root, compression)`, `write_references(out)`, and `Whisper(dir,

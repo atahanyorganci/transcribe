@@ -36,7 +36,7 @@ use transcribe_core::{
 use self::model::{Model, Session};
 pub use self::{
     config::{Config, Dims, Planner, Window, subsampled},
-    model::COREML_VERSION,
+    model::{COREML_VERSION, COREML_VERSIONS},
 };
 use crate::{
     ComputeUnits, Stats,
@@ -56,6 +56,8 @@ pub enum NemotronError {
     Audio(#[from] AudioError),
     #[error(transparent)]
     Package(#[from] PackageError),
+    #[error(transparent)]
+    Decoder(#[from] crate::NativeDecoderError),
     #[error("parsing the vocabulary: {0}")]
     Vocab(#[from] VocabError),
     #[error("unsupported model: {0}")]

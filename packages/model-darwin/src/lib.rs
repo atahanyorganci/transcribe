@@ -27,6 +27,7 @@
 mod any;
 pub mod cohere;
 mod common;
+mod native_decoder;
 pub mod nemotron;
 pub mod package;
 pub mod parakeet;
@@ -37,6 +38,7 @@ pub mod whisper;
 pub use any::{AnyError, AnyModel, AnyStream, LoadOptions};
 pub use cohere::{Cohere, CohereError, CohereOptions};
 pub use common::Stats;
+pub use native_decoder::NativeDecoderError;
 pub use nemotron::{Nemotron, NemotronError, NemotronOptions, NemotronStream};
 pub use package::{Package, PackageError};
 pub use parakeet::{Parakeet, ParakeetError, ParakeetOptions};

@@ -1,6 +1,6 @@
 ---
 id: REC-0030
-status: open
+status: proposed
 provenance:
   - branch perf/investigation, 2026-10-03 (spikes/native-decoder, examples/plan, examples/profile, examples/bench)
   - packages/coreml/docs/lessons/COREML-L-0001-cpu-weights.md
@@ -112,24 +112,67 @@ Where the int8 weights come from:
 
 ## Decision
 
-Open. The spike points at **E with ii**: a native int8 step with float32 duration logits,
-its weights quantized by the exporter into the package. Accepting it needs the parts the
-spike skipped: the Python twin's step in numpy so `reference.json` keeps holding the Rust
-decoder token for token (integer dot products are exact; the float steps, scales and `tanh`
-must be specified so both sides round alike, or the references accept near-ties); word error
-rates on LibriSpeech-20 and FLEURS within the noise of float32's; and Nemotron and EOU
-measured (Nemotron's 15.4 MB is at the L2's size; EOU's float16 step already fits it).
+**E with ii**, for every transducer package (`coreml_version` 3): the exporter quantizes
+NeMo's float32 prediction network and joint into `weights/decoder.safetensors` (the
+manifest's new optional `weights`, kind `transducer-int8`), with TDT's duration rows in
+float32; the packages carry no Core ML decoder. The step is specified to the bit
+([native-decoder.md](../spec/native-decoder.md)): integer dot products summed exactly,
+float32 operations in a fixed order without fused multiply-adds, `exp` written out by its
+constants' bits (no platform `exp` or `tanh`, which differ by an ulp), rounding ties to
+even. The Rust decoder (NEON dot products) and the Python twin (`native_decoder`, float64
+products, exact for these sums) compute the same bits, so the references hold token for
+token. Readers keep running versions 1 and 2 with their Core ML decoders.
 
 ## Consequences
 
-- The transducer packages' format changes (a weights file, a version); readers keep running
-  the Core ML decoder of older packages, as they run version 1.
-- The decoder's numerics become host code twice (Rust, numpy) instead of one Core ML graph
-  both sides run: the reference chain of
-  [parakeet-package.md](../spec/parakeet-package.md) and
-  [parakeet-decoding.md](../../packages/model-darwin/docs/spec/parakeet-decoding.md) needs a
-  rule for it.
-- A step runs on one core for ~7 ms per clip instead of Core ML's BNNS workers for ~16 ms;
-  energy not measured.
-- The weights stay resident in the process (12.3 MB int8 plus the embedding) instead of in
-  Core ML's model.
+- The transducer packages are re-exported (Parakeet TDT v3, v2, Nemotron 3.5, Parakeet
+  realtime EOU); the CLI downloads and verifies `weights` like the other files.
+- The decoder step is host code in two languages; a change to either must change both and
+  the spec, and the reference tests catch a difference.
+- Nemotron's joint runs once per frame (Core ML scanned 8 frames per call, reading the
+  weights once): its decoder is a third faster per token, not twice. A blocked joint
+  (several frames per pass over the weights) is the next step. EOU's float16 step already
+  fit the L2 cache: no gain, no loss.
+- The packages are 17–24 MB smaller (the int8 weights are half the float16 decoder).
+
+## Evidence: implementation
+
+Apple M4 (10-core GPU, 16-core Neural Engine, P-cluster L2 16 MB), 16 GB, macOS 27.0.1.
+
+Rust against the Python twin: every re-exported package's Rust tests reproduce its
+`reference.json` (written by the twin with the native step) token for token: Parakeet v3
+and v2 (JFK and the 62 s clip, with and without timestamps), Nemotron and EOU (cases and
+streams, utterance ends included).
+
+Profile of a Parakeet TDT v3 dictation clip, back to back (`examples/profile`): decoder
+14.3 ms (51.5 Core ML calls × 278 µs, before) → 7.0 ms (51.4 joints × 60.5 µs and 46.5
+prediction-network runs × 84 µs); the clip 39 → 28.3 ms, the encoder now 72 % of it.
+
+`examples/bench`, JFK and the dictation set after 1 s idle, the same binary, `main`'s
+packages against the re-exported ones (Nemotron and EOU differ only in the decoder;
+Parakeet's `main` packages are version 1, with 15 and 30 s lengths):
+
+| Package | Decoder ms per call | Calls per token | Dictation median (p90) | JFK |
+|---|---|---|---|---|
+| Nemotron 3.5 | 0.564 → 0.140 | 1.05 → 2.87 | 74 (113) → 56 (82) ms | 80 → 74 ms |
+| Parakeet realtime EOU | 0.096 → 0.031 | 1.08 → 3.51 | 24 (33) → 23 (38) ms | 26 → 26 ms |
+| Parakeet TDT v3 | 0.329 → 0.186 | 1.14 → 1.13 | 56 (67) → 39 (56) ms | 54 → 47 ms |
+| Parakeet TDT v2 | 0.202 → 0.112 | 1.12 → 1.12 | 50 (61) → 31 (55) ms | 51 → 44 ms |
+
+The native step's calls are joints, one per frame looked at; Nemotron's Core ML calls
+scanned 8 frames.
+
+Word error rate (`transcribe-eval`), re-exported against `main`'s package the same day:
+
+| Package | LibriSpeech-20 | FLEURS de | fr | es | ja (CER) |
+|---|---|---|---|---|---|
+| Parakeet TDT v3 | 1.40 % | 5.69 / 5.69 % | 9.13 / 9.13 % | 5.08 / 5.86 % | |
+| Parakeet TDT v2 | 1.60 / 1.60 % | | | | |
+| Nemotron 3.5 | 2.20 / 2.00 % | 12.32 / 12.32 % | 15.48 / 15.48 % | 8.59 / 9.38 % | 10.82 / 10.61 % |
+| Parakeet realtime EOU | 2.00 / 2.00 % | | | | |
+
+The exporters' checks against NeMo: JFK and the 62 s clip at 0.0–0.7 % WER for all four;
+Nemotron's and EOU's streams at every context 0.0 %.
+
+Weights files: Parakeet v3 17.6 MB (the Core ML decoder 35.0 MB), v2 8.4 (16.6), Nemotron
+23.9 (47.5), EOU 5.1 (10.0).

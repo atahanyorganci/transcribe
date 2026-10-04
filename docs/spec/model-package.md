@@ -85,7 +85,7 @@ not part of the package.
 | `models.*.functions` | Functions of a multifunction model (one per input shape, weights stored once), the default first; empty for a single function. |
 | `models.*.compression` | Weight compression, e.g. `int8 linear symmetric per-channel`, or `null`. |
 | `models.*.files` | Every file of the directory, each inside `path`. |
-| `weights` | Optional: weights name (defined by the architecture) → a file the runtime reads itself instead of a Core ML model, with its `kind` (the file format, defined with the architecture) and `path`, `bytes`, `sha256`. Downloaders and `verify` treat it as every other file. |
+| `weights` | Optional: weights name (defined by the architecture) → a file the runtime reads itself instead of a Core ML model, with its `kind` (the file format, e.g. `transducer-int8`, [native-decoder.md](native-decoder.md)) and `path`, `bytes`, `sha256`. Downloaders and `verify` treat it as every other file. |
 | `notices` | Optional for readers: files whose terms require a copy with the weights, at the package root, verified with the other files ([REC-0019](../decisions/REC-0019-nemotron-offline.md)). `transcribe-models` writes two in every package: `LICENSE`, the weights' license text, and `NOTICE`, the attribution the license asks for, the source and how the package changed the weights; packages without them aren't published ([REC-0022](../decisions/REC-0022-hugging-face.md)). |
 
 Every file entry has:

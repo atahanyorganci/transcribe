@@ -4,11 +4,13 @@
 //!   `(audio [n], length [1]) -> (mel [1, n_mels, n / 160 + 1], mel_length [1])`;
 //! - `encoder` (Neural Engine, float16), the same functions:
 //!   `(mel, mel_length) -> (enc [1, frames, joint_hidden] f32, enc_length [1])`;
-//! - `decoder`: one greedy TDT step, `(enc [1, joint_hidden], label [1], h, c) -> (logits
-//!   [1, vocab_size + 1 + num_durations] f16, h_out, c_out)`: the host picks the best token
-//!   (blank included) and the best duration, and runs the loop. Packages of Core ML
-//!   version 1 return the best token and duration (frames) instead, `(token [1] i32,
-//!   duration [1] i32, h_out, c_out)`.
+//! - the decoder step, natively from `weights.decoder` (version 3, int8, decision
+//!   `REC-0030`, [`crate::native_decoder`]): the prediction network on the last label and
+//!   the joint on one encoder frame; the host picks the best token (blank included) and the
+//!   best duration and runs the loop. Versions 1 and 2 have a Core ML `decoder`, `(enc [1,
+//!   joint_hidden], label [1], h, c) -> (logits [1, vocab_size + 1 + num_durations] f16,
+//!   h_out, c_out)`; version 1 returns the best token and duration (frames) instead,
+//!   `(token [1] i32, duration [1] i32, h_out, c_out)`.
 //!
 //! `transcribe_models.parakeet.Parakeet` (Python) is its twin (decoding in
 //! `transcribe_models.decode.parakeet`).
@@ -21,15 +23,17 @@ use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{
     Stats,
     common::{EncoderTimes, OnDemand, argmax, lengths_on_demand},
+    native_decoder::{self, NativeDecoder, Scratch},
     package::Package,
     profile::{guard, span},
 };
 
 /// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
-pub const COREML_VERSION: u32 = 2;
-/// Versions this crate runs: 1 (the decoder chooses the token and duration) and 2 (it
-/// returns logits, decision `REC-0028`).
-pub const COREML_VERSIONS: &[u32] = &[1, COREML_VERSION];
+pub const COREML_VERSION: u32 = 3;
+/// Versions this crate runs: 1 (a Core ML decoder chooses the token and duration), 2 (it
+/// returns logits, decision `REC-0028`) and 3 (the decoder step runs natively from int8
+/// weights, decision `REC-0030`).
+pub const COREML_VERSIONS: &[u32] = &[1, 2, COREML_VERSION];
 
 pub(super) fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
@@ -64,12 +68,18 @@ impl BucketModels {
     }
 }
 
+/// The decoder step: Core ML's (versions 1 and 2) or native (version 3).
+enum Decoder {
+    CoreMl(CoreMlModel),
+    Native(Box<NativeDecoder>),
+}
+
 pub(super) struct Model {
     package: Box<Package>,
     units: Option<ComputeUnits>,
     config: Config,
     buckets: Vec<Bucket>,
-    decoder: CoreMlModel,
+    decoder: Decoder,
     /// Fastest encoder time per bucket (samples).
     encoder_times: EncoderTimes,
     /// The front end's length input.
@@ -102,8 +112,25 @@ impl Model {
                 })
             })
             .collect::<Result<Vec<_>, ParakeetError>>()?;
+        let decoder = if config.coreml_version >= 3 {
+            let native =
+                NativeDecoder::from_bytes(&package.weights("decoder", native_decoder::KIND)?)?;
+            let d = &config.dims;
+            let labels = config.blank as usize + 1;
+            if native.outputs() != labels + d.num_durations
+                || native.joint_hidden() != d.joint_hidden
+                || native.labels() != labels
+            {
+                return Err(ParakeetError::Unsupported(
+                    "the decoder weights don't match the config's dimensions".into(),
+                ));
+            }
+            Decoder::Native(Box::new(native))
+        } else {
+            Decoder::CoreMl(package.load_model("decoder", None, units)?)
+        };
         let mut model = Self {
-            decoder: package.load_model("decoder", None, units)?,
+            decoder,
             package: Box::new(package.clone()),
             units,
             buckets,
@@ -212,10 +239,92 @@ impl Model {
         Ok(ChunkOutput { tokens, stats })
     }
 
-    /// Greedy TDT decoding of one chunk, one decoder call per step: NeMo's label looping
-    /// (batch 1), as `packages/model-darwin/docs/spec/parakeet-decoding.md` specifies.
+    /// Greedy TDT decoding of one chunk: NeMo's label looping (batch 1), as
+    /// `packages/model-darwin/docs/spec/parakeet-decoding.md` specifies.
     fn decode(
         &self,
+        enc: &[f32],
+        frames: usize,
+        stats: &mut Stats,
+    ) -> Result<Vec<(u32, u32, u32)>, ParakeetError> {
+        match &self.decoder {
+            Decoder::CoreMl(decoder) => self.decode_coreml(decoder, enc, frames, stats),
+            Decoder::Native(decoder) => Ok(self.decode_native(decoder, enc, frames, stats)),
+        }
+    }
+
+    /// [`Model::decode`] with the native step: the joint once per step (a decoder call in
+    /// `stats`), the prediction network once per emitted token (a blank leaves its input,
+    /// so its output, unchanged; its time counts as decoder time).
+    fn decode_native(
+        &self,
+        decoder: &NativeDecoder,
+        enc: &[f32],
+        frames: usize,
+        stats: &mut Stats,
+    ) -> Vec<(u32, u32, u32)> {
+        let hidden = self.config.dims.joint_hidden;
+        let blank = self.config.blank as usize;
+        let tokens_end = blank + 1;
+        let durations = &self.config.durations;
+        let (mut joint_scratch, mut predict_scratch) = (Scratch::default(), Scratch::default());
+        // The state before the last label and after it; the second becomes the first when
+        // a token is emitted.
+        let (mut state, mut next) = (decoder.state(), decoder.state());
+        let mut g = vec![0f32; hidden];
+        let mut logits = vec![0f32; decoder.outputs()];
+        let mut predict = |label, state: &_, next: &mut _, g: &mut [f32], stats: &mut Stats| {
+            let start = Instant::now();
+            span("decoder.predict", || {
+                decoder.predict(label, state, next, g, &mut predict_scratch)
+            });
+            stats.decoder += start.elapsed();
+        };
+        predict(blank, &state, &mut next, &mut g, stats);
+        let (mut t, mut count, mut last_t) = (0usize, 0u32, None::<usize>);
+        let mut tokens = Vec::new();
+        while t < frames {
+            let frame = &enc[t * hidden..(t + 1) * hidden];
+            stats.decoder_call(|| {
+                span("decoder.joint", || {
+                    decoder.joint(frame, &g, &mut logits, &mut joint_scratch)
+                })
+            });
+            let (token, duration) = span("decoder.output", || {
+                let duration = durations.get(argmax(&logits[tokens_end..])).copied();
+                (
+                    argmax(&logits[..tokens_end]),
+                    duration.unwrap_or(0) as usize,
+                )
+            });
+            let mut duration = duration;
+            if token == blank && duration == 0 {
+                duration = 1;
+            }
+            let t_label = t;
+            t += duration;
+            if token != blank {
+                count = if last_t == Some(t_label) {
+                    count + 1
+                } else {
+                    1
+                };
+                last_t = Some(t_label);
+                if count >= self.config.max_symbols && t == t_label && t < frames {
+                    t += 1;
+                }
+                std::mem::swap(&mut state, &mut next);
+                predict(token, &state, &mut next, &mut g, stats);
+                tokens.push((token as u32, t_label as u32, duration as u32));
+            }
+        }
+        tokens
+    }
+
+    /// [`Model::decode`] with a Core ML decoder (versions 1 and 2), one call per step.
+    fn decode_coreml(
+        &self,
+        decoder: &CoreMlModel,
         enc: &[f32],
         frames: usize,
         stats: &mut Stats,
@@ -261,7 +370,7 @@ impl Model {
             }
             stats.decoder_call(|| {
                 span("decoder.predict", || {
-                    self.decoder.predict_into(
+                    decoder.predict_into(
                         &[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)],
                         &outputs,
                     )

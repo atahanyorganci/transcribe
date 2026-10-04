@@ -3,9 +3,10 @@
 The contract between `transcribe_models.nemotron` (writer, `transcribe-export nemotron`) and
 `transcribe_model_darwin::Nemotron` (reader) on top of the
 [model package format](model-package.md), for NVIDIA's cache-aware streaming RNN-T
-checkpoints, offline and streamed: three Core ML models
+checkpoints, offline and streamed: two Core ML models
 ([REC-0019](../decisions/REC-0019-nemotron-offline.md),
-[REC-0021](../decisions/REC-0021-cache-aware-streams.md)). The decoding the readers implement
+[REC-0021](../decisions/REC-0021-cache-aware-streams.md)) and the decoder step's weights,
+which the readers run natively ([REC-0030](../decisions/REC-0030-native-decoder.md)). The decoding the readers implement
 is in [`nemotron-decoding.md`](../../packages/model-darwin/docs/spec/nemotron-decoding.md).
 
 | Package | Checkpoint | Languages | Attention contexts (offline; streams) | Encoder | License |
@@ -24,13 +25,17 @@ is in [`nemotron-decoding.md`](../../packages/model-darwin/docs/spec/nemotron-de
 - **Config:**
   - `sample_rate` (16,000), `hop_length` (160 samples per feature frame), `n_fft` (512),
     `subsampling` (8: an encoder frame is 1,280 samples, 80 ms);
-  - `coreml_version`: the model signatures below are version 2; readers reject other
-    versions;
+  - `coreml_version`: 3, the models and weights below. Readers also run version 2, which
+    has a Core ML `decoder` instead of `weights.decoder` (float16, `ane`: `(enc [K,
+    joint_hidden] f32, label [1] i32, h, c [layers, 1, pred_hidden] f32) -> (tokens [K]
+    i32, h_out, c_out)`, the prediction network on `label` with state `(h, c)` and the
+    joint on each of K encoder frames, the best token of each, blank included); they reject
+    other versions;
   - `dims`: `n_mels`, `d_model`, `n_layers`, `n_heads`, `ff_dim`, `conv_kernel`,
     `subsampling_channels`, `pred_hidden`, `pred_layers`, `joint_hidden`, `vocab_size`,
     `num_prompts` (0 without a language prompt), `prompt_hidden`;
   - `blank` (= `vocab_size`), `max_symbols` (10), `decoder_frames` (K = 8: frames of the
-    joint per decoder call);
+    joint per decoder call in version 2);
   - the encoder's windows: `attention_context` (`[left, right]` of offline windows: left
     frames of context, chunks of right + 1 frames), `mel_cache` (9), `lead` (16), `drop`
     (2), `windows` (offline window sizes in encoder frames, ascending: 98, 196 and 392, 7.84
@@ -66,13 +71,13 @@ is in [`nemotron-decoding.md`](../../packages/model-darwin/docs/spec/nemotron-de
     frames); both are ignored when `cached` is 0 (a window that starts an utterance). Then
     the prompt fusion (`prompt_kernel` on the frames concatenated with the one-hot `prompt`;
     models with a prompt only) and the joint's encoder projection.
-  - `decoder` (float16, `ane`): `(enc [K, joint_hidden] f32, label [1] i32, h, c [layers, 1,
-    pred_hidden] f32) -> (tokens [K] i32, h_out, c_out)`: the prediction network on `label`
-    with state `(h, c)` and the joint on each of K encoder frames, the best token of each
-    (blank included).
+- **Weights** (`weights.decoder`, kind `transducer-int8`, `weights/decoder.safetensors`):
+  the prediction network and the joint for one greedy RNN-T step, in the
+  [native decoder](native-decoder.md) format (no float32 rows: `joint.exact` is empty); the
+  logits are the tokens' with blank last.
 - **Exporter tests:** `reference.json` next to the package (not part of it) holds the
   Python decoder's output with the package's models on their compute units
-  (`"device": "coreml"`):
+  (`"device": "coreml"`) and its native decoder step:
   - `cases`: JFK in English without and with timestamps and detected with timestamps; the
     long-form clip (several windows) in English with timestamps and detected without. Cases
     record `requested_language`.

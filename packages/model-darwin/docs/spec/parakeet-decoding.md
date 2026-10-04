@@ -42,10 +42,12 @@ quiet points, because Parakeet transcribes a window that starts or ends inside a
 1. **Encode.** The chunk is zero-padded to the shortest bucket that holds it (5, 10, 15 or
    30 s),
    and the `frontend` and `encoder` functions of that bucket run with the chunk's length.
-2. **Decode.** From frame 0, blank label, zero LSTM state, one `decoder` call per greedy
-   step until the frame reaches the chunk's encoder length. The host passes the current
-   frame's encoder row, the last emitted label and the LSTM state; the call returns the
-   joint's logits and the new LSTM state:
+2. **Decode.** From frame 0, blank label, zero LSTM state, one decoder step per greedy
+   step until the frame reaches the chunk's encoder length: the
+   [native step](../../../../docs/spec/native-decoder.md) (version 3: `predict` after each
+   emitted token, `joint` on every step's frame) or one Core ML `decoder` call (versions 1
+   and 2, the current frame's encoder row, the last emitted label and the LSTM state in, the
+   logits and the new state out):
    - the prediction network runs on the last emitted label and state, and the joint on
      the current frame; the host chooses the best token (blank included; the first of
      equal float16 logits) and the best duration (of `durations`) independently;
@@ -83,13 +85,15 @@ between chunks.
 ## Statistics
 
 `Parakeet::stats()`: chunks (`windows`), front-end time, encoder time, decoding time,
-decoder calls and the time inside them, and tokens.
+decoder calls (greedy steps; the native step's `joint` calls) and the time inside them (with
+the native step's `predict`), and tokens.
 
 ## Known differences from NeMo
 
 - Audio longer than one chunk (30 s): NeMo attends over the whole recording (memory grows
   with its square); here chunks are decoded independently and merged by words, which can
   change punctuation or capitalization next to the cuts.
-- The encoder and decoder compute in float16 on the Neural Engine with 6-bit encoder
-  weights, so tokens are not NeMo's float32 tokens one for one. LibriSpeech-20 WER on an
-  Apple M4: v2 1.60 % (NeMo 1.40 %), v3 1.00 % (NeMo 1.80 %).
+- The encoder computes in float16 on the Neural Engine with 6-bit weights and the decoder
+  step in int8 (version 3), so tokens are not NeMo's float32 tokens one for one.
+  LibriSpeech-20 WER on an Apple M4: v2 1.60 % (NeMo 1.40 %), v3 1.40 % (NeMo 1.80 %); FLEURS
+  de / fr / es (v3): 5.69 / 9.13 / 5.08 %.

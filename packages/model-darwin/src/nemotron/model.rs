@@ -6,9 +6,12 @@
 //!   cached [1], attn_cache, conv_cache[, prompt [1, num_prompts]]) -> (enc [1, N,
 //!   joint_hidden] f32, attn_cache_out, conv_cache_out)`: one window of the cache-aware
 //!   encoder with attention chunks of C frames, the caches carried to the next window;
-//! - `decoder`: the prediction network on the last label and the joint over a block of
-//!   frames, `(enc [K, joint_hidden], label [1], h, c) -> (tokens [K], h_out, c_out)`, K =
-//!   `decoder_frames`; the host runs the loop.
+//! - the decoder step, natively from `weights.decoder` (version 3, int8, decision
+//!   `REC-0030`, [`crate::native_decoder`]): the prediction network once per emitted token,
+//!   the joint once per frame; the host runs the loop. Version 2 has a Core ML `decoder`,
+//!   the prediction network on the last label and the joint over a block of frames, `(enc
+//!   [K, joint_hidden], label [1], h, c) -> (tokens [K], h_out, c_out)`, K =
+//!   `decoder_frames`.
 //!
 //! Functions load on first use: the offline windows when the model loads, a stream's window
 //! when a stream first uses it. `transcribe_models.nemotron.Nemotron` (Python) is its twin
@@ -21,13 +24,17 @@ use transcribe_coreml::{ComputeUnits, DataType, Model as CoreMlModel, MultiArray
 use super::{Config, NemotronError, NemotronOptions, Planner, Window};
 use crate::{
     Stats,
-    common::{Boost, EncoderTimes},
+    common::{Boost, EncoderTimes, argmax},
+    native_decoder::{self, NativeDecoder, Scratch},
     package::Package,
     profile::{guard, span},
 };
 
-/// Version of the Core ML models' signatures this crate runs (`coreml_version`).
-pub const COREML_VERSION: u32 = 2;
+/// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
+pub const COREML_VERSION: u32 = 3;
+/// Versions this crate runs: 2 (a Core ML decoder over blocks of frames) and 3 (the
+/// decoder step runs natively from int8 weights, decision `REC-0030`).
+pub const COREML_VERSIONS: &[u32] = &[2, COREML_VERSION];
 
 pub(super) fn function_name(size: usize, chunk: usize) -> String {
     format!("window_{size}_chunk_{chunk}")
@@ -52,31 +59,63 @@ struct Greedy {
     count: u32,
     last_t: Option<usize>,
     stop: Option<usize>,
-    label: MultiArray,
-    h: MultiArray,
-    c: MultiArray,
-    /// The decoder's outputs, written in place (`predict_into`): the state after a call,
-    /// which becomes `h`, `c` when it emits a token, and the block's tokens.
-    h_next: MultiArray,
-    c_next: MultiArray,
-    best: MultiArray,
+    prediction: Prediction,
+}
+
+/// The prediction network's side of the loop: the last label and the state.
+enum Prediction {
+    /// A Core ML decoder (version 2).
+    CoreMl {
+        label: MultiArray,
+        h: MultiArray,
+        c: MultiArray,
+        /// The decoder's outputs, written in place (`predict_into`): the state after a
+        /// call, which becomes `h`, `c` when it emits a token, and the block's tokens.
+        h_next: MultiArray,
+        c_next: MultiArray,
+        best: MultiArray,
+    },
+    /// The native step (version 3): the state before `label` and after it with `g`, its
+    /// `joint.pred` output, computed when `stale` (after an emission or a restart).
+    Native {
+        label: usize,
+        state: native_decoder::State,
+        next: native_decoder::State,
+        g: Vec<f32>,
+        stale: bool,
+    },
 }
 
 impl Greedy {
-    fn new(config: &Config, chunk: usize) -> Result<Self, NemotronError> {
-        let state = [config.dims.pred_layers, 1, config.dims.pred_hidden];
+    fn new(config: &Config, chunk: usize, native: bool) -> Result<Self, NemotronError> {
+        let d = &config.dims;
+        let prediction = if native {
+            let state = native_decoder::State::zeros(d.pred_layers, d.pred_hidden);
+            Prediction::Native {
+                label: config.blank as usize,
+                next: state.clone(),
+                state,
+                g: vec![0.0; d.joint_hidden],
+                stale: true,
+            }
+        } else {
+            let state = [d.pred_layers, 1, d.pred_hidden];
+            Prediction::CoreMl {
+                label: MultiArray::from_slice(&[config.blank as i32], &[1])?,
+                h: MultiArray::zeros(&state, DataType::Float32)?,
+                c: MultiArray::zeros(&state, DataType::Float32)?,
+                h_next: MultiArray::zeros(&state, DataType::Float32)?,
+                c_next: MultiArray::zeros(&state, DataType::Float32)?,
+                best: MultiArray::zeros(&[config.decoder_frames], DataType::Int32)?,
+            }
+        };
         Ok(Self {
             chunk,
             t: 0,
             count: 0,
             last_t: None,
             stop: None,
-            label: MultiArray::from_slice(&[config.blank as i32], &[1])?,
-            h: MultiArray::zeros(&state, DataType::Float32)?,
-            c: MultiArray::zeros(&state, DataType::Float32)?,
-            h_next: MultiArray::zeros(&state, DataType::Float32)?,
-            c_next: MultiArray::zeros(&state, DataType::Float32)?,
-            best: MultiArray::zeros(&[config.decoder_frames], DataType::Int32)?,
+            prediction,
         })
     }
 
@@ -86,10 +125,41 @@ impl Greedy {
         let Some(stop) = self.stop.filter(|&stop| self.t >= stop) else {
             return Ok(None);
         };
-        *self = Self::new(config, self.chunk)?;
+        let native = matches!(self.prediction, Prediction::Native { .. });
+        *self = Self::new(config, self.chunk, native)?;
         self.t = stop;
         Ok(Some(stop))
     }
+
+    /// Records an emission of `token` at the current frame (NeMo's label looping): the
+    /// emission count at this frame, the restart after an utterance end, the frame advance
+    /// after `max_symbols` emissions.
+    fn emitted(&mut self, token: u32, config: &Config, tokens: &mut Vec<(u32, u32)>) {
+        self.count = if self.last_t == Some(self.t) {
+            self.count + 1
+        } else {
+            1
+        };
+        self.last_t = Some(self.t);
+        tokens.push((token, self.t as u32));
+        if config.boundaries().contains(&token) && self.stop.is_none() {
+            self.stop = Some((self.t / self.chunk + 1) * self.chunk);
+        }
+    }
+
+    /// The frame advance after `max_symbols` emissions at one frame (after
+    /// [`Greedy::emitted`] and the state swap).
+    fn advance_after_emission(&mut self, config: &Config) {
+        if self.count >= config.max_symbols {
+            self.t += 1;
+        }
+    }
+}
+
+/// The decoder step: Core ML's (version 2) or native (version 3).
+enum Decoder {
+    CoreMl(CoreMlModel),
+    Native(Box<NativeDecoder>),
 }
 
 /// The state of one transcription or stream: the window plan, the encoder's caches, the
@@ -121,7 +191,7 @@ pub(super) struct Model {
     functions: HashMap<(usize, usize), Function>,
     /// Fastest encoder time per window size.
     encoder_times: RefCell<EncoderTimes>,
-    decoder: CoreMlModel,
+    decoder: Decoder,
 }
 
 impl Model {
@@ -130,15 +200,31 @@ impl Model {
         config: Config,
         options: &NemotronOptions,
     ) -> Result<Self, NemotronError> {
-        if config.coreml_version != COREML_VERSION {
+        if !COREML_VERSIONS.contains(&config.coreml_version) {
             return Err(NemotronError::Unsupported(format!(
-                "Core ML version {} (this crate runs {COREML_VERSION}); re-export the model",
+                "Core ML version {} (this crate runs {COREML_VERSIONS:?}); re-export the model",
                 config.coreml_version
             )));
         }
         let units = options.compute_units;
+        let decoder = if config.coreml_version >= 3 {
+            let native =
+                NativeDecoder::from_bytes(&package.weights("decoder", native_decoder::KIND)?)?;
+            let labels = config.blank as usize + 1;
+            if native.outputs() != labels
+                || native.labels() != labels
+                || native.joint_hidden() != config.dims.joint_hidden
+            {
+                return Err(NemotronError::Unsupported(
+                    "the decoder weights don't match the config's dimensions".into(),
+                ));
+            }
+            Decoder::Native(Box::new(native))
+        } else {
+            Decoder::CoreMl(package.load_model("decoder", None, units)?)
+        };
         let mut model = Self {
-            decoder: package.load_model("decoder", None, units)?,
+            decoder,
             package: Box::new(package.clone()),
             units,
             warmup: options.warmup,
@@ -223,7 +309,11 @@ impl Model {
         let d = &c.dims;
         let left = c.attention_context[0];
         Ok(Session {
-            greedy: Greedy::new(c, planner.chunk())?,
+            greedy: Greedy::new(
+                c,
+                planner.chunk(),
+                matches!(self.decoder, Decoder::Native(_)),
+            )?,
             planner,
             attn_cache: MultiArray::zeros(&[d.n_layers, left, d.d_model], DataType::Float16)?,
             conv_cache: MultiArray::zeros(
@@ -323,10 +413,93 @@ impl Model {
     /// looping (batch 1), as `packages/model-darwin/docs/spec/nemotron-decoding.md`
     /// specifies. A blank advances one frame; a token is emitted at the current frame and its
     /// state is kept; after `max_symbols` emissions at one frame, the frame advances. The
-    /// prediction network's output only changes at an emission, so one decoder call scans up
-    /// to `decoder_frames` frames to the next emission.
+    /// prediction network's output only changes at an emission: the native step runs it once
+    /// per emission and the joint once per frame; a Core ML decoder scans up to
+    /// `decoder_frames` frames to the next emission per call.
     fn decode(
         &self,
+        enc: &[f32],
+        window: &Window,
+        state: &mut Greedy,
+        tokens: &mut Vec<(u32, u32)>,
+        stats: &mut Stats,
+    ) -> Result<(), NemotronError> {
+        debug_assert!(state.t >= window.frame);
+        match &self.decoder {
+            Decoder::Native(decoder) => {
+                self.decode_native(decoder, enc, window, state, tokens, stats);
+                Ok(())
+            }
+            Decoder::CoreMl(decoder) => {
+                self.decode_coreml(decoder, enc, window, state, tokens, stats)
+            }
+        }
+    }
+
+    /// The last frame (exclusive) this window decodes to: its kept frames, or a restart.
+    fn limit(window: &Window, state: &Greedy) -> usize {
+        let limit = window.frame + window.valid;
+        state.stop.map_or(limit, |stop| limit.min(stop))
+    }
+
+    /// [`Model::decode`] with the native step: the joint is a decoder call in `stats`, the
+    /// prediction network's time counts as decoder time.
+    fn decode_native(
+        &self,
+        decoder: &NativeDecoder,
+        enc: &[f32],
+        window: &Window,
+        state: &mut Greedy,
+        tokens: &mut Vec<(u32, u32)>,
+        stats: &mut Stats,
+    ) {
+        let hidden = self.config.dims.joint_hidden;
+        let blank = self.config.blank as usize;
+        let (mut joint_scratch, mut predict_scratch) = (Scratch::default(), Scratch::default());
+        let mut logits = vec![0f32; decoder.outputs()];
+        while state.t < Self::limit(window, state) {
+            let Prediction::Native {
+                label,
+                state: lstm,
+                next,
+                g,
+                stale,
+            } = &mut state.prediction
+            else {
+                unreachable!("a native decoder's loop state is native");
+            };
+            if *stale {
+                let start = Instant::now();
+                span("decoder.predict", || {
+                    decoder.predict(*label, lstm, next, g, &mut predict_scratch)
+                });
+                stats.decoder += start.elapsed();
+                *stale = false;
+            }
+            let row = state.t - window.frame;
+            let frame = &enc[row * hidden..(row + 1) * hidden];
+            stats.decoder_call(|| {
+                span("decoder.joint", || {
+                    decoder.joint(frame, g, &mut logits, &mut joint_scratch)
+                })
+            });
+            let token = span("decoder.output", || argmax(&logits));
+            if token == blank {
+                state.t += 1;
+                continue;
+            }
+            *label = token;
+            std::mem::swap(lstm, next);
+            *stale = true;
+            state.emitted(token as u32, &self.config, tokens);
+            state.advance_after_emission(&self.config);
+        }
+    }
+
+    /// [`Model::decode`] with a Core ML decoder (version 2), a block of frames per call.
+    fn decode_coreml(
+        &self,
+        decoder: &CoreMlModel,
         enc: &[f32],
         window: &Window,
         state: &mut Greedy,
@@ -336,64 +509,49 @@ impl Model {
         let hidden = self.config.dims.joint_hidden;
         let k = self.config.decoder_frames;
         let blank = self.config.blank as i32;
-        let boundaries = self.config.boundaries();
-        let first = window.frame;
-        debug_assert!(state.t >= first);
         let block = MultiArray::zeros(&[k, hidden], DataType::Float32)?;
         loop {
-            let mut limit = first + window.valid;
-            if let Some(stop) = state.stop {
-                limit = limit.min(stop);
-            }
+            let limit = Self::limit(window, state);
             if state.t >= limit {
                 break;
             }
-            let row = state.t - first;
+            let Prediction::CoreMl {
+                label,
+                h,
+                c,
+                h_next,
+                c_next,
+                best,
+            } = &mut state.prediction
+            else {
+                unreachable!("a Core ML decoder's loop state is Core ML's");
+            };
+            let row = state.t - window.frame;
             let n = k.min(limit - state.t);
             span("decoder.input", || {
                 block.write_padded(&enc[row * hidden..(row + n) * hidden])
             })?;
             stats.decoder_call(|| {
                 span("decoder.predict", || {
-                    self.decoder.predict_into(
-                        &[
-                            ("enc", &block),
-                            ("label", &state.label),
-                            ("h", &state.h),
-                            ("c", &state.c),
-                        ],
-                        &[
-                            ("tokens", &state.best),
-                            ("h_out", &state.h_next),
-                            ("c_out", &state.c_next),
-                        ],
+                    decoder.predict_into(
+                        &[("enc", &block), ("label", label), ("h", h), ("c", c)],
+                        &[("tokens", best), ("h_out", h_next), ("c_out", c_next)],
                     )
                 })
             })?;
             let _output = guard("decoder.output");
-            let best = state.best.to_vec::<i32>()?;
-            let Some(emitted) = best[..n].iter().position(|&token| token != blank) else {
+            let tokens_out = best.to_vec::<i32>()?;
+            let Some(emitted) = tokens_out[..n].iter().position(|&token| token != blank) else {
                 state.t += n;
                 continue;
             };
+            let token = tokens_out[emitted] as u32;
+            label.write(&[token as i32])?;
+            std::mem::swap(h, h_next);
+            std::mem::swap(c, c_next);
             state.t += emitted;
-            let token = best[emitted] as u32;
-            state.count = if state.last_t == Some(state.t) {
-                state.count + 1
-            } else {
-                1
-            };
-            state.last_t = Some(state.t);
-            tokens.push((token, state.t as u32));
-            state.label.write(&[token as i32])?;
-            std::mem::swap(&mut state.h, &mut state.h_next);
-            std::mem::swap(&mut state.c, &mut state.c_next);
-            if boundaries.contains(&token) && state.stop.is_none() {
-                state.stop = Some((state.t / state.chunk + 1) * state.chunk);
-            }
-            if state.count >= self.config.max_symbols {
-                state.t += 1;
-            }
+            state.emitted(token, &self.config, tokens);
+            state.advance_after_emission(&self.config);
         }
         Ok(())
     }

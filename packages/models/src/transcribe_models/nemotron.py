@@ -15,7 +15,7 @@ windows of one chunk with its context, encoded as their audio arrives. The cache
 and outputs (3 MB per window), not Core ML states: a multifunction model with states doesn't
 load (lesson MODELS-L-0006).
 
-The package (`docs/spec/nemotron-package.md`) has three models:
+The package (`docs/spec/nemotron-package.md`) has two models and a weights file:
 
 * `frontend` (float32, CPU), one function per window `window_<N>_chunk_<C>`:
   `(audio [160 (F - 1) + 513] f32, end [1] i32, mel_valid [1] i32) -> mel [1, n_mels, F] f32`
@@ -32,12 +32,11 @@ The package (`docs/spec/nemotron-package.md`) has three models:
   are dropped. Attention sees the last `cached` frames of the attention cache (the frames
   before the window; 0 in the first window, which ignores both caches). Then the language
   prompt fusion (`prompt_kernel`, Nemotron only) and the joint's encoder projection;
-* `decoder`: the prediction network on `label` and the joint over a block of frames,
-  `(enc [K, joint_hidden] f32, label [1] i32, h, c [layers, 1, pred_hidden] f32) ->
-  (tokens [K] i32, h_out, c_out)`, the best token of each frame. Between emissions the
-  prediction network's output doesn't change, so the host scans a block for the first
-  non-blank frame in one call instead of one call per frame (the greedy loop's tokens are
-  the same); K = `DECODER_FRAMES`.
+* `weights.decoder` (`transducer-int8`, `docs/spec/native-decoder.md`): the prediction
+  network and the joint in int8, run natively (`native_decoder`, REC-0030): the prediction
+  network once per emitted token, the joint once per frame. Version 2 packages had a Core
+  ML `decoder` over blocks of `decoder_frames` frames, `(enc [K, joint_hidden] f32, label
+  [1] i32, h, c [layers, 1, pred_hidden] f32) -> (tokens [K] i32, h_out, c_out)`.
 """
 
 from __future__ import annotations
@@ -54,16 +53,18 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from transcribe_models import manifest as manifests
+from transcribe_models import native_decoder, paths
 from transcribe_models import package as cpkg
-from transcribe_models import paths
 from transcribe_models import reference as refs
 from transcribe_models.decode import nemotron as decode
 from transcribe_models.parakeet import Weights, convert
 from transcribe_models.reference import nemotron as rn
 
 # Version of the Core ML models' signatures (`coreml_version` in config.json). 2: functions
-# `window_<N>_chunk_<C>`, the encoder's `cached` input, optional `prompt`.
-COREML_VERSION = 2
+# `window_<N>_chunk_<C>`, the encoder's `cached` input, optional `prompt`; 3: the decoder step
+# in `weights.decoder` (REC-0030).
+COREML_VERSION = 3
 SAMPLE_RATE = 16_000
 N_FFT = 512
 HOP_LENGTH = 160
@@ -79,7 +80,7 @@ DROP = 2  # subsampled frames of the mel cache (or lead), dropped
 # Offline window sizes in encoder frames: multiples of the offline chunk (14 or 2 frames),
 # at least the left context (56 or 70 frames). 7.84, 15.68 and 31.36 s.
 WINDOWS = (98, 196, 392)
-# Frames of the joint per decoder call (see the module docstring).
+# Frames the greedy loop scans per `block` call (version 2: per Core ML decoder call).
 DECODER_FRAMES = 8
 
 
@@ -322,9 +323,11 @@ class Decoder(Weights):
 # Conversion ----------------------------------------------------------------------------
 
 
-def convert_models(nemo, checkpoint: rn.Checkpoint, tmp: Path, compression: str = "pal6") -> list[cpkg.Model]:
-    """The three models; `compression` applies to the encoder (the decoder step is limited by
-    per-call latency, so it stays float16)."""
+def convert_models(
+    nemo, checkpoint: rn.Checkpoint, tmp: Path, compression: str = "pal6"
+) -> tuple[list[cpkg.Model], list[cpkg.Weights]]:
+    """The front end and encoder (`compression` applies to the encoder), and the decoder
+    step's int8 weights (REC-0030)."""
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
     dims = rn.dims_of(nemo)
     left = rn.left_context(nemo)
@@ -385,29 +388,6 @@ def convert_models(nemo, checkpoint: rn.Checkpoint, tmp: Path, compression: str 
         encoders[name] = cpkg.compress(
             encoders[name], tmp / f"encoder_{name}-{compression}.mlpackage", compression, palettes
         )
-    state = (dims.pred_layers, 1, dims.pred_hidden)
-    decoder = convert(
-        Decoder(sd, dims),
-        (
-            torch.zeros(DECODER_FRAMES, dims.joint_hidden),
-            torch.tensor([dims.vocab_size], dtype=torch.int32),
-            torch.zeros(state),
-            torch.zeros(state),
-        ),
-        [
-            ct.TensorType("enc", shape=(DECODER_FRAMES, dims.joint_hidden)),
-            ct.TensorType("label", shape=(1,), dtype=i32),
-            ct.TensorType("h", shape=state),
-            ct.TensorType("c", shape=state),
-        ],
-        [
-            ct.TensorType("tokens", dtype=i32),
-            ct.TensorType("h_out", dtype=np.float32),
-            ct.TensorType("c_out", dtype=np.float32),
-        ],
-        ct.precision.FLOAT16,
-        tmp / "decoder.mlpackage",
-    )
     names = list(frontends)
     return [
         cpkg.Model("frontend", cpkg.save_multifunction(frontends, tmp / "frontend.mlpackage"), "cpu", names),
@@ -418,7 +398,13 @@ def convert_models(nemo, checkpoint: rn.Checkpoint, tmp: Path, compression: str 
             names,
             cpkg.COMPRESSION[compression],
         ),
-        cpkg.Model("decoder", decoder, "ane"),
+    ], [
+        cpkg.Weights(
+            "decoder",
+            native_decoder.KIND,
+            native_decoder.write_decoder(tmp / "decoder.safetensors", sd, exact_rows=0),
+            "the prediction network and the joint in int8 per row",
+        )
     ]
 
 
@@ -427,9 +413,10 @@ def convert_models(nemo, checkpoint: rn.Checkpoint, tmp: Path, compression: str 
 
 class Nemotron(decode.Nemotron):
     """A package: the decoding of `decode.nemotron.Nemotron` (windows, the greedy RNN-T loop,
-    language tags, utterance ends, segments, streams) with the package's Core ML models.
-    The offline windows' functions load with the package, a stream's when a stream first
-    uses it (as the Rust decoder's)."""
+    language tags, utterance ends, segments, streams) with the package's Core ML models and
+    its decoder step (native from `weights.decoder`, version 3, as the Rust decoder; a Core ML
+    `decoder`, version 2). The offline windows' functions load with the package, a stream's
+    when a stream first uses it (as the Rust decoder's)."""
 
     def __init__(self, directory: Path, compute_units: dict[str, str] | None = None):
         super().__init__(directory)
@@ -440,7 +427,13 @@ class Nemotron(decode.Nemotron):
             np.zeros((d["n_layers"], self.config["attention_context"][0], d["d_model"]), np.float16),
             np.zeros((d["n_layers"], d["d_model"], d["conv_kernel"] - 1), np.float16),
         )
-        self.decoder = cpkg.load(directory, "decoder", None, self.units.get("decoder"))
+        weights = manifests.read(directory).get("weights", {}).get("decoder")
+        if weights is not None:
+            self.native = native_decoder.Decoder(Path(directory) / weights["path"])
+            self._predicted = (None, None, None)  # (label, state, (g, after))
+        else:
+            self.native = None
+            self.decoder = cpkg.load(directory, "decoder", None, self.units.get("decoder"))
         chunk = self.config["attention_context"][1] + 1
         for size in self.windows_sizes:
             self._function(size, chunk)
@@ -476,16 +469,36 @@ class Nemotron(decode.Nemotron):
         self.caches = (out["attn_cache_out"].astype(np.float16), out["conv_cache_out"].astype(np.float16))
         return np.asarray(out["enc"], np.float32)[0, : window.valid]
 
-    def initial_state(self) -> tuple[np.ndarray, np.ndarray]:
+    def initial_state(self):
+        if self.native is not None:
+            return self.native.initial_state()
         d = self.config["dims"]
         shape = (d["pred_layers"], 1, d["pred_hidden"])
         return np.zeros(shape, np.float32), np.zeros(shape, np.float32)
 
     def block(self, frames: np.ndarray, label: int, state):
+        if self.native is not None:
+            return self._native_block(frames, label, state)
         h, c = state
         out = self.decoder.predict({"enc": frames, "label": np.array([label], np.int32), "h": h, "c": c})
         tokens = [int(t) for t in out["tokens"].reshape(-1)]
         return tokens, (out["h_out"].astype(np.float32), out["c_out"].astype(np.float32))
+
+    def _native_block(self, frames: np.ndarray, label: int, state):
+        """The native step over the rows up to the first non-blank (the loop reads no
+        further; later rows are reported blank). The prediction network runs once per
+        (label, state), as the Rust decoder runs it once per emitted token."""
+        last_label, last_state, predicted = self._predicted
+        if last_label != label or last_state is not state:
+            predicted = self.native.predict(label, state)
+            self._predicted = (label, state, predicted)
+        g, after = predicted
+        tokens = [self.blank] * len(frames)
+        for k, frame in enumerate(frames):
+            tokens[k] = int(np.argmax(self.native.joint_logits(frame, g)))
+            if tokens[k] != self.blank:
+                break
+        return tokens, after
 
 
 class TorchNemotron(decode.Nemotron):
@@ -779,7 +792,7 @@ def export(name: str, root: Path, compression: str | None = None) -> Path:
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        models = convert_models(nemo, checkpoint, tmp, compression)
+        models, weights = convert_models(nemo, checkpoint, tmp, compression)
         vocab_file = rn.vocabulary_file(nemo, tmp / "vocab.sentencepiece")
         manifest = cpkg.write(
             out,
@@ -790,6 +803,7 @@ def export(name: str, root: Path, compression: str | None = None) -> Path:
             config=config,
             vocabulary=("sentencepiece", vocab_file),
             models=models,
+            weights=weights,
         )
     seconds = round(time.perf_counter() - start, 1)
     start = time.perf_counter()

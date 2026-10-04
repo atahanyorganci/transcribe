@@ -10,12 +10,11 @@ The package (`docs/spec/parakeet-package.md`, Core ML models) has three models:
   `(mel, mel_length) -> (enc [1, frames, joint_hidden] f32, enc_length [1] i32)`: dw-striding
   subsampling, conformer layers and the joint's encoder projection, masked to the valid
   length as NeMo masks padded batches (frames before it equal NeMo's unpadded output);
-* `decoder` (one greedy TDT step): `(enc [1, joint_hidden] f32, label [1] i32, h, c
-  [layers, 1, pred_hidden] f32) -> (logits [1, vocab_size + 1 + num_durations] f16, h_out,
-  c_out)`: the prediction network on `label` and the joint on one encoder frame. The host
-  picks the best token (blank included) and the best duration independently, and runs the
-  TDT loop. Core ML runs this small step on the CPU, where an argmax in the graph cost
-  0.06 of its 0.41 ms (REC-0028).
+and a weights file, `weights.decoder` (`transducer-int8`, `docs/spec/native-decoder.md`):
+the prediction network and the joint in int8, which the runtimes run natively, one greedy
+TDT step at a time (`native_decoder`; REC-0030). Core ML ran this small step on the CPU from
+float16 weights larger than the L2 cache; the host picks the best token (blank included) and
+the best duration independently, and runs the TDT loop.
 
 The encoder's relative-position attention scores take the form that runs fastest on the
 Neural Engine at each encoder length (MODELS-0003): NeMo's `rel_shift` at 15 s, one 1-D slice
@@ -42,14 +41,16 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from transcribe_models import manifest as manifests
+from transcribe_models import native_decoder, paths
 from transcribe_models import package as cpkg
-from transcribe_models import paths
 from transcribe_models import reference as refs
 from transcribe_models.decode import parakeet as decode
 from transcribe_models.reference import parakeet as rp
 
-# Version of the Core ML models' signatures (`coreml_version` in config.json).
-COREML_VERSION = 2
+# Version of the Core ML models' signatures (`coreml_version` in config.json): 3, the
+# decoder step in `weights.decoder` (REC-0030).
+COREML_VERSION = 3
 SAMPLE_RATE = 16_000
 N_FFT = 512
 HOP_LENGTH = 160
@@ -271,34 +272,6 @@ class Encoder(Weights):
         return self._ln(f"{b}.norm_out", x)
 
 
-class Decoder(Weights):
-    """One greedy TDT step without the loop state (`decode.parakeet.Parakeet.decode` keeps
-    it): the joint's logits, token logits (blank last) then duration logits."""
-
-    def __init__(self, sd: dict[str, torch.Tensor], dims: rp.Dims):
-        super().__init__(sd, ("decoder.", "joint.pred.", "joint.joint_net."))
-        self.dims = dims
-
-    def forward(self, enc: torch.Tensor, label: torch.Tensor, h: torch.Tensor, c: torch.Tensor):
-        d = self.dims
-        x = F.embedding(label, self.p("decoder.prediction.embed.weight"))  # [1, H]; blank is zeros
-        hs, cs = [], []
-        r = "decoder.prediction.dec_rnn.lstm"
-        for layer in range(d.pred_layers):
-            gates = F.linear(x, self.p(f"{r}.weight_ih_l{layer}"), self.p(f"{r}.bias_ih_l{layer}")) + F.linear(
-                h[layer], self.p(f"{r}.weight_hh_l{layer}"), self.p(f"{r}.bias_hh_l{layer}")
-            )
-            i, f, g, o = gates.chunk(4, dim=-1)
-            c_new = torch.sigmoid(f) * c[layer] + torch.sigmoid(i) * torch.tanh(g)
-            x = torch.sigmoid(o) * torch.tanh(c_new)
-            hs.append(x)
-            cs.append(c_new)
-        g = F.linear(x, self.p("joint.pred.weight"), self.p("joint.pred.bias"))
-        z = F.relu(enc + g)
-        logits = F.linear(z, self.p("joint.joint_net.2.weight"), self.p("joint.joint_net.2.bias"))
-        return logits, torch.stack(hs), torch.stack(cs)
-
-
 # Conversion ----------------------------------------------------------------------------
 
 
@@ -324,9 +297,9 @@ def convert(module: torch.nn.Module, example: tuple, inputs: list, outputs: list
 SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 
-def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6") -> list[cpkg.Model]:
-    """The three models; `compression` applies to the encoder (the decoder step is 33 MB and
-    limited by per-call latency, so it stays float16)."""
+def convert_models(nemo, tmp: Path, compression: str = "pal6") -> tuple[list[cpkg.Model], list[cpkg.Weights]]:
+    """The front end and encoder (`compression` applies to the encoder), and the decoder
+    step's int8 weights (REC-0030)."""
     sd = {k: v.detach() for k, v in nemo.state_dict().items()}
     dims = rp.dims_of(nemo)
     i32 = np.int32
@@ -358,29 +331,6 @@ def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6
         encoders[name] = cpkg.compress(
             encoders[name], tmp / f"encoder_{samples}-{compression}.mlpackage", compression, palettes
         )
-    state = (dims.pred_layers, 1, dims.pred_hidden)
-    decoder = convert(
-        Decoder(sd, dims),
-        (
-            torch.zeros(1, dims.joint_hidden),
-            torch.tensor([dims.vocab_size], dtype=torch.int32),
-            torch.zeros(state),
-            torch.zeros(state),
-        ),
-        [
-            ct.TensorType("enc", shape=(1, dims.joint_hidden)),
-            ct.TensorType("label", shape=(1,), dtype=i32),
-            ct.TensorType("h", shape=state),
-            ct.TensorType("c", shape=state),
-        ],
-        [
-            ct.TensorType("logits", dtype=np.float16),
-            ct.TensorType("h_out", dtype=np.float32),
-            ct.TensorType("c_out", dtype=np.float32),
-        ],
-        ct.precision.FLOAT32 if decoder_units == "cpu" else ct.precision.FLOAT16,
-        tmp / "decoder.mlpackage",
-    )
     names = list(frontends)
     return [
         cpkg.Model("frontend", cpkg.save_multifunction(frontends, tmp / "frontend.mlpackage"), "cpu", names),
@@ -391,7 +341,13 @@ def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6
             names,
             cpkg.COMPRESSION[compression],
         ),
-        cpkg.Model("decoder", decoder, decoder_units),
+    ], [
+        cpkg.Weights(
+            "decoder",
+            native_decoder.KIND,
+            native_decoder.write_decoder(tmp / "decoder.safetensors", sd, exact_rows=dims.num_durations),
+            "the prediction network and the joint in int8 per row (the duration rows float32)",
+        )
     ]
 
 
@@ -400,8 +356,9 @@ def convert_models(nemo, tmp: Path, decoder_units: str, compression: str = "pal6
 
 class Parakeet(decode.Parakeet):
     """A Parakeet TDT package: the decoding of `decode.parakeet.Parakeet` (chunks, words,
-    segments, the greedy TDT loop) with the package's Core ML models; one decoder call per
-    greedy step."""
+    segments, the greedy TDT loop) with the package's Core ML front end and encoder, and its
+    decoder step: native from `weights.decoder` (version 3, `native_decoder`, as the Rust
+    decoder) or a Core ML `decoder` (versions 1 and 2)."""
 
     def __init__(self, directory: Path, compute_units: dict[str, str] | None = None):
         super().__init__(directory)
@@ -412,7 +369,13 @@ class Parakeet(decode.Parakeet):
         self.encoders = {
             n: cpkg.load(directory, "encoder", function_name(n), units.get("encoder")) for n in self.buckets
         }
-        self.decoder = cpkg.load(directory, "decoder", None, units.get("decoder"))
+        weights = manifests.read(directory).get("weights", {}).get("decoder")
+        if weights is not None:
+            self.native = native_decoder.Decoder(Path(directory) / weights["path"])
+            self._predicted = (None, None, None)  # (label, state, (g, after))
+        else:
+            self.native = None
+            self.decoder = cpkg.load(directory, "decoder", None, units.get("decoder"))
 
     def encode(self, samples: np.ndarray) -> decode.Chunk:
         n = next(b for b in self.buckets if b >= len(samples))
@@ -424,12 +387,16 @@ class Parakeet(decode.Parakeet):
         frames = int(out["enc_length"].reshape(-1)[0])
         return decode.Chunk(np.asarray(out["enc"], np.float32)[0], frames)
 
-    def initial_state(self) -> tuple[np.ndarray, np.ndarray]:
+    def initial_state(self):
+        if self.native is not None:
+            return self.native.initial_state()
         d = self.config["dims"]
         shape = (d["pred_layers"], 1, d["pred_hidden"])
         return np.zeros(shape, np.float32), np.zeros(shape, np.float32)
 
-    def step(self, frame: np.ndarray, label: int, state) -> tuple[int, int, tuple[np.ndarray, np.ndarray]]:
+    def step(self, frame: np.ndarray, label: int, state) -> tuple[int, int, object]:
+        if self.native is not None:
+            return self._native_step(frame, label, state)
         h, c = state
         out = self.decoder.predict({"enc": frame[None], "label": np.array([label], np.int32), "h": h, "c": c})
         if "logits" in out:
@@ -439,6 +406,19 @@ class Parakeet(decode.Parakeet):
         else:  # coreml_version 1: the decoder chose them
             token, duration = int(out["token"].reshape(-1)[0]), int(out["duration"].reshape(-1)[0])
         return token, duration, (out["h_out"].astype(np.float32), out["c_out"].astype(np.float32))
+
+    def _native_step(self, frame: np.ndarray, label: int, state) -> tuple[int, int, native_decoder.State]:
+        """The native step; the prediction network runs once per (label, state), as the Rust
+        decoder runs it once per emitted token."""
+        last_label, last_state, predicted = self._predicted
+        if last_label != label or last_state is not state:
+            predicted = self.native.predict(label, state)
+            self._predicted = (label, state, predicted)
+        g, after = predicted
+        logits = self.native.joint_logits(frame, g)
+        token = int(np.argmax(logits[: self.blank + 1]))
+        duration = self.config["durations"][int(np.argmax(logits[self.blank + 1 :]))]
+        return token, duration, after
 
 
 # Export ----------------------------------------------------------------------------------
@@ -552,7 +532,7 @@ def terms(name: str) -> cpkg.Terms:
     )
 
 
-def export(name: str, root: Path, compression: str = "pal6", decoder_units: str = "ane") -> Path:
+def export(name: str, root: Path, compression: str = "pal6") -> Path:
     """Exports checkpoint `name` (e.g. `tdt-0.6b-v3`) to `root/parakeet-<name><suffix>`
     (`SUFFIX` of the encoder's `compression`), verifies it against NeMo and writes
     `reference.json`."""
@@ -565,7 +545,7 @@ def export(name: str, root: Path, compression: str = "pal6", decoder_units: str 
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        models = convert_models(nemo, tmp, decoder_units, compression)
+        models, weights = convert_models(nemo, tmp, compression)
         vocab = rp.vocabulary_file(name, tmp / "vocab.sentencepiece")
         pieces = vocab.read_text(encoding="utf-8").split("\n")[:-1]
         config = {
@@ -591,6 +571,7 @@ def export(name: str, root: Path, compression: str = "pal6", decoder_units: str 
             config=config,
             vocabulary=("sentencepiece", vocab),
             models=models,
+            weights=weights,
         )
     seconds = round(time.perf_counter() - start, 1)
     verify(out, nemo, sd, dims)
