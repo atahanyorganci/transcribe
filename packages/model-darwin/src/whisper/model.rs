@@ -84,7 +84,8 @@ pub(super) struct Model {
     /// `config.prompt_samples`.
     prompt: Option<CoreMlModel>,
     /// The last window's encoder length (samples) and cross-attention keys and values
-    /// (Core ML's arrays, passed on to the prompt block without copying).
+    /// (Core ML's arrays, passed on to the prompt block without copying), kept from the
+    /// encoder until the prompt is decoded, for windows at `config.prompt_samples`.
     encoded: Option<(usize, MultiArray, MultiArray)>,
     state: State,
     /// `[n_vocab]` logit bias: `-inf` for suppressed tokens, 0 elsewhere.
@@ -368,6 +369,8 @@ impl Model {
     /// Encodes one window, zero-padded to the shortest encoder length that holds it, and
     /// writes its cross-attention keys and values into the decoder's state.
     fn encode(&mut self, window: &[f32]) -> Result<(), WhisperError> {
+        // The last window's encoder outputs, if kept, aren't needed any more.
+        self.encoded = None;
         let k = self.bucket(window.len());
         let (package, units) = (&self.package, self.units);
         let bucket = &mut self.buckets[k];
@@ -394,7 +397,9 @@ impl Model {
         let frames = cross_k.shape().get(1).copied().unwrap_or(0);
         self.state.copy_region_from("cross_k", &cross_k)?;
         self.state.copy_region_from("cross_v", &cross_v)?;
-        self.encoded = Some((samples, cross_k, cross_v));
+        if self.prompt.is_some() && Some(samples) == self.config.prompt_samples {
+            self.encoded = Some((samples, cross_k, cross_v));
+        }
         let ctx = self.config.dims.n_audio_ctx;
         let mask: Vec<F16> = (0..ctx)
             .map(|i| F16::from_f32(if i < frames { 0.0 } else { ATTN_MASK }))
@@ -499,6 +504,7 @@ impl Model {
             let prompt = super::prompt(&self.config, GUESSED_LANGUAGE, Task::Transcribe, true);
             self.prompt_block(&prompt[..n], &mut Vec::new())?;
         }
+        self.encoded = None;
         Ok(())
     }
 
@@ -583,6 +589,7 @@ impl Model {
                 (language, prompt, first)
             }
         };
+        self.encoded = None;
         self.scores.clear();
         self.scores.extend(first.iter().map(|&l| f64::from(l)));
         let no_speech_prob =
