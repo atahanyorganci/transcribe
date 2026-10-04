@@ -39,7 +39,11 @@ in [`parakeet-decoding.md`](../../packages/model-darwin/docs/spec/parakeet-decod
   - `encoder` (float16, `ane`): `(mel, mel_length) -> (enc [1, T, joint_hidden] f32,
     enc_length [1] i32)`: dw-striding subsampling masked to the valid length after every
     stage, the conformer layers with attention and convolution masked to `enc_length`, and
-    the joint's encoder projection. Frames past `enc_length` are undefined.
+    the joint's encoder projection. Frames past `enc_length` are undefined. The attention's
+    relative-position scores take the form fastest on the Neural Engine for `T` (one 1-D
+    slice up to 160 frames, NeMo's `rel_shift` below 300, a rotation without a shift from
+    300; equal in real arithmetic,
+    [MODELS-0003](../../packages/models/docs/decisions/MODELS-0003-encoder-attention.md)).
   - `decoder` (float16, `ane`; Core ML plans it on the CPU): one greedy TDT step,
     `(enc [1, joint_hidden] f32, label [1] i32, h, c [layers, 1, pred_hidden] f32) ->
     (logits [1, vocab_size + 1 + num_durations] f16, h_out, c_out)`: the prediction network

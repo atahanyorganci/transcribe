@@ -17,6 +17,10 @@ The package (`docs/spec/parakeet-package.md`, Core ML models) has three models:
   TDT loop. Core ML runs this small step on the CPU, where an argmax in the graph cost
   0.06 of its 0.41 ms (REC-0028).
 
+The encoder's relative-position attention scores take the form that runs fastest on the
+Neural Engine at each encoder length (MODELS-0003): NeMo's `rel_shift` at 15 s, one 1-D slice
+at 5 and 10 s, and a sin/cos rotation without any shift at 30 s.
+
 The Neural Engine runs attention over long inputs poorly (15 s: 26 ms, 30 s: 87 ms,
 60 s: 297 ms on an M4), so the encoder stops at 30 s and longer audio is chunked in 30 s
 windows. Buckets of 5, 10 and 15 s keep dictation-length audio fast (REC-0028). Not 15 s
@@ -59,6 +63,19 @@ ATTN_MASK = -10000.0  # NeMo's INF_VAL
 AUDIO_BUCKETS = (5 * SAMPLE_RATE, 10 * SAMPLE_RATE, 15 * SAMPLE_RATE, 30 * SAMPLE_RATE)
 # At most a quarter of a chunk (`decode.parakeet.Parakeet.chunks`).
 CHUNK_OVERLAP = AUDIO_BUCKETS[-1] // 4
+# Encoder frames up to which the relative-position scores are aligned by one 1-D slice, and
+# from which by a rotation without any shift; NeMo's `rel_shift` between (MODELS-0003: on
+# the Neural Engine, the slice is as fast at 63 frames and 6 % faster at 126 but 2x slower at
+# 188; the rotation is 23 % slower at 126 and 18 % faster at 376).
+REL_SLICE_MAX_FRAMES = 160
+REL_ROTATION_MIN_FRAMES = 300
+
+
+def rel_position_form(frames: int) -> str:
+    """`slice`, `shift` (NeMo's `rel_shift`) or `rotation` for an encoder of `frames`."""
+    if frames <= REL_SLICE_MAX_FRAMES:
+        return "slice"
+    return "rotation" if frames >= REL_ROTATION_MIN_FRAMES else "shift"
 
 
 def mel_frames(samples: int) -> int:
@@ -197,16 +214,43 @@ class Encoder(Weights):
         q = heads(F.linear(x, self.p(f"{name}.linear_q.weight")))
         k = heads(F.linear(x, self.p(f"{name}.linear_k.weight")))
         v = heads(F.linear(x, self.p(f"{name}.linear_v.weight")))
-        pp = heads(F.linear(pos[None], self.p(f"{name}.linear_pos.weight")))  # [1, h, 2t - 1, dk]
         q_u = q + self.p(f"{name}.pos_bias_u")[None, :, None, :]
         q_v = q + self.p(f"{name}.pos_bias_v")[None, :, None, :]
-        bd = q_v @ pp.transpose(-1, -2)  # [1, h, t, 2t - 1]
-        # rel_shift: bd[i, t - 1 - i + j], the score for relative position i - j.
-        bd = F.pad(bd, (1, 0)).reshape(1, h, 2 * t, t)[:, :, 1:].reshape(1, h, t, 2 * t - 1)[..., :t]
+        bd = self._relative_scores(name, q_v, pos, t)  # [1, h, t, t]
         scores = (q_u @ k.transpose(-1, -2) + bd) * dk**-0.5
         scores = torch.where(key > 0, scores, torch.full_like(scores, ATTN_MASK))
         out = torch.softmax(scores, dim=-1) @ v
         return F.linear(out.transpose(1, 2).reshape(1, t, d), self.p(f"{name}.linear_out.weight"))
+
+    def _relative_scores(self, name: str, q_v: torch.Tensor, pos: torch.Tensor, t: int) -> torch.Tensor:
+        """The relative-position scores `bd[i, j] = q_v[i] . linear_pos(pe(i - j))` per head
+        (`[1, h, t, t]`), in the form `rel_position_form(t)` picks; the three are equal in
+        real arithmetic."""
+        d, h = self.dims.d_model, self.dims.n_heads
+        dk = d // h
+        w = self.p(f"{name}.linear_pos.weight")  # [d, d]
+        form = rel_position_form(t)
+        if form == "rotation":
+            # pe(r) interleaves sin(r w_k) and cos(r w_k); with u = q_v W_pos (columns even,
+            # then odd), sin/cos of i - j split into products of sin/cos of i and of j:
+            # bd = [a | b] @ [cos(j w) | sin(j w)]^T, a = u_even sin(i w) + u_odd cos(i w),
+            # b = u_odd sin(i w) - u_even cos(i w).
+            order = torch.cat([torch.arange(0, d, 2), torch.arange(1, d, 2)])
+            u = q_v @ w[:, order].reshape(h, dk, d)  # [1, h, t, d]
+            omega = torch.exp(torch.arange(0, d, 2, dtype=torch.float64) * -(math.log(10000.0) / d))
+            angles = torch.arange(t, dtype=torch.float64)[:, None] * omega  # [t, d / 2]
+            sin, cos = torch.sin(angles).float(), torch.cos(angles).float()
+            even, odd = u[..., : d // 2], u[..., d // 2 :]
+            ab = torch.cat([even * sin + odd * cos, odd * sin - even * cos], dim=-1)
+            return ab @ torch.cat([cos, sin], dim=-1).T
+        pp = F.linear(pos[None], w).reshape(1, -1, h, dk).transpose(1, 2)  # [1, h, 2t - 1, dk]
+        bd = q_v @ pp.transpose(-1, -2)  # [1, h, t, 2t - 1]
+        if form == "slice":
+            # bd[i, t - 1 - i + j] is at flat index t - 1 + i (2t - 2) + j of [t, 2t - 1].
+            flat = bd.reshape(1, h, t * (2 * t - 1))[..., t - 1 : t - 1 + t * (2 * t - 2)]
+            return flat.reshape(1, h, t, 2 * t - 2)[..., :t]
+        # NeMo's rel_shift: bd[i, t - 1 - i + j], the score for relative position i - j.
+        return F.pad(bd, (1, 0)).reshape(1, h, 2 * t, t)[:, :, 1:].reshape(1, h, t, 2 * t - 1)[..., :t]
 
     def _conv(self, i: int, name: str, x: torch.Tensor, n: torch.Tensor) -> torch.Tensor:
         y = F.linear(x, self.p(f"{name}.pointwise_conv1.weight")[:, :, 0])
@@ -400,36 +444,57 @@ class Parakeet(decode.Parakeet):
 # Export ----------------------------------------------------------------------------------
 
 
+def _nemo_encoder(nemo, audio: np.ndarray) -> np.ndarray:
+    """NeMo's encoder output and the joint's encoder projection of `audio` (unpadded)."""
+    with torch.inference_mode():
+        signal, length = torch.from_numpy(audio)[None], torch.tensor([len(audio)])
+        mel, mel_len = nemo.preprocessor(input_signal=signal, length=length)
+        enc, enc_len = nemo.encoder(audio_signal=mel, length=mel_len)
+        return nemo.joint.project_encoder(enc.transpose(1, 2))[0, : int(enc_len)].numpy()
+
+
 def verify(out: Path, nemo, sd: dict, dims: rp.Dims) -> None:
-    """Checks the PyTorch ports against NeMo in float32 (features and encoder output on
-    JFK), then the package's transcripts of JFK and the long-form clip against NeMo's by
-    word error rate (the Neural Engine computes in float16)."""
+    """Checks the PyTorch ports against NeMo in float32 (features on JFK; the encoder at
+    every encoder length, on JFK or its first part, so every form of the relative-position
+    scores is checked), then the package's transcripts of JFK and the long-form clip against
+    NeMo's by word error rate (the Neural Engine computes in float16)."""
     from transcribe_models.eval import wer
 
     audio = refs.reference_audio()
     n = len(audio)
     with torch.inference_mode():
         mel_ref, mel_len = nemo.preprocessor(input_signal=torch.from_numpy(audio)[None], length=torch.tensor([n]))
-        enc_ref, enc_len = nemo.encoder(audio_signal=mel_ref, length=mel_len)
-        proj_ref = nemo.joint.project_encoder(enc_ref.transpose(1, 2))[0].numpy()
-        bucket = next(b for b in AUDIO_BUCKETS if b >= n)
-        padded = torch.zeros(bucket)
+        padded = torch.zeros(AUDIO_BUCKETS[-1])
         padded[:n] = torch.from_numpy(audio)
-        mel, mel_length = Frontend(sd)(padded, torch.tensor([n], dtype=torch.int32))
-        enc, enc_length = Encoder(sd, dims)(mel, mel_length)
+        mel, _ = Frontend(sd)(padded, torch.tensor([n], dtype=torch.int32))
     valid = int(mel_len)
     mel_err = float((mel[0, :, :valid] - mel_ref[0, :, :valid]).abs().max())
-    frames = int(enc_len)
-    enc_err = float(np.abs(enc[0, :frames].numpy() - proj_ref).max() / np.abs(proj_ref).max())
-    print(f"  PyTorch port vs NeMo: features max|Δ| {mel_err:.1e}, encoder max|Δ|/max {enc_err:.1e}")
-    assert int(enc_length) == frames
-    assert mel_err < 2e-3 and enc_err < 1e-3, "the PyTorch port differs from NeMo"
-
+    print(f"  PyTorch port vs NeMo: features max|Δ| {mel_err:.1e}")
+    assert mel_err < 2e-3, "the PyTorch front end differs from NeMo"
+    encoder = Encoder(sd, dims)
     exported = Parakeet(out)
-    chunk = exported.encode(audio)
-    assert chunk.frames == frames, (chunk.frames, frames)
-    err = np.abs(chunk.enc[:frames] - proj_ref)
-    print(f"  Core ML encoder vs NeMo: max|Δ|/max {err.max() / np.abs(proj_ref).max():.1e}")
+    for bucket in AUDIO_BUCKETS:
+        piece = audio[: min(n, bucket - SAMPLE_RATE // 2)]
+        ref = _nemo_encoder(nemo, piece)
+        frames = len(ref)
+        padded = torch.zeros(bucket)
+        padded[: len(piece)] = torch.from_numpy(piece)
+        with torch.inference_mode():
+            mel, mel_length = Frontend(sd)(padded, torch.tensor([len(piece)], dtype=torch.int32))
+            enc, enc_length = encoder(mel, mel_length)
+        assert int(enc_length) == frames, (int(enc_length), frames)
+        enc_err = float(np.abs(enc[0, :frames].numpy() - ref).max() / np.abs(ref).max())
+        chunk = exported.encode(piece)
+        assert chunk.frames == frames, (chunk.frames, frames)
+        coreml_err = float(np.abs(chunk.enc[:frames] - ref).max() / np.abs(ref).max())
+        t = mel_frames(bucket)
+        for _ in range(3):
+            t = (t - 1) // 2 + 1
+        print(
+            f"  {bucket / SAMPLE_RATE:.0f} s ({t} frames, {rel_position_form(t)}): encoder vs NeMo max|Δ|/max "
+            f"PyTorch port {enc_err:.1e}, Core ML {coreml_err:.1e}"
+        )
+        assert enc_err < 1e-3, f"the PyTorch encoder differs from NeMo at {bucket} samples"
     normalize = wer.normalizer("en")
     cases = [("jfk", audio)]
     long = paths.repo_root() / refs.LONG_AUDIO

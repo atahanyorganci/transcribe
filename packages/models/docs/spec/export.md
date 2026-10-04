@@ -55,7 +55,9 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
 
 - **Source:** PyTorch modules that read the reference checkpoint's tensors:
   openai-whisper's own modules for Whisper's encoder and decoder blocks (attention in the
-  decoder written out), ports for Parakeet (`parakeet.Frontend`, `Encoder`, `Decoder`) and
+  decoder written out), ports for Parakeet (`parakeet.Frontend`, `Encoder`, whose
+  relative-position scores take a form per encoder length,
+  [MODELS-0003](../decisions/MODELS-0003-encoder-attention.md); `Decoder`) and
   the cache-aware models (`nemotron.Frontend`, `Encoder` for one window with an attention
   context, its caches in and out and an optional prompt, `Decoder` over a block of frames) and Cohere (`cohere.Frontend`, `Encoder` for a segment
   of layers, the stateful `Decoder`).

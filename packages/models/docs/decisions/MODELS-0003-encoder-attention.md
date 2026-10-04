@@ -1,6 +1,6 @@
 ---
 id: MODELS-0003
-status: open
+status: proposed
 provenance:
   - branch perf/investigation, 2026-10-03 (spikes/encoder-layout, examples/plan --operators, examples/calls, examples/profile)
 supersedes: []
@@ -109,21 +109,45 @@ short lengths. Six times the four layers is the package's encoder within 21 % (9
 
 ## Decision
 
-Open. The spike points at **A's layout with C**: for Parakeet's encoder it projects −1 ms
-(−7 %) at 10 s and −15 ms (−18 %) at 30 s, with the same math. Accepting it needs the real
-encoders exported both ways and verified (the exporter's comparison with PyTorch,
-references, word error rates), the rotation checked against each architecture's positional
-encoding (Parakeet's and Nemotron's are sinusoidal; Cohere's `relative_k_proj` positions to
-check; Nemotron's streaming windows attend t queries to L positions), and the crossover
-measured per package. D is a separate accuracy question for the 5 s length only.
+**A's layout with C, in Parakeet TDT's exporter** (`parakeet.rel_position_form`): one 1-D
+slice up to 160 frames (the 5 and 10 s lengths), NeMo's `rel_shift` below 300 (15 s), the
+rotation from 300 (30 s). The forms are equal in real arithmetic; the exporter now checks
+the float32 port against NeMo at every encoder length, so each form is checked. Not B
+(slower), not D (4-bit palettes change the weights for 13 % at 5 s only; an accuracy
+question of its own), not E.
+
+Not yet in the other conformer exporters: Nemotron's and EOU's cache-aware windows attend
+t queries to L cached positions (`nemotron.Encoder._attention`), whose forms need their own
+timing per window; Cohere's encoder needs the gated checkpoint re-exported, and its
+positional encoding checked for the rotation. Both stay open.
 
 ## Consequences
 
-- Dictation lengths (5–10 s) are near what the graph allows: at 5 s the bound is the
-  weights' bytes, at 10 s the gain is ~1 ms. The large gains are for 30 s windows (long
-  audio, Cohere's and Parakeet's chunks).
-- Whisper's encoder (absolute positions, `scaled_dot_product_attention`, superlinear from
-  20 to 30 s) isn't covered.
+- Parakeet's 30 s encoder (long audio, chunked in 30 s) is 18 % faster and the 10 s one 8 %;
+  dictation's 5 s length is unchanged (bound by the weights' bytes).
+- A form is picked by the encoder length at export; a new length needs its timing.
+- Dictation lengths (5–10 s) are near what the graph allows. Whisper's encoder (absolute
+  positions, `scaled_dot_product_attention`, superlinear from 20 to 30 s) isn't covered.
 - `examples/plan --operators` gives Core ML's per-operator estimate; at 5 s it agrees with
   the spike (matrix products 82 % of the layers), but it can't attribute time to
   `rel_shift`'s reshapes at longer lengths: the ablation measures that.
+
+## Evidence: implementation
+
+Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1. Parakeet TDT v3's
+encoder per call (`examples/calls`, median of 40, two runs within 0.5 %; the previous forms
+from `main`'s package and, for 5 and 10 s, the version 2 package the same day):
+
+| Length (frames) | Form | Before | After |
+|---|---|---|---|
+| 5 s (63) | slice | 7.61 ms | 7.62 ms |
+| 10 s (126) | slice | 14.33 ms | 13.15 ms |
+| 15 s (188) | `rel_shift` | 25.84 ms | 25.84 ms |
+| 30 s (376) | rotation | 86.57 ms | 70.66 ms |
+
+The export's checks (v3 / v2): the float32 port against NeMo at 5, 10, 15 and 30 s within
+2.4e-6 / 1.2e-6, 2.1e-6 / 1.5e-5, 6.2e-6 / 5.9e-6, 1.0e-5 / 3.8e-6 of the largest value; the
+Core ML encoder's largest difference from NeMo as `main`'s package's (6-bit palettes in
+float16: 0.65 at 4.5 s of JFK for both, 0.41 at 11 s), its mean lower at 4.5 and 9.5 s
+(0.16 against 0.20). Transcripts: JFK 0.0 %, the 62 s clip 0.7 % / 0.0 % from NeMo's; WER
+in REC-0030's evidence (the same packages).
