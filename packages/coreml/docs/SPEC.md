@@ -64,5 +64,6 @@ and a multifunction model.
 ## Examples
 
 `examples/calls.rs` times predictions of compiled models on zero inputs (`--units`,
-`--function`, `--calls`, `--idle`, `--backings` for `predict_into`): load time, median and 90th percentile per call, for
+`--function`, `--calls`, `--idle`, `--backings` for `predict_into`, `--interleave` to call
+the models in turn as a pipeline does): load time, median and 90th percentile per call, for
 comparing variants of small models whose per-call latency dominates.
