@@ -268,7 +268,8 @@ class Whisper:
         e = np.exp(first.astype(np.float64) - first.max())
         window.no_speech_prob = float(e[self.tokens["no_speech"]] / e.sum())
         offset = len(prompt)
-        max_tokens = min(max_tokens, self.dims["n_text_ctx"] - offset)
+        positions = self.config.get("decoder_positions", self.dims["n_text_ctx"])
+        max_tokens = min(max_tokens, positions - offset)
         state = SamplerState()
         while len(window.tokens) < max_tokens:
             bias = self.suppress_first if not window.tokens else self.suppress

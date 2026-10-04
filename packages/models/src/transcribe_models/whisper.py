@@ -9,12 +9,19 @@ The package (`docs/spec/whisper-package.md`, Core ML models) has three models:
 * `encoder` (float16, Neural Engine), the same functions: `mel -> (cross_k, cross_v)`
   `[n_text_layer, n / 320, n_text_state]` float16, the cross-attention keys and values of
   every decoder layer (short windows use the first positional embeddings);
-* `decoder` (float16, int8 weights, Neural Engine), stateful: one token per call,
+* `decoder` (float16, 6-bit weights, Neural Engine), stateful: one token per call,
   `(token [1, 1] i32, offset [1] i32, cross_mask [1, 1, 1, n_audio_ctx] f16) -> logits
-  [1, n_vocab] f16`, with the states `k_cache`, `v_cache` `[n_text_layer, n_text_ctx,
-  n_text_state]` (written at `offset`) and `cross_k`, `cross_v` `[n_text_layer,
-  n_audio_ctx, n_text_state]`, which the host fills from the encoder once per window.
-  `cross_mask` is 0 for the window's frames and -10000 for the rest of the state.
+  [1, n_vocab] f16`, with the states `k_cache`, `v_cache` `[n_text_layer,
+  decoder_positions, n_text_state]` (the token's keys and values written in place at
+  `offset`) and `cross_k`, `cross_v` `[n_text_layer, n_audio_ctx, n_text_state]`, which the
+  host fills from the encoder once per window. `cross_mask` is 0 for the window's frames
+  and -10000 for the rest of the state.
+
+The self-attention caches hold `DECODER_POSITIONS` (256) positions, not `n_text_ctx` (448):
+a window decodes at most `max_tokens` (224) after a prompt of at most 4 tokens. Writing the
+token's row in place (a dynamic `slice_update`) instead of blending the whole cache with a
+one-hot mask, and attending over 256 positions, makes a large-v3-turbo step 13 % faster
+with the same logits (REC-0029).
 
 Whisper's token suppression and timestamp rules run on the host: `decode.whisper.sample`,
 and `whisper::sample` in Rust.
@@ -44,7 +51,10 @@ from transcribe_models import reference as refs
 from transcribe_models.decode import whisper as dw
 from transcribe_models.reference import whisper as rw
 
-COREML_VERSION = 1
+COREML_VERSION = 2
+# Positions of the decoder's self-attention caches: the longest prompt (4 tokens:
+# start of transcript, language, task, no timestamps) and `max_tokens` (224).
+DECODER_POSITIONS = 256
 SAMPLE_RATE = 16_000
 N_FFT = 400
 HOP_LENGTH = 160
@@ -144,8 +154,8 @@ class Decoder(torch.nn.Module):
         self.decoder = model.decoder
         self.heads = d.n_text_head
         self.d = d.n_text_state
-        self.ctx = d.n_text_ctx
-        shape = (d.n_text_layer, d.n_text_ctx, d.n_text_state)
+        self.ctx = DECODER_POSITIONS
+        shape = (d.n_text_layer, DECODER_POSITIONS, d.n_text_state)
         cross = (d.n_text_layer, d.n_audio_ctx, d.n_text_state)
         self.register_buffer("k_cache", torch.zeros(shape))
         self.register_buffer("v_cache", torch.zeros(shape))
@@ -157,13 +167,12 @@ class Decoder(torch.nn.Module):
         ctx = self.ctx
         x = dec.token_embedding(token) + dec.positional_embedding[offset][None]  # [1, 1, D]
         positions = torch.arange(ctx)
-        write = (positions == offset).reshape(1, ctx, 1).to(x.dtype)
         mask = torch.where(positions <= offset, 0.0, ATTN_MASK).reshape(1, 1, 1, ctx)
         for i, block in enumerate(dec.blocks):
             h = block.attn_ln(x)
             q, k, v = block.attn.query(h), block.attn.key(h), block.attn.value(h)
-            self.k_cache[i : i + 1] = self.k_cache[i : i + 1] * (1 - write) + k * write
-            self.v_cache[i : i + 1] = self.v_cache[i : i + 1] * (1 - write) + v * write
+            self.k_cache[i : i + 1, offset : offset + 1] = k
+            self.v_cache[i : i + 1, offset : offset + 1] = v
             a = _attention(q, self.k_cache[i : i + 1], self.v_cache[i : i + 1], self.heads, self.d, mask)
             x = x + block.attn.out(a)
             q = block.cross_attn.query(block.cross_attn_ln(x))
@@ -237,7 +246,7 @@ def convert_models(
     i32 = torch.int32
     example = (torch.zeros(1, 1, dtype=i32), torch.zeros(1, dtype=i32), torch.zeros(1, 1, 1, d.n_audio_ctx))
     traced = torch.jit.trace(Decoder(reference).eval(), example, check_trace=False)
-    cache = (d.n_text_layer, d.n_text_ctx, d.n_text_state)
+    cache = (d.n_text_layer, DECODER_POSITIONS, d.n_text_state)
     cross = (d.n_text_layer, d.n_audio_ctx, d.n_text_state)
 
     def state(name, shape):
@@ -435,10 +444,12 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
             "sample_rate": SAMPLE_RATE,
             "chunk_samples": CHUNK_SAMPLES,
             "coreml_version": COREML_VERSION,
+            "decoder_positions": DECODER_POSITIONS,
             "audio_buckets": list(buckets),
             "dims": dataclasses.asdict(reference.dims),
             **rw.decoding_config(reference),
         }
+        assert DECODER_POSITIONS >= 4 + config["max_tokens"], "the caches can't hold a window"
         encoding = "multilingual" if reference.is_multilingual else "gpt2"
         manifest = cpkg.write(
             out,

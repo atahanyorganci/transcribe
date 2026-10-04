@@ -1,0 +1,77 @@
+---
+id: REC-0029
+status: proposed
+provenance:
+  - branch perf/investigation, 2026-10-03 (examples/profile, examples/calls, Instruments)
+supersedes: []
+superseded-by: []
+---
+
+# REC-0029: Stateful decoders write each token's keys and values in place, and Whisper's caches hold the positions a window can use
+
+## Question
+
+Profiling every step of a transcription (`examples/profile`) put host-side copies under 1 %
+of every model's time; the rest is Core ML predictions, and for Whisper and Cohere most of
+it is decoder steps on the Neural Engine (Whisper large-v3-turbo 3.2 ms per step, 45 % of a
+dictation clip; Cohere 4.7 ms, 75 %). Instruments' Neural Engine intervals showed the step
+is hardware time (turbo: 2.97 of 3.2 ms), so the cost is in the graph. The graph wrote the
+step's keys and values by blending the whole self-attention cache with a one-hot mask,
+`cache · (1 − write) + k · write`, rewriting every position of every layer each step
+(turbo: 18 MB of traffic per step, large-v3 147 MB), and attended over all `n_text_ctx`
+(448) positions while a window uses at most 228 (a 4-token prompt and `max_tokens`, 224).
+Can a step do less?
+
+## Options
+
+- **A. Keep the masked blend** over 448 positions.
+- **B. Shorter caches:** 256 positions (the window's limit, rounded up).
+- **C. In-place writes:** `cache[layer, offset] = k`, a `slice_update` with a dynamic
+  offset on the state.
+- **D. B and C.**
+
+## Decision
+
+**D** for Whisper (`coreml_version` 2, `decoder_positions` 256 in the config; readers still
+run version 1 packages, whose caches have `n_text_ctx` positions). The logits are the
+same as A's (30 steps on random cross-attention states, bit for bit) and every re-exported
+package's references equal the previous ones byte for byte, so transcripts don't change.
+Cohere's decoder takes C only: its reference decodes up to 1,024 positions.
+
+## Consequences
+
+- Whisper packages re-exported: decoder steps 13–18 % faster (large-v3 not yet measured;
+  its cache is 8× turbo's).
+- A window can't decode past 256 positions; `max_tokens_per_segment` is limited to the
+  positions left after the prompt, as it was to `n_text_ctx`.
+- The exporter asserts the caches hold the longest prompt and `max_tokens`.
+
+## Evidence
+
+Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1.
+
+Whisper large-v3-turbo decoder step, per call on zeros (`examples/calls`, median of 150,
+back to back, two runs):
+
+| Variant | ms per step |
+|---|---|
+| package (A, 448 positions) | 3.221 / 3.228 |
+| A, re-converted | 3.226 / 3.223 |
+| B (256, masked blend) | 2.950 / 2.954 |
+| C (448, in place) | 2.858 / 2.857 |
+| D (256, in place) | 2.799 / 2.800 |
+
+Re-exported packages against `main`'s, same binary, dictation clips back to back (`bench`,
+fastest of 2):
+
+| Package | Decoder ms per call | Median clip |
+|---|---|---|
+| whisper-tiny.en | 0.834 → 0.713 | 45 → 41 ms |
+| whisper-base.en | 1.381 → 1.145 | 77 → 70 ms |
+| whisper-small | 3.981 → 3.261 | 236 → 211 ms |
+| whisper-large-v3-turbo | 3.198 → 2.787 | 191 → 177 ms |
+
+Profile of a dictation clip before (back to back; `examples/profile`): turbo 254 ms =
+encoder 137 (54 %) + decoder steps 113 (45 %, 35 calls) + sampling 2.3 + the cross-attention
+hand-over 0.4 + front end 0.7; the Neural Engine's interval for a step 2.97 ms (Instruments,
+Core AI template).

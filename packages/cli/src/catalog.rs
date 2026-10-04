@@ -94,7 +94,7 @@ pub fn platform() -> String {
 /// `requires.graph`, the config's `coreml_version`).
 pub fn supported_graphs(architecture: &str) -> &'static [u32] {
     match architecture {
-        whisper::ARCHITECTURE => &[whisper::COREML_VERSION],
+        whisper::ARCHITECTURE => whisper::COREML_VERSIONS,
         parakeet::ARCHITECTURE => parakeet::COREML_VERSIONS,
         nemotron::ARCHITECTURE => &[nemotron::COREML_VERSION],
         cohere::ARCHITECTURE => &[cohere::COREML_VERSION],

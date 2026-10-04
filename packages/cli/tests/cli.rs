@@ -538,8 +538,11 @@ fn a_real_package_end_to_end() {
         eprintln!("skipped: models/whisper-tiny.en or testdata/jfk.wav is missing");
         return;
     }
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(package.join("config.json")).unwrap()).unwrap();
+    let graph = config["coreml_version"].as_u64().unwrap() as u32;
     let hub = Hub::start();
-    let variant = hub.serve(&package, "t/whisper-tiny.en-6bit-coreml", "r1", 1);
+    let variant = hub.serve(&package, "t/whisper-tiny.en-6bit-coreml", "r1", graph);
     hub.set_catalog(vec![model("whisper-tiny.en", variant)]);
     let env = Env::new(&hub);
     let output = env.run(&["pull", "whisper-tiny.en"]);

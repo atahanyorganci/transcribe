@@ -28,8 +28,12 @@ use crate::{
     profile::{guard, span},
 };
 
-/// Version of the Core ML models' signatures this crate runs (`coreml_version`).
-pub const COREML_VERSION: u32 = 1;
+/// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
+pub const COREML_VERSION: u32 = 2;
+/// Versions this crate runs: 1 (self-attention caches of `n_text_ctx` positions, blended
+/// with a one-hot mask) and 2 (`decoder_positions`, written in place, decision `REC-0029`);
+/// the signatures are the same.
+pub const COREML_VERSIONS: &[u32] = &[1, COREML_VERSION];
 /// Additive attention mask of the cross-attention frames past the window.
 const ATTN_MASK: f32 = -10_000.0;
 /// `max_initial_timestamp` (1 s) in timestamp steps of 20 ms.
@@ -245,9 +249,9 @@ impl Model {
         config: Config,
         options: &WhisperOptions,
     ) -> Result<Self, WhisperError> {
-        if config.coreml_version != COREML_VERSION {
+        if !COREML_VERSIONS.contains(&config.coreml_version) {
             return Err(WhisperError::Unsupported(format!(
-                "Core ML version {} (this crate runs {COREML_VERSION}); re-export the model",
+                "Core ML version {} (this crate runs {COREML_VERSIONS:?}); re-export the model",
                 config.coreml_version
             )));
         }
@@ -437,7 +441,7 @@ impl Model {
         // The log-probabilities only decide whether a likely-silent window is silent.
         let logprob = no_speech_prob > f64::from(super::segments::NO_SPEECH_THRESHOLD);
         let mut offset = prompt.len();
-        let max_tokens = max_tokens.min(self.config.dims.n_text_ctx.saturating_sub(offset));
+        let max_tokens = max_tokens.min(self.config.decoder_positions().saturating_sub(offset));
         let mut output = WindowOutput {
             language,
             tokens: Vec::new(),

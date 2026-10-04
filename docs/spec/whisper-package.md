@@ -10,8 +10,11 @@ encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
 - **Vocabulary:** `tiktoken` (`<base64 token bytes> <rank>` per line).
 - **Config:**
   - `sample_rate`, `chunk_samples` (30 s);
-  - `coreml_version`: the model signatures below are version 1, and readers reject other
-    versions;
+  - `coreml_version`: the model signatures below are version 2; readers also run version
+    1 (no `decoder_positions`: caches of `n_text_ctx` positions) and reject other versions;
+  - `decoder_positions` (version 2): positions of the decoder's self-attention caches, 256:
+    the longest prompt (4 tokens) and `max_tokens` (224)
+    ([REC-0029](../decisions/REC-0029-decoder-caches.md));
   - `audio_buckets`: encoder input lengths in samples, ascending, ending with
     `chunk_samples`: 10, 20 and 30 s for large-v3 and large-v3-turbo, 30 s alone for the
     other checkpoints;
@@ -28,8 +31,10 @@ encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
     embeddings, like whisper.cpp's `audio_ctx`.
   - `decoder` (float16, `ane`), stateful, one token per call: `(token [1, 1] i32, offset [1] i32,
     cross_mask [1, 1, 1, n_audio_ctx] f16) -> logits [1, n_vocab] f16`. States (float16):
-    - `k_cache`, `v_cache` `[n_text_layer, n_text_ctx, n_text_state]`: self-attention
-      keys and values, written at `offset`; attention is causal over `position <= offset`;
+    - `k_cache`, `v_cache` `[n_text_layer, decoder_positions, n_text_state]`:
+      self-attention keys and values, the token's row written in place at `offset`
+      (version 1 blended the whole cache with a one-hot mask); attention is causal over
+      `position <= offset`;
     - `cross_k`, `cross_v` `[n_text_layer, n_audio_ctx, n_text_state]`, which the caller
       fills from the encoder (the first `n / 320` frames) before decoding a window.
 

@@ -14,7 +14,8 @@ same rules step for step, and the Rust tests reproduce its transcripts token for
   the rest of the audio.
 - `Translate` on an English-only checkpoint is an error.
 - `max_tokens_per_segment` defaults to `config.max_tokens` (`n_text_ctx / 2`) and is further
-  limited to the decoder context left after the prompt.
+  limited to the decoder positions left after the prompt (`config.decoder_positions`, or
+  `n_text_ctx` in version 1 packages).
 
 ## One window
 

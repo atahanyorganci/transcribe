@@ -32,7 +32,7 @@ use transcribe_core::{
 use self::model::Model;
 pub use self::{
     config::{Config, Dims, SpecialTokens},
-    model::{COREML_VERSION, SamplerState, sample},
+    model::{COREML_VERSION, COREML_VERSIONS, SamplerState, sample},
     vocab::{Vocab, VocabError},
 };
 use crate::{

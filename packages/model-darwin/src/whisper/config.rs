@@ -9,8 +9,12 @@ use serde::Deserialize;
 pub struct Config {
     pub sample_rate: u32,
     /// Version of the Core ML models' signatures; this crate runs
-    /// [`super::COREML_VERSION`].
+    /// [`super::COREML_VERSIONS`].
     pub coreml_version: u32,
+    /// Positions of the decoder's self-attention caches (version 2: 256); `None` (version
+    /// 1): `dims.n_text_ctx`.
+    #[serde(default)]
+    pub decoder_positions: Option<usize>,
     /// Encoder input lengths (samples) the package has, ascending; the last is
     /// `chunk_samples` (30 s). Only large-v3 and large-v3-turbo have shorter ones
     /// (decision `REC-0016`).
@@ -28,6 +32,13 @@ pub struct Config {
     pub suppress_blank: Vec<u32>,
     /// Default maximum number of tokens per window.
     pub max_tokens: usize,
+}
+
+impl Config {
+    /// Positions the decoder can hold: prompt and sampled tokens of one window.
+    pub fn decoder_positions(&self) -> usize {
+        self.decoder_positions.unwrap_or(self.dims.n_text_ctx)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
