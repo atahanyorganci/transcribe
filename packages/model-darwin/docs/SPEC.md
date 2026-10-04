@@ -139,6 +139,11 @@ manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and impl
 `stats()` and `streams_natively()`. `LoadOptions` (`warmup`, `compute_units`, `boost`) maps
 to each model's options.
 
+`profile::start()` and `profile::finish()` record, on the calling thread, the time of each
+step of the pipelines between them as named spans (`frontend.input`, `frontend.predict`,
+`encoder.predict`, `encoder.handover`, `decoder.predict`, `decoder.sample`, …), each with
+its total and count; off, a span costs a thread-local check.
+
 ### `Package`
 
 Reads the [model package format](../../../docs/spec/model-package.md).
@@ -172,6 +177,9 @@ Transcribing a file is the `transcribe` command's job (`packages/cli`, which rep
   class first ([REC-L-0003](../../../docs/lessons/REC-L-0003-measurement-noise.md)).
   `--loop SECONDS` transcribes one clip, or a set's clips in turn, repeatedly for power
   measurements (`transcribe-power`).
+- `examples/profile.rs`: the `profile` spans per package as a table (ms per clip, calls,
+  µs per call, share), over the dictation clips or `--audio`, fastest of `--runs` after
+  `--idle` seconds.
 - `examples/plan.rs`: where Core ML plans to run each model's operations
   (`transcribe_coreml::compute_plan`) on the package's compute units or `--units`: operations
   and estimated cost per device and the operators planned for the CPU, per model (and per

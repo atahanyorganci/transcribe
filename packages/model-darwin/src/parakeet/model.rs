@@ -18,7 +18,12 @@ use std::time::{Duration, Instant};
 use transcribe_coreml::{DataType, Model as CoreMlModel, MultiArray};
 
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
-use crate::{Stats, common::EncoderTimes, package::Package};
+use crate::{
+    Stats,
+    common::EncoderTimes,
+    package::Package,
+    profile::{guard, span},
+};
 
 /// Version of the Core ML models' signatures the exporter writes (`coreml_version`).
 pub const COREML_VERSION: u32 = 2;
@@ -97,21 +102,35 @@ impl Model {
     ) -> Result<(Vec<f32>, usize), ParakeetError> {
         let start = Instant::now();
         let bucket = &self.buckets[self.bucket(samples.len())?];
-        let mut padded = vec![0f32; bucket.samples];
-        padded[..samples.len()].copy_from_slice(samples);
-        let audio = MultiArray::from_slice(&padded, &[bucket.samples])?;
-        let length = MultiArray::from_slice(&[samples.len() as i32], &[1])?;
-        let features = bucket
-            .frontend
-            .predict(&[("audio", &audio), ("length", &length)])?;
-        let (mel, mel_length) = (features.get("mel")?, features.get("mel_length")?);
+        let (audio, length) = span("frontend.input", || {
+            let mut padded = vec![0f32; bucket.samples];
+            padded[..samples.len()].copy_from_slice(samples);
+            Ok::<_, ParakeetError>((
+                MultiArray::from_slice(&padded, &[bucket.samples])?,
+                MultiArray::from_slice(&[samples.len() as i32], &[1])?,
+            ))
+        })?;
+        let features = span("frontend.predict", || {
+            bucket
+                .frontend
+                .predict(&[("audio", &audio), ("length", &length)])
+        })?;
+        let (mel, mel_length) = span("frontend.output", || {
+            Ok::<_, ParakeetError>((features.get("mel")?, features.get("mel_length")?))
+        })?;
         stats.frontend += start.elapsed();
         let start = Instant::now();
-        let out = bucket
-            .encoder
-            .predict(&[("mel", &mel), ("mel_length", &mel_length)])?;
-        let frames = out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize;
-        let enc = out.get("enc")?.to_f32()?;
+        let out = span("encoder.predict", || {
+            bucket
+                .encoder
+                .predict(&[("mel", &mel), ("mel_length", &mel_length)])
+        })?;
+        let (frames, enc) = span("encoder.output", || {
+            Ok::<_, ParakeetError>((
+                out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize,
+                out.get("enc")?.to_f32()?,
+            ))
+        })?;
         let samples = bucket.samples;
         self.encoder_times.record(samples, start.elapsed());
         stats.encode += start.elapsed();
@@ -194,7 +213,9 @@ impl Model {
         let (mut t, mut count, mut last_t) = (0usize, 0u32, None::<usize>);
         let mut tokens = Vec::new();
         while t < frames {
-            frame.write(&enc[t * hidden..(t + 1) * hidden])?;
+            span("decoder.input", || {
+                frame.write(&enc[t * hidden..(t + 1) * hidden])
+            })?;
             let mut outputs = vec![
                 (choice.0, &choice.1),
                 ("h_out", &h_next),
@@ -204,11 +225,14 @@ impl Model {
                 outputs.push(("duration", &duration_out));
             }
             stats.decoder_call(|| {
-                self.decoder.predict_into(
-                    &[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)],
-                    &outputs,
-                )
+                span("decoder.predict", || {
+                    self.decoder.predict_into(
+                        &[("enc", &frame), ("label", &label), ("h", &h), ("c", &c)],
+                        &outputs,
+                    )
+                })
             })?;
+            let _output = guard("decoder.output");
             let (token, mut duration) = if logits {
                 choice.1.read_f32_into(&mut scores)?;
                 let duration = durations.get(argmax(&scores[tokens_end..])).copied();

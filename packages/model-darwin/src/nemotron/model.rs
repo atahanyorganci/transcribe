@@ -23,6 +23,7 @@ use crate::{
     Stats,
     common::{Boost, EncoderTimes},
     package::Package,
+    profile::{guard, span},
 };
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
@@ -259,6 +260,7 @@ impl Model {
                 .ok_or_else(|| {
                     NemotronError::Unsupported(function_name(window.size, window.chunk))
                 })?;
+            let input = guard("frontend.input");
             let audio = MultiArray::from_slice(
                 &window.audio(samples, offset, c),
                 &[c.audio_samples(window.size)],
@@ -267,10 +269,15 @@ impl Model {
             let mel_valid = MultiArray::from_slice(&[window.mel_valid as i32], &[1])?;
             let lead = MultiArray::from_slice(&[window.lead as i32], &[1])?;
             let cached = MultiArray::from_slice(&[window.cached as i32], &[1])?;
-            let mel = function
-                .frontend
-                .predict(&[("audio", &audio), ("end", &end), ("mel_valid", &mel_valid)])?
-                .get("mel")?;
+            drop(input);
+            let features = span("frontend.predict", || {
+                function.frontend.predict(&[
+                    ("audio", &audio),
+                    ("end", &end),
+                    ("mel_valid", &mel_valid),
+                ])
+            })?;
+            let mel = span("frontend.output", || features.get("mel"))?;
             session.stats.frontend += start.elapsed();
             let start = Instant::now();
             let mut inputs = vec![
@@ -284,10 +291,12 @@ impl Model {
             if let Some(prompt) = &session.prompt {
                 inputs.push(("prompt", prompt));
             }
-            let out = function.encoder.predict(&inputs)?;
+            let out = span("encoder.predict", || function.encoder.predict(&inputs))?;
+            let output = guard("encoder.output");
             session.attn_cache = out.get("attn_cache_out")?;
             session.conv_cache = out.get("conv_cache_out")?;
             let enc = out.get("enc")?.to_f32()?;
+            drop(output);
             self.encoder_times
                 .borrow_mut()
                 .record(window.size, start.elapsed());
@@ -341,24 +350,29 @@ impl Model {
             }
             let row = state.t - first;
             let n = k.min(limit - state.t);
-            rows.fill(0.0);
-            rows[..n * hidden].copy_from_slice(&enc[row * hidden..(row + n) * hidden]);
-            block.write(&rows)?;
-            stats.decoder_call(|| {
-                self.decoder.predict_into(
-                    &[
-                        ("enc", &block),
-                        ("label", &state.label),
-                        ("h", &state.h),
-                        ("c", &state.c),
-                    ],
-                    &[
-                        ("tokens", &state.best),
-                        ("h_out", &state.h_next),
-                        ("c_out", &state.c_next),
-                    ],
-                )
+            span("decoder.input", || {
+                rows.fill(0.0);
+                rows[..n * hidden].copy_from_slice(&enc[row * hidden..(row + n) * hidden]);
+                block.write(&rows)
             })?;
+            stats.decoder_call(|| {
+                span("decoder.predict", || {
+                    self.decoder.predict_into(
+                        &[
+                            ("enc", &block),
+                            ("label", &state.label),
+                            ("h", &state.h),
+                            ("c", &state.c),
+                        ],
+                        &[
+                            ("tokens", &state.best),
+                            ("h_out", &state.h_next),
+                            ("c_out", &state.c_next),
+                        ],
+                    )
+                })
+            })?;
+            let _output = guard("decoder.output");
             let best = state.best.to_vec::<i32>()?;
             let Some(emitted) = best[..n].iter().position(|&token| token != blank) else {
                 state.t += n;

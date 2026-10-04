@@ -17,7 +17,12 @@ use std::time::Instant;
 use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{CohereError, CohereOptions, Config};
-use crate::{Stats, common::EncoderTimes, package::Package};
+use crate::{
+    Stats,
+    common::EncoderTimes,
+    package::Package,
+    profile::{guard, span},
+};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -125,23 +130,40 @@ impl Model {
     fn encode(&mut self, samples: &[f32]) -> Result<(), CohereError> {
         let bucket = &self.buckets[self.bucket(samples.len())?];
         let start = Instant::now();
-        let mut padded = vec![0f32; bucket.samples];
-        padded[..samples.len()].copy_from_slice(samples);
-        let audio = MultiArray::from_slice(&padded, &[bucket.samples])?;
-        let length = MultiArray::from_slice(&[samples.len() as i32], &[1])?;
-        let features = bucket
-            .frontend
-            .predict(&[("audio", &audio), ("length", &length)])?;
-        let (mut hidden, mel_length) = (features.get("mel")?, features.get("mel_length")?);
+        let (audio, length) = span("frontend.input", || {
+            let mut padded = vec![0f32; bucket.samples];
+            padded[..samples.len()].copy_from_slice(samples);
+            Ok::<_, CohereError>((
+                MultiArray::from_slice(&padded, &[bucket.samples])?,
+                MultiArray::from_slice(&[samples.len() as i32], &[1])?,
+            ))
+        })?;
+        let features = span("frontend.predict", || {
+            bucket
+                .frontend
+                .predict(&[("audio", &audio), ("length", &length)])
+        })?;
+        let (mut hidden, mel_length) = span("frontend.output", || {
+            Ok::<_, CohereError>((features.get("mel")?, features.get("mel_length")?))
+        })?;
         self.stats.frontend += start.elapsed();
         let start = Instant::now();
         let last = bucket.encoders.len() - 1;
+        const SEGMENTS: [&str; 4] = [
+            "encoder.predict.0",
+            "encoder.predict.1",
+            "encoder.predict.2",
+            "encoder.predict.3",
+        ];
         for (k, segment) in bucket.encoders.iter().enumerate() {
             let input = if k == 0 { "mel" } else { "hidden" };
-            let out = segment.predict(&[(input, &hidden), ("mel_length", &mel_length)])?;
+            let out = span(SEGMENTS[k.min(3)], || {
+                segment.predict(&[(input, &hidden), ("mel_length", &mel_length)])
+            })?;
             if k < last {
-                hidden = out.get("hidden_out")?;
+                hidden = span("encoder.output", || out.get("hidden_out"))?;
             } else {
+                let _handover = guard("encoder.handover");
                 self.state
                     .copy_region_from("cross_k", &out.get("cross_k")?)?;
                 self.state
@@ -176,18 +198,24 @@ impl Model {
 
     /// Decodes `token` at `offset` (writing its keys and values) into [`Model::logits`].
     fn step(&mut self, token: u32, offset: usize) -> Result<(), CohereError> {
-        self.token.write(&[token as i32])?;
-        self.offset.write(&[offset as i32])?;
+        span("decoder.input", || {
+            self.token.write(&[token as i32])?;
+            self.offset.write(&[offset as i32])
+        })?;
         let (decoder, state) = (&self.decoder, &mut self.state);
         let inputs = [
             ("token", &self.token),
             ("offset", &self.offset),
             ("cross_mask", &self.mask),
         ];
-        let out = self
-            .stats
-            .decoder_call(|| decoder.predict_with_state(&inputs, state))?;
-        out.get("logits")?.read_f32_into(&mut self.logits)?;
+        let out = self.stats.decoder_call(|| {
+            span("decoder.predict", || {
+                decoder.predict_with_state(&inputs, state)
+            })
+        })?;
+        span("decoder.output", || {
+            out.get("logits")?.read_f32_into(&mut self.logits)
+        })?;
         Ok(())
     }
 
@@ -218,7 +246,7 @@ impl Model {
         let mut tokens = Vec::new();
         let mut offset = prompt.len();
         loop {
-            let token = argmax(&self.logits);
+            let token = span("decoder.sample", || argmax(&self.logits));
             if token == self.config.eos {
                 break;
             }

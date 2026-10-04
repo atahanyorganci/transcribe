@@ -21,7 +21,12 @@ use transcribe_core::Task;
 use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
-use crate::{Stats, common::EncoderTimes, package::Package};
+use crate::{
+    Stats,
+    common::EncoderTimes,
+    package::Package,
+    profile::{guard, span},
+};
 
 /// Version of the Core ML models' signatures this crate runs (`coreml_version`).
 pub const COREML_VERSION: u32 = 1;
@@ -307,15 +312,23 @@ impl Model {
     /// writes its cross-attention keys and values into the decoder's state.
     fn encode(&mut self, window: &[f32]) -> Result<(), WhisperError> {
         let bucket = &self.buckets[self.bucket(window.len())];
-        let mut padded = vec![0f32; bucket.samples];
-        let n = window.len().min(bucket.samples);
-        padded[..n].copy_from_slice(&window[..n]);
         let start = Instant::now();
-        let audio = MultiArray::from_slice(&padded, &[bucket.samples])?;
-        let mel = bucket.frontend.predict(&[("audio", &audio)])?.get("mel")?;
+        let audio = span("frontend.input", || {
+            let mut padded = vec![0f32; bucket.samples];
+            let n = window.len().min(bucket.samples);
+            padded[..n].copy_from_slice(&window[..n]);
+            MultiArray::from_slice(&padded, &[bucket.samples])
+        })?;
+        let features = span("frontend.predict", || {
+            bucket.frontend.predict(&[("audio", &audio)])
+        })?;
+        let mel = span("frontend.output", || features.get("mel"))?;
         self.stats.frontend += start.elapsed();
         let start = Instant::now();
-        let out = bucket.encoder.predict(&[("mel", &mel)])?;
+        let out = span("encoder.predict", || {
+            bucket.encoder.predict(&[("mel", &mel)])
+        })?;
+        let handover = guard("encoder.handover");
         let cross_k = out.get("cross_k")?;
         let frames = cross_k.shape().get(1).copied().unwrap_or(0);
         self.state.copy_region_from("cross_k", &cross_k)?;
@@ -326,6 +339,7 @@ impl Model {
             .map(|i| F16::from_f32(if i < frames { 0.0 } else { ATTN_MASK }))
             .collect();
         self.mask.write(&mask)?;
+        drop(handover);
         let samples = bucket.samples;
         self.encoder_times.record(samples, start.elapsed());
         self.stats.encode += start.elapsed();
@@ -348,18 +362,24 @@ impl Model {
 
     /// Decodes `token` at `offset` (writing its keys and values) into [`Model::logits`].
     fn step(&mut self, token: u32, offset: usize) -> Result<(), WhisperError> {
-        self.token.write(&[token as i32])?;
-        self.offset.write(&[offset as i32])?;
+        span("decoder.input", || {
+            self.token.write(&[token as i32])?;
+            self.offset.write(&[offset as i32])
+        })?;
         let (decoder, state) = (&self.decoder, &mut self.state);
         let inputs = [
             ("token", &self.token),
             ("offset", &self.offset),
             ("cross_mask", &self.mask),
         ];
-        let out = self
-            .stats
-            .decoder_call(|| decoder.predict_with_state(&inputs, state))?;
-        out.get("logits")?.read_f32_into(&mut self.logits)?;
+        let out = self.stats.decoder_call(|| {
+            span("decoder.predict", || {
+                decoder.predict_with_state(&inputs, state)
+            })
+        })?;
+        span("decoder.output", || {
+            out.get("logits")?.read_f32_into(&mut self.logits)
+        })?;
         Ok(())
     }
 
@@ -433,6 +453,7 @@ impl Model {
             } else {
                 &self.suppress
             };
+            let sampling = guard("decoder.sample");
             let (token, logprob) = sample_into(
                 &tokens,
                 &self.logits,
@@ -442,6 +463,7 @@ impl Model {
                 logprob,
                 &mut self.scores,
             );
+            drop(sampling);
             sum_logprob += logprob;
             if token == tokens.eot {
                 break;

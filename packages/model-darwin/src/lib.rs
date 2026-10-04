@@ -30,6 +30,7 @@ mod common;
 pub mod nemotron;
 pub mod package;
 pub mod parakeet;
+pub mod profile;
 mod transducer;
 pub mod whisper;
 
