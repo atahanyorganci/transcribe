@@ -134,3 +134,47 @@ impl EncoderTimes {
             .map_or(Duration::ZERO, |time| time.saturating_sub(BOOST_LEAD))
     }
 }
+
+#[link(name = "Accelerate", kind = "framework")]
+unsafe extern "C" {
+    /// vDSP: the largest of `n` values (stride `stride`) and its index (in elements × stride).
+    fn vDSP_maxvi(a: *const f32, stride: isize, max: *mut f32, index: *mut usize, n: usize);
+}
+
+/// Index of the first highest of `values` (0 if empty), vectorized (vDSP). NaNs aren't
+/// expected (logits).
+pub(crate) fn argmax(values: &[f32]) -> usize {
+    if values.is_empty() {
+        return 0;
+    }
+    let (mut max, mut index) = (0f32, 0usize);
+    // SAFETY: `values` holds `values.len()` elements with stride 1.
+    unsafe { vDSP_maxvi(values.as_ptr(), 1, &mut max, &mut index, values.len()) };
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argmax_takes_the_first_of_equal_maxima() {
+        assert_eq!(argmax(&[]), 0);
+        assert_eq!(argmax(&[1.0]), 0);
+        assert_eq!(argmax(&[1.0, 3.0, 2.0, 3.0]), 1);
+        assert_eq!(argmax(&[-5.0, -1.0, -1.0]), 1);
+        assert_eq!(argmax(&[f32::NEG_INFINITY, f32::NEG_INFINITY]), 0);
+        // Long inputs (vectorized blocks): ties in different lanes and blocks.
+        let mut v = vec![0f32; 8199];
+        v[4097] = 7.0;
+        v[17] = 7.0;
+        v[8000] = 7.0;
+        assert_eq!(argmax(&v), 17);
+        for k in [0, 1, 3, 4, 5, 15, 16, 31, 8198] {
+            let mut v = vec![-1f32; 8199];
+            v[k] = 2.0;
+            v[8198] = 2.0;
+            assert_eq!(argmax(&v), k, "{k}");
+        }
+    }
+}

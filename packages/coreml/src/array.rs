@@ -169,6 +169,12 @@ impl From<F16> for f32 {
 /// `Self` must have the size and bit layout of [`Element::DATA_TYPE`].
 pub unsafe trait Element: Copy + 'static {
     const DATA_TYPE: DataType;
+
+    /// The value whose bits are all zero.
+    fn zeroed() -> Self {
+        // SAFETY: every `Element` is a number whose all-zero bits are zero.
+        unsafe { std::mem::zeroed() }
+    }
 }
 
 // SAFETY: matching size and layout.
@@ -462,6 +468,34 @@ impl MultiArray {
         Ok(())
     }
 
+    /// Overwrites the first `data.len()` elements (row-major) with `data` and the rest with
+    /// zeros, in one pass: an input padded in place, without a padded copy of `data`. `T`
+    /// must be the data type; `data` at most as long as the array.
+    pub fn write_padded<T: Element>(&self, data: &[T]) -> Result<()> {
+        self.check_type::<T>()?;
+        let shape = self.shape();
+        let len: usize = shape.iter().product();
+        if data.len() > len {
+            return Err(Error::ShapeMismatch {
+                len: data.len(),
+                shape,
+            });
+        }
+        if self.strides() != contiguous_strides(&shape) {
+            let mut padded = vec![T::zeroed(); len];
+            padded[..data.len()].copy_from_slice(data);
+            return self.write(&padded);
+        }
+        self.with_bytes_mut(|bytes, _| {
+            let head = size_of_val(data);
+            // SAFETY: `T` has the array's element layout; `data` is plain old data.
+            let source = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), head) };
+            bytes[..head].copy_from_slice(source);
+            bytes[head..len * size_of::<T>()].fill(0);
+        });
+        Ok(())
+    }
+
     /// The elements in row-major order; `T` must be the array's data type.
     pub fn to_vec<T: Element>(&self) -> Result<Vec<T>> {
         self.check_type::<T>()?;
@@ -660,6 +694,14 @@ mod tests {
             "larger than the destination"
         );
         assert!(array.copy_into_region(&half).is_err(), "data type");
+        let padded = MultiArray::from_slice(&[9f32; 5], &[5]).unwrap();
+        padded.write_padded(&[1f32, 2.0]).unwrap();
+        assert_eq!(padded.to_vec::<f32>().unwrap(), [1.0, 2.0, 0.0, 0.0, 0.0]);
+        assert!(
+            padded.write_padded(&[1f32; 6]).is_err(),
+            "longer than the array"
+        );
+        assert!(padded.write_padded(&[1i32]).is_err(), "data type");
         assert!(ints.copy_into_region(&big).is_err(), "rank and data type");
         assert!(MultiArray::from_slice(&data, &[4]).is_err());
     }

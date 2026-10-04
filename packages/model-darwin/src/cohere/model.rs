@@ -14,12 +14,12 @@
 
 use std::time::Instant;
 
-use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
+use transcribe_coreml::{DataType, F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{CohereError, CohereOptions, Config};
 use crate::{
     Stats,
-    common::EncoderTimes,
+    common::{EncoderTimes, argmax},
     package::Package,
     profile::{guard, span},
 };
@@ -38,6 +38,8 @@ struct Bucket {
     samples: usize,
     frontend: CoreMlModel,
     encoders: Vec<CoreMlModel>,
+    /// The front end's audio input, padded in place for every chunk.
+    audio: MultiArray,
 }
 
 /// Tokens and timings of one chunk.
@@ -60,6 +62,8 @@ pub(super) struct Model {
     encoder_times: EncoderTimes,
     /// The last step's logits.
     logits: Vec<f32>,
+    /// The front end's length input.
+    length: MultiArray,
 }
 
 impl Model {
@@ -88,6 +92,7 @@ impl Model {
                             package.load_model(&format!("encoder_{k}"), function.clone(), units)
                         })
                         .collect::<Result<_, _>>()?,
+                    audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
             .collect::<Result<Vec<_>, CohereError>>()?;
@@ -105,6 +110,7 @@ impl Model {
             stats: Stats::default(),
             encoder_times: EncoderTimes::default(),
             logits: Vec::new(),
+            length: MultiArray::zeros(&[1], DataType::Int32)?,
         };
         if options.warmup {
             // The first prediction of each model sets it up on its device.
@@ -130,18 +136,15 @@ impl Model {
     fn encode(&mut self, samples: &[f32]) -> Result<(), CohereError> {
         let bucket = &self.buckets[self.bucket(samples.len())?];
         let start = Instant::now();
-        let (audio, length) = span("frontend.input", || {
-            let mut padded = vec![0f32; bucket.samples];
-            padded[..samples.len()].copy_from_slice(samples);
-            Ok::<_, CohereError>((
-                MultiArray::from_slice(&padded, &[bucket.samples])?,
-                MultiArray::from_slice(&[samples.len() as i32], &[1])?,
-            ))
+        let (audio, length) = (&bucket.audio, &self.length);
+        span("frontend.input", || {
+            audio.write_padded(samples)?;
+            length.write(&[samples.len() as i32])
         })?;
         let features = span("frontend.predict", || {
             bucket
                 .frontend
-                .predict(&[("audio", &audio), ("length", &length)])
+                .predict(&[("audio", audio), ("length", length)])
         })?;
         let (mut hidden, mel_length) = span("frontend.output", || {
             Ok::<_, CohereError>((features.get("mel")?, features.get("mel_length")?))
@@ -246,7 +249,7 @@ impl Model {
         let mut tokens = Vec::new();
         let mut offset = prompt.len();
         loop {
-            let token = span("decoder.sample", || argmax(&self.logits));
+            let token = span("decoder.sample", || argmax(&self.logits) as u32);
             if token == self.config.eos {
                 break;
             }
@@ -263,15 +266,4 @@ impl Model {
             stats: self.stats,
         })
     }
-}
-
-/// Index of the largest value, the first on ties.
-fn argmax(values: &[f32]) -> u32 {
-    let mut best = 0;
-    for (i, &v) in values.iter().enumerate() {
-        if v > values[best] {
-            best = i;
-        }
-    }
-    best as u32
 }

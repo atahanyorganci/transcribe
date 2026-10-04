@@ -37,6 +37,8 @@ pub(super) fn function_name(size: usize, chunk: usize) -> String {
 struct Function {
     frontend: CoreMlModel,
     encoder: CoreMlModel,
+    /// The front end's audio input, rewritten for every window.
+    audio: MultiArray,
 }
 
 /// NeMo's greedy RNN-T loop (label looping, batch 1), carried from window to window: the
@@ -165,6 +167,7 @@ impl Model {
                 .package
                 .load_model("frontend", name.clone(), self.units)?,
             encoder: self.package.load_model("encoder", name, self.units)?,
+            audio: MultiArray::zeros(&[self.config.audio_samples(size)], DataType::Float32)?,
         };
         self.functions.insert((size, chunk), function);
         if self.warmup {
@@ -261,10 +264,8 @@ impl Model {
                     NemotronError::Unsupported(function_name(window.size, window.chunk))
                 })?;
             let input = guard("frontend.input");
-            let audio = MultiArray::from_slice(
-                &window.audio(samples, offset, c),
-                &[c.audio_samples(window.size)],
-            )?;
+            let audio = &function.audio;
+            audio.write(&window.audio(samples, offset, c))?;
             let end = MultiArray::from_slice(&[window.end(total, c) as i32], &[1])?;
             let mel_valid = MultiArray::from_slice(&[window.mel_valid as i32], &[1])?;
             let lead = MultiArray::from_slice(&[window.lead as i32], &[1])?;
@@ -272,7 +273,7 @@ impl Model {
             drop(input);
             let features = span("frontend.predict", || {
                 function.frontend.predict(&[
-                    ("audio", &audio),
+                    ("audio", audio),
                     ("end", &end),
                     ("mel_valid", &mel_valid),
                 ])
@@ -338,8 +339,7 @@ impl Model {
         let boundaries = self.config.boundaries();
         let first = window.frame;
         debug_assert!(state.t >= first);
-        let mut rows = vec![0f32; k * hidden];
-        let block = MultiArray::from_slice(&rows, &[k, hidden])?;
+        let block = MultiArray::zeros(&[k, hidden], DataType::Float32)?;
         loop {
             let mut limit = first + window.valid;
             if let Some(stop) = state.stop {
@@ -351,9 +351,7 @@ impl Model {
             let row = state.t - first;
             let n = k.min(limit - state.t);
             span("decoder.input", || {
-                rows.fill(0.0);
-                rows[..n * hidden].copy_from_slice(&enc[row * hidden..(row + n) * hidden]);
-                block.write(&rows)
+                block.write_padded(&enc[row * hidden..(row + n) * hidden])
             })?;
             stats.decoder_call(|| {
                 span("decoder.predict", || {

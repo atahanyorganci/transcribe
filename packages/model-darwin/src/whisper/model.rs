@@ -18,7 +18,7 @@
 use std::time::Instant;
 
 use transcribe_core::Task;
-use transcribe_coreml::{F16, Model as CoreMlModel, MultiArray, State};
+use transcribe_coreml::{DataType, F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
 use crate::{
@@ -48,6 +48,8 @@ struct Bucket {
     samples: usize,
     frontend: CoreMlModel,
     encoder: CoreMlModel,
+    /// The front end's audio input, padded in place for every window.
+    audio: MultiArray,
 }
 
 pub(super) struct Model {
@@ -269,6 +271,7 @@ impl Model {
                     samples,
                     frontend: package.load_model("frontend", function.clone(), units)?,
                     encoder: package.load_model("encoder", function, units)?,
+                    audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
             .collect::<Result<Vec<_>, WhisperError>>()?;
@@ -317,14 +320,12 @@ impl Model {
     fn encode(&mut self, window: &[f32]) -> Result<(), WhisperError> {
         let bucket = &self.buckets[self.bucket(window.len())];
         let start = Instant::now();
-        let audio = span("frontend.input", || {
-            let mut padded = vec![0f32; bucket.samples];
-            let n = window.len().min(bucket.samples);
-            padded[..n].copy_from_slice(&window[..n]);
-            MultiArray::from_slice(&padded, &[bucket.samples])
+        let audio = &bucket.audio;
+        span("frontend.input", || {
+            audio.write_padded(&window[..window.len().min(bucket.samples)])
         })?;
         let features = span("frontend.predict", || {
-            bucket.frontend.predict(&[("audio", &audio)])
+            bucket.frontend.predict(&[("audio", audio)])
         })?;
         let mel = span("frontend.output", || features.get("mel"))?;
         self.stats.frontend += start.elapsed();

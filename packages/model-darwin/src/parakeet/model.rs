@@ -20,7 +20,7 @@ use transcribe_coreml::{DataType, Model as CoreMlModel, MultiArray};
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{
     Stats,
-    common::EncoderTimes,
+    common::{EncoderTimes, argmax},
     package::Package,
     profile::{guard, span},
 };
@@ -40,6 +40,8 @@ struct Bucket {
     samples: usize,
     frontend: CoreMlModel,
     encoder: CoreMlModel,
+    /// The front end's audio input, padded in place for every chunk.
+    audio: MultiArray,
 }
 
 pub(super) struct Model {
@@ -48,6 +50,10 @@ pub(super) struct Model {
     decoder: CoreMlModel,
     /// Fastest encoder time per bucket (samples).
     encoder_times: EncoderTimes,
+    /// The front end's length input.
+    length: MultiArray,
+    /// The last chunk's encoder output rows (`[frames, joint_hidden]`).
+    enc: Vec<f32>,
 }
 
 impl Model {
@@ -72,6 +78,7 @@ impl Model {
                     samples,
                     frontend: package.load_model("frontend", function.clone(), units)?,
                     encoder: package.load_model("encoder", function, units)?,
+                    audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
             .collect::<Result<Vec<_>, ParakeetError>>()?;
@@ -80,6 +87,8 @@ impl Model {
             buckets,
             config,
             encoder_times: EncoderTimes::default(),
+            length: MultiArray::zeros(&[1], DataType::Int32)?,
+            enc: Vec::new(),
         };
         if options.warmup {
             // The first prediction of a model sets it up on its device.
@@ -93,27 +102,20 @@ impl Model {
     }
 
     /// Encodes `samples` (at most the largest bucket), zero-padded to the shortest bucket
-    /// that holds them; returns the encoder output rows (`[frames, joint_hidden]`, row-major)
-    /// and the valid frame count, and adds the front end's and encoder's times to `stats`.
-    fn encode(
-        &mut self,
-        samples: &[f32],
-        stats: &mut Stats,
-    ) -> Result<(Vec<f32>, usize), ParakeetError> {
+    /// that holds them, into [`Model::enc`] (`[frames, joint_hidden]`, row-major); returns
+    /// the valid frame count, and adds the front end's and encoder's times to `stats`.
+    fn encode(&mut self, samples: &[f32], stats: &mut Stats) -> Result<usize, ParakeetError> {
         let start = Instant::now();
         let bucket = &self.buckets[self.bucket(samples.len())?];
-        let (audio, length) = span("frontend.input", || {
-            let mut padded = vec![0f32; bucket.samples];
-            padded[..samples.len()].copy_from_slice(samples);
-            Ok::<_, ParakeetError>((
-                MultiArray::from_slice(&padded, &[bucket.samples])?,
-                MultiArray::from_slice(&[samples.len() as i32], &[1])?,
-            ))
+        let (audio, length) = (&bucket.audio, &self.length);
+        span("frontend.input", || {
+            audio.write_padded(samples)?;
+            length.write(&[samples.len() as i32])
         })?;
         let features = span("frontend.predict", || {
             bucket
                 .frontend
-                .predict(&[("audio", &audio), ("length", &length)])
+                .predict(&[("audio", audio), ("length", length)])
         })?;
         let (mel, mel_length) = span("frontend.output", || {
             Ok::<_, ParakeetError>((features.get("mel")?, features.get("mel_length")?))
@@ -125,16 +127,15 @@ impl Model {
                 .encoder
                 .predict(&[("mel", &mel), ("mel_length", &mel_length)])
         })?;
-        let (frames, enc) = span("encoder.output", || {
-            Ok::<_, ParakeetError>((
-                out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize,
-                out.get("enc")?.to_f32()?,
-            ))
+        let enc = &mut self.enc;
+        let frames = span("encoder.output", || {
+            out.get("enc")?.read_f32_into(enc)?;
+            Ok::<_, ParakeetError>(out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize)
         })?;
         let samples = bucket.samples;
         self.encoder_times.record(samples, start.elapsed());
         stats.encode += start.elapsed();
-        Ok((enc, frames))
+        Ok(frames)
     }
 
     /// Index of the shortest bucket that holds `samples`.
@@ -159,8 +160,8 @@ impl Model {
     pub(super) fn prepare(&mut self, samples: usize) -> Result<(), ParakeetError> {
         let largest = self.buckets.last().map_or(1, |b| b.samples);
         let mut stats = Stats::default();
-        let (enc, _) = self.encode(&vec![0.0; samples.clamp(1, largest)], &mut stats)?;
-        self.decode(&enc, 1, &mut stats)?;
+        self.encode(&vec![0.0; samples.clamp(1, largest)], &mut stats)?;
+        self.decode(&self.enc, 1, &mut stats)?;
         Ok(())
     }
 
@@ -170,9 +171,9 @@ impl Model {
             windows: 1,
             ..Stats::default()
         };
-        let (enc, frames) = self.encode(samples, &mut stats)?;
+        let frames = self.encode(samples, &mut stats)?;
         let start = Instant::now();
-        let tokens = self.decode(&enc, frames, &mut stats)?;
+        let tokens = self.decode(&self.enc, frames, &mut stats)?;
         stats.decode += start.elapsed();
         Ok(ChunkOutput { tokens, stats })
     }
@@ -269,15 +270,4 @@ impl Model {
         }
         Ok(tokens)
     }
-}
-
-/// Index of the first highest value.
-fn argmax(values: &[f32]) -> usize {
-    let mut best = 0;
-    for (i, &v) in values.iter().enumerate() {
-        if v > values[best] {
-            best = i;
-        }
-    }
-    best
 }
