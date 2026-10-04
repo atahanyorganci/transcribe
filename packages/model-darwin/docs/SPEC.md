@@ -183,7 +183,10 @@ Transcribing a file is the `transcribe` command's job (`packages/cli`, which rep
 - `examples/plan.rs`: where Core ML plans to run each model's operations
   (`transcribe_coreml::compute_plan`) on the package's compute units or `--units`: operations
   and estimated cost per device and the operators planned for the CPU, per model (and per
-  function with `--all-functions`).
+  function with `--all-functions`); `--operators` adds every operator's count and estimated
+  cost share, costliest first. Planning a Neural Engine model compiles it: the executable's
+  compile cache (`~/Library/Caches/plan`) grew to 8.1 GB with `--all-functions` over four
+  packages, and can be deleted.
 - `examples/stream.rs`: streams a 16 kHz WAV file through any package as if it were live
   (`--latency <ms>`, `--push <ms>`, `--realtime`, `--language`, `--units`), prints what
   each push commits and the end of each utterance, and reports push compute time
