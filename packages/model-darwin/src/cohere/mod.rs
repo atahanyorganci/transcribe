@@ -186,7 +186,7 @@ impl Transcriber for Cohere {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let chunks = self.config.chunks(samples);
         let first = chunks.first().map_or(0, |&(start, end)| end - start);
-        let _boost = Boost::start(self.boost, model.boost_delay(first));
+        let _boost = Boost::start(self.boost && model.boost_useful(), model.boost_delay(first));
         let mut stats = Stats::default();
         let mut segments = Vec::new();
         for (start, end) in chunks {

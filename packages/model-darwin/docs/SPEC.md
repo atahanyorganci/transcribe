@@ -26,7 +26,7 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
   | `warmup` | `true` | Run every encoder length and the decoder once while loading. |
   | `short_windows` | `true` | Encode windows shorter than 30 s at 10 or 20 s where the package has those lengths (large-v3 and large-v3-turbo, [REC-0016](../../../docs/decisions/REC-0016-short-window-models.md)). |
   | `compute_units` | `None` | Run every model on these units instead of the package's. |
-  | `boost` | `true` | Keep one CPU core busy while transcribing, from shortly before the encoder ends, so the CPU's share of the work runs at high clocks after idle ([DARWIN-0003](decisions/DARWIN-0003-cpu-boost.md)). |
+  | `boost` | `true` | Keep one CPU core busy while transcribing, from shortly before the encoder ends, so the CPU's share of the work runs at high clocks after idle; skipped once decoder steps are known to take more than 8 ms (large-v3) ([DARWIN-0003](decisions/DARWIN-0003-cpu-boost.md)). |
 
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`. Decoding follows
   `whisper.transcribe` with greedy decoding when `timestamps` is on, and `whisper.decode` in

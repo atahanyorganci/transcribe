@@ -223,12 +223,12 @@ impl Transcriber for Whisper {
             .max_tokens_per_segment
             .unwrap_or(self.config.max_tokens);
         let first = samples_len(audio.samples(), self.config.chunk_samples);
-        let delay = self
+        let model = self
             .model
             .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .boost_delay(first);
-        let _boost = Boost::start(self.boost, delay);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (delay, useful) = (model.boost_delay(first), model.boost_useful());
+        let _boost = Boost::start(self.boost && useful, delay);
         self.stats = Stats::default();
         let request = |samples: &[f32], language: &Option<String>, timestamps| WindowRequest {
             samples: samples.to_vec(),

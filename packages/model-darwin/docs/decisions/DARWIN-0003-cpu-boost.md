@@ -39,7 +39,10 @@ How should the models get the CPU's speed back?
 **C, on by default** (`boost` in `ParakeetOptions`, `WhisperOptions`, `NemotronOptions`,
 `CohereOptions` and `LoadOptions`, `true` by default; `bench --no-boost` turns it off).
 It gives B's speed at less energy where encoders are long (Whisper), and costs nothing to
-apps that turn it off. A native front end or decoder (D) would shrink the CPU work further
+apps that turn it off. Models whose decoder runs on the Neural Engine (Whisper, Cohere)
+skip the boost once their fastest decoder step is known to take more than 8 ms (Whisper
+large-v3, ~15.7 ms): with so little CPU work between long calls it bought 0.4 % for 46 %
+more energy (added 2026-10-03). A native front end or decoder (D) would shrink the CPU work further
 and remains open.
 
 ## Consequences
@@ -76,3 +79,11 @@ back to back): the package's step 0.41 ms on CPU-and-Neural-Engine units and 0.4
 CPU, and every variant ran on the CPU on both (Core ML's plan puts it there): without the
 embedding gather 0.41 ms, logits out instead of argmax 0.35 ms, int8 or 6-bit weights no
 faster.
+
+Long decoder steps (added 2026-10-03; Whisper with in-place caches, REC-0029; dictation
+clips after 1 s idle, median; energy per clip back to back):
+
+| Package | Boost | No boost | Boost skipped above 8 ms steps |
+|---|---|---|---|
+| whisper-large-v3 (15.7 ms steps) | 770 ms, 4.63 J | 773 ms | 782 ms, 2.68 J |
+| whisper-large-v3-turbo (2.8 ms steps) | 186 ms, 1.57 J | 195 ms | 183 ms, 1.56 J (boosted) |

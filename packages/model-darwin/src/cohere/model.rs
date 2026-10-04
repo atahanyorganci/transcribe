@@ -23,7 +23,7 @@ use transcribe_coreml::{DataType, F16, Model as CoreMlModel, MultiArray, State};
 use super::{CohereError, CohereOptions, Config};
 use crate::{
     Stats,
-    common::{EncoderTimes, argmax},
+    common::{EncoderTimes, StepTimes, argmax},
     package::Package,
     profile::{guard, span},
 };
@@ -78,6 +78,8 @@ pub(super) struct Model {
     stats: Stats,
     /// Fastest encoder time per bucket (samples).
     encoder_times: EncoderTimes,
+    /// Fastest decoder step.
+    step_times: StepTimes,
     /// The last step's logits.
     logits: Vec<f32>,
     encoded: Option<Encoded>,
@@ -132,6 +134,7 @@ impl Model {
             config,
             stats: Stats::default(),
             encoder_times: EncoderTimes::default(),
+            step_times: StepTimes::default(),
             logits: Vec::new(),
             encoded: None,
             length: MultiArray::zeros(&[1], DataType::Int32)?,
@@ -154,6 +157,7 @@ impl Model {
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
+            model.step_times = StepTimes::default();
         }
         Ok(model)
     }
@@ -230,6 +234,11 @@ impl Model {
         self.bucket(samples).map_or(std::time::Duration::ZERO, |k| {
             self.encoder_times.delay(self.buckets[k].samples)
         })
+    }
+
+    /// Whether a [`crate::common::Boost`] pays off for this model's decoder steps.
+    pub(super) fn boost_useful(&self) -> bool {
+        self.step_times.boost()
     }
 
     /// Decodes `token` at `offset` (writing its keys and values) into [`Model::logits`].
@@ -341,6 +350,7 @@ impl Model {
             offset += 1;
         }
         self.stats.decode += start.elapsed();
+        self.step_times.record(&self.stats);
         Ok(ChunkOutput {
             tokens,
             stats: self.stats,

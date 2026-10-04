@@ -135,6 +135,33 @@ impl EncoderTimes {
     }
 }
 
+/// Decoder steps longer than this leave the CPU too little to do between Neural Engine
+/// calls for a [`Boost`] to pay off: Whisper large-v3's 15.7 ms steps gained 0.4 % from it
+/// for 46 % more energy per clip, large-v3-turbo's 2.8 ms steps 4.6 % (decision
+/// `DARWIN-0003`).
+pub(crate) const BOOST_STEP_LIMIT: Duration = Duration::from_millis(8);
+
+/// The fastest mean decoder step per window so far (models whose decoder runs on the
+/// Neural Engine), to skip a [`Boost`] when steps are long.
+#[derive(Debug, Default)]
+pub(crate) struct StepTimes(Option<Duration>);
+
+impl StepTimes {
+    /// Records a window's or chunk's decoder calls.
+    pub(crate) fn record(&mut self, stats: &Stats) {
+        if stats.decoder_calls == 0 {
+            return;
+        }
+        let step = stats.decoder / stats.decoder_calls as u32;
+        self.0 = Some(self.0.map_or(step, |fastest| fastest.min(step)));
+    }
+
+    /// Whether a boost pays off: steps not yet timed, or at most [`BOOST_STEP_LIMIT`].
+    pub(crate) fn boost(&self) -> bool {
+        self.0.is_none_or(|step| step <= BOOST_STEP_LIMIT)
+    }
+}
+
 #[link(name = "Accelerate", kind = "framework")]
 unsafe extern "C" {
     /// vDSP: the largest of `n` values (stride `stride`) and its index (in elements × stride).

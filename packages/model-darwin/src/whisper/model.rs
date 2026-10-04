@@ -23,7 +23,7 @@ use transcribe_coreml::{DataType, F16, Model as CoreMlModel, MultiArray, State};
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
 use crate::{
     Stats,
-    common::EncoderTimes,
+    common::{EncoderTimes, StepTimes},
     package::Package,
     profile::{guard, span},
 };
@@ -69,6 +69,8 @@ pub(super) struct Model {
     stats: Stats,
     /// Fastest encoder time per bucket (samples).
     encoder_times: EncoderTimes,
+    /// Fastest decoder step.
+    step_times: StepTimes,
     /// The last step's logits.
     logits: Vec<f32>,
     /// The sampler's scratch ([`sample_into`]).
@@ -300,6 +302,7 @@ impl Model {
             config,
             stats: Stats::default(),
             encoder_times: EncoderTimes::default(),
+            step_times: StepTimes::default(),
             logits: Vec::new(),
             scores: Vec::new(),
         };
@@ -311,6 +314,7 @@ impl Model {
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
+            model.step_times = StepTimes::default();
         }
         Ok(model)
     }
@@ -365,6 +369,11 @@ impl Model {
             .delay(self.buckets[self.bucket(samples)].samples)
     }
 
+    /// Whether a [`crate::common::Boost`] pays off for this model's decoder steps.
+    pub(super) fn boost_useful(&self) -> bool {
+        self.step_times.boost()
+    }
+
     /// Decodes `token` at `offset` (writing its keys and values) into [`Model::logits`].
     fn step(&mut self, token: u32, offset: usize) -> Result<(), WhisperError> {
         span("decoder.input", || {
@@ -410,6 +419,7 @@ impl Model {
             request.timestamps,
         )?;
         self.stats.decode += start.elapsed();
+        self.step_times.record(&self.stats);
         output.stats = self.stats;
         Ok(output)
     }
