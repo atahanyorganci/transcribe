@@ -1,6 +1,6 @@
 ---
 id: DARWIN-0004
-status: open
+status: proposed
 provenance:
   - branch perf/investigation, 2026-10-03 (spikes/lazy-functions, examples/bench)
   - docs/decisions/REC-0027-prepare.md, docs/decisions/REC-0028-dictation-buckets.md
@@ -8,7 +8,7 @@ supersedes: []
 superseded-by: []
 ---
 
-# DARWIN-0004: Models compile every encoder length at load but keep one loaded, and load the others when `prepare` or a transcription needs them
+# DARWIN-0004: Models compile every input length at load but keep one loaded, and load the others when `prepare` or a transcription needs them, if their functions fit Core ML's compile cache
 
 ## Question
 
@@ -82,19 +82,47 @@ Parakeet's 30 s function, whose next load took 15.5 s (lesson REC-L-0004).
 
 ## Decision
 
-Open. The spike points at **C**: the load-time peak falls 3.6× for Parakeet (1,871 →
-516 MiB) at the same load time and steady state, and apps that call `prepare` when recording
-starts, as REC-0027 asks, hide the 170–300 ms. Which length to keep (the shortest, or the
-last used) and whether to drop a requested length after use are open; so is a transcription
-without `prepare` at a length whose compile was evicted (C pays seconds there, as A pays them
-at load). Measure before accepting: `bench` peak memory and dictation latency with and
-without `prepare`, on Parakeet, Whisper and Cohere.
+**C, where the package's Neural Engine functions fit Core ML's compile cache.** With
+`warmup`, Parakeet, Whisper and Cohere run every length once, longest first, and drop all
+but the shortest; a transcription or `prepare` loads a dropped length again and keeps it.
+The condition: the compile cache holds ~3 GB of programs per executable (REC-L-0004), and a
+dropped length that has left it compiles again when needed. Cohere Transcribe (16 Neural
+Engine programs, 4.5 GiB) did: its first transcription at a dropped length took 46 s. So a
+model drops lengths only if its Neural Engine models' files times their functions come to
+at most 3 GiB (`common::lengths_on_demand`): Parakeet v3 1.8 GiB, Whisper large-v3 2.1 GiB,
+turbo 1.5 GiB; Cohere keeps every length (A). Lengths a transcription loaded stay loaded
+(D isn't needed: Core ML frees idle functions' Neural Engine memory, and reloading a dropped
+function costs 0.2–0.9 s against 28–48 ms for Core ML's own reload).
 
 ## Consequences
 
-- `prepare` changes from waking a loaded function to loading it; its spec and REC-0027's
-  "a hint" stay true, but the hint matters more.
-- A model's functions become optional state behind its lock (Nemotron's `functions` map is
-  the pattern).
-- `bench` reports the Neural Engine memory at load and the process peak separately already;
-  the first-use latency at each length needs a mode.
+- `prepare` loads the length a recording is heading for; apps that call it when recording
+  starts, as REC-0027 asks, hide the load. Without it, the first transcription at a new
+  length pays it (Parakeet 0.2–0.3 s, Whisper large-v3 up to 0.9 s).
+- The memory falls at load and while one length is in use; a workload that uses every
+  length within seconds (the dictation set back to back) still reaches the eager peak.
+- An app that loads several large packages in one session can evict a model's compiled
+  lengths; their next load compiles (seconds), now during a transcription instead of during
+  the load.
+- `bench` reports the slowest warm-up transcription ("first run ms"), where a load shows.
+
+## Evidence: implementation
+
+Apple M4 (10-core GPU, 16-core Neural Engine), 16 GB, macOS 27.0.1. `examples/bench`,
+JFK and the dictation set after 1 s idle, the eager binary (before this decision) against
+this one, each after a warming run of its own:
+
+| Package | Neural Engine MiB after load | Peak (whole run) | Load | Slowest first run | Dictation median |
+|---|---|---|---|---|---|
+| Parakeet TDT v3 | 1,871 → 436 | 1,871 / 1,871 | 0.89 s | 297 ms | 51 → 55 ms |
+| Whisper large-v3-turbo | 1,810 → 608 | 1,810 / 1,810 | 1.07 → 1.08 s | 810 ms | 193 → 192 ms |
+| Whisper large-v3 | 2,470 → 1,135 | 2,470 / 2,470 | 1.28 → 1.29 s | 2,095 ms | 801 → 800 ms |
+| Cohere Transcribe (keeps every length) | 4,844 | 4,844 / 4,844 | | 583 ms | 148 → 151 ms |
+
+The peaks are the same because the dictation set uses every length within seconds. The
+first runs are the warm-up transcriptions (the eager binary doesn't report them; its
+loads don't happen during transcriptions); large-v3's 2,095 ms is the 29 s clip's first
+transcription with the 30 s encoder's load. Cohere's 46 s first run came from the first
+version of this change, which dropped Cohere's lengths too. Loads that compiled (the
+eager Parakeet run's 23.7 s, Cohere's 100–166 s) came from running several large packages
+through one executable, which evicts its compile cache (REC-L-0004).

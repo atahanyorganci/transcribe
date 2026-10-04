@@ -18,12 +18,12 @@
 use std::time::Instant;
 
 use transcribe_core::Task;
-use transcribe_coreml::{DataType, F16, Model as CoreMlModel, MultiArray, State};
+use transcribe_coreml::{ComputeUnits, DataType, F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
 use crate::{
     Stats,
-    common::{EncoderTimes, StepTimes},
+    common::{EncoderTimes, OnDemand, StepTimes, lengths_on_demand},
     package::Package,
     profile::{guard, span},
 };
@@ -43,16 +43,38 @@ fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
 }
 
-/// One encoder window length (samples) and its models.
+/// One encoder window length (samples), its models (loaded when first needed, decision
+/// `DARWIN-0004`) and the front end's audio input, padded in place for every window.
 struct Bucket {
     samples: usize,
-    frontend: CoreMlModel,
-    encoder: CoreMlModel,
-    /// The front end's audio input, padded in place for every window.
+    models: OnDemand<BucketModels>,
     audio: MultiArray,
 }
 
+struct BucketModels {
+    frontend: CoreMlModel,
+    encoder: CoreMlModel,
+}
+
+impl BucketModels {
+    fn load(
+        package: &Package,
+        samples: usize,
+        units: Option<ComputeUnits>,
+    ) -> Result<Self, WhisperError> {
+        span("encoder.load", || {
+            let function = Some(function_name(samples));
+            Ok(Self {
+                frontend: package.load_model("frontend", function.clone(), units)?,
+                encoder: package.load_model("encoder", function, units)?,
+            })
+        })
+    }
+}
+
 pub(super) struct Model {
+    package: Box<Package>,
+    units: Option<ComputeUnits>,
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
@@ -268,11 +290,9 @@ impl Model {
         let buckets = lengths
             .into_iter()
             .map(|samples| {
-                let function = Some(function_name(samples));
                 Ok(Bucket {
                     samples,
-                    frontend: package.load_model("frontend", function.clone(), units)?,
-                    encoder: package.load_model("encoder", function, units)?,
+                    models: OnDemand::default(),
                     audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
@@ -296,6 +316,8 @@ impl Model {
                 &vec![F16::from_f32(0.0); config.dims.n_audio_ctx],
                 &[1, 1, 1, config.dims.n_audio_ctx],
             )?,
+            package: Box::new(package.clone()),
+            units,
             buckets,
             decoder,
             state,
@@ -306,11 +328,18 @@ impl Model {
             logits: Vec::new(),
             scores: Vec::new(),
         };
+        let on_demand = lengths_on_demand(package);
         if options.warmup {
-            // The first prediction of each model sets it up on its device.
-            for k in 0..model.buckets.len() {
+            // Every length once, longest first: Core ML compiles a function on its first
+            // load and sets it up on its first prediction. If the package's Neural Engine
+            // functions fit the compile cache, all but the shortest length are then dropped
+            // and load again when a window or `prepare` needs them (DARWIN-0004).
+            for k in (0..model.buckets.len()).rev() {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
                 model.step(model.config.tokens.sot, 0)?;
+                if k > 0 && on_demand {
+                    model.buckets[k].models.unload();
+                }
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
@@ -322,20 +351,26 @@ impl Model {
     /// Encodes one window, zero-padded to the shortest encoder length that holds it, and
     /// writes its cross-attention keys and values into the decoder's state.
     fn encode(&mut self, window: &[f32]) -> Result<(), WhisperError> {
-        let bucket = &self.buckets[self.bucket(window.len())];
+        let k = self.bucket(window.len());
+        let (package, units) = (&self.package, self.units);
+        let bucket = &mut self.buckets[k];
+        let samples = bucket.samples;
+        let models = bucket
+            .models
+            .load(|| BucketModels::load(package, samples, units))?;
         let start = Instant::now();
         let audio = &bucket.audio;
         span("frontend.input", || {
-            audio.write_padded(&window[..window.len().min(bucket.samples)])
+            audio.write_padded(&window[..window.len().min(samples)])
         })?;
         let features = span("frontend.predict", || {
-            bucket.frontend.predict(&[("audio", audio)])
+            models.frontend.predict(&[("audio", audio)])
         })?;
         let mel = span("frontend.output", || features.get("mel"))?;
         self.stats.frontend += start.elapsed();
         let start = Instant::now();
         let out = span("encoder.predict", || {
-            bucket.encoder.predict(&[("mel", &mel)])
+            models.encoder.predict(&[("mel", &mel)])
         })?;
         let handover = guard("encoder.handover");
         let cross_k = out.get("cross_k")?;
@@ -349,7 +384,6 @@ impl Model {
             .collect();
         self.mask.write(&mask)?;
         drop(handover);
-        let samples = bucket.samples;
         self.encoder_times.record(samples, start.elapsed());
         self.stats.encode += start.elapsed();
         Ok(())

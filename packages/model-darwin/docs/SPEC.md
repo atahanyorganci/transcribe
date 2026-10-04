@@ -16,14 +16,14 @@ Implements `transcribe_core::Transcriber` for packages of architecture `whisper`
 
 - **Construction:** `Whisper::load(dir, WhisperOptions)` or
   `Whisper::from_package(Package, WhisperOptions)`. Loading checks the architecture, the
-  Core ML version (`coreml_version` 1) and the file sizes, loads every model on its
-  recorded compute units, creates the decoder's state and, with `warmup`, runs every
-  encoder length once.
+  Core ML version (`coreml_version` 1 or 2) and the file sizes, loads the decoder on its
+  recorded compute units, creates its state and, with `warmup`, runs every encoder length
+  once; encoder lengths load as [input lengths](#input-lengths) says.
 - **`WhisperOptions`:**
 
   | Field | Default | Meaning |
   |---|---|---|
-  | `warmup` | `true` | Run every encoder length and the decoder once while loading. |
+  | `warmup` | `true` | Run every encoder length and the decoder once while loading (Core ML compiles each); without it, lengths load at first use. |
   | `short_windows` | `true` | Encode windows shorter than 30 s at 10 or 20 s where the package has those lengths (large-v3 and large-v3-turbo, [REC-0016](../../../docs/decisions/REC-0016-short-window-models.md)). |
   | `compute_units` | `None` | Run every model on these units instead of the package's. |
   | `boost` | `true` | Keep one CPU core busy while transcribing, from shortly before the encoder ends, so the CPU's share of the work runs at high clocks after idle; skipped once decoder steps are known to take more than 8 ms (large-v3) ([DARWIN-0003](decisions/DARWIN-0003-cpu-boost.md)). |
@@ -44,8 +44,9 @@ Implements `transcribe_core::Transcriber` for packages of architecture `parakeet
 ([parakeet-package.md](../../../docs/spec/parakeet-package.md)).
 
 - **Construction:** `Parakeet::load(dir, ParakeetOptions)` or `Parakeet::from_package`.
-  Loading checks the architecture and Core ML version (1), loads the models and, with
-  `warmup`, runs every audio length once.
+  Loading checks the architecture and Core ML version (1 or 2), loads the decoder and, with
+  `warmup`, runs every audio length once; audio lengths load as
+  [input lengths](#input-lengths) says.
 - **`ParakeetOptions`:** `warmup` (default `true`), `chunk_samples` (`None`: chunks of the
   largest audio length, 30 s, for longer audio), `compute_units` (`None`), `boost` (`true`,
   as Whisper's).
@@ -99,9 +100,10 @@ Implements `transcribe_core::Transcriber` for packages of architecture `cohere-a
 [REC-0020](../../../docs/decisions/REC-0020-cohere-transcribe.md)).
 
 - **Construction:** `Cohere::load(dir, CohereOptions)` or `Cohere::from_package`. Loading
-  checks the architecture and Core ML version (1), loads the front end, the encoder segments
-  and the decoder, creates the decoder's state and, with `warmup`, runs every audio length
-  once.
+  checks the architecture and Core ML version (1 or 2), loads the decoder, creates its state
+  and, with `warmup`, runs every audio length (front end, encoder segments, prompt) once;
+  audio lengths load as [input lengths](#input-lengths) says (Cohere Transcribe keeps them
+  all).
 - **`CohereOptions`:** `warmup` (default `true`), `compute_units` (`None`), `boost` (`true`,
   as Whisper's).
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is one of the
@@ -127,11 +129,24 @@ Every model implements `transcribe_core::StreamingTranscriber`
 
 ### `AnyModel`
 
+### Input lengths
+
+Whisper, Parakeet and Cohere have one Core ML function per input length, and on the Neural
+Engine each holds its own copy of the weights
+([DARWIN-0004](decisions/DARWIN-0004-lazy-functions.md)). With `warmup`, loading runs every
+length once, longest first, so that Core ML compiles each. Then, if all the package's Neural
+Engine functions fit Core ML's compile cache together (each Neural Engine model's files
+times its functions, at most 3 GiB: Parakeet, Whisper; not Cohere Transcribe, 4.5 GiB), only
+the shortest length stays loaded: the others load again from the cache (0.2–0.9 s) when a
+transcription or `prepare` first needs them, and stay loaded (Core ML frees idle
+functions' Neural Engine memory by itself). Otherwise every length stays loaded. Without
+`warmup`, lengths load when first needed.
+
 Every model implements `Transcriber::prepare(duration)`
 ([REC-0027](../../../docs/decisions/REC-0027-prepare.md)) by running the front end and
 encoder of the input length `duration` maps to on silence and one decoder step (Nemotron:
-an offline transcription of that much silence), which wakes those Neural Engine functions;
-transcripts don't change.
+an offline transcription of that much silence), which loads that length if it isn't and
+wakes its Neural Engine functions; transcripts don't change.
 
 `AnyModel::load(dir, LoadOptions)` loads a package with the implementation for its
 manifest's architecture (`Whisper`, `Parakeet`, `Nemotron` or `Cohere`) and implements

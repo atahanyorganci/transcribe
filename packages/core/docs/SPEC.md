@@ -40,10 +40,11 @@ Offline speech-to-text over a whole buffer of audio. It abstracts over the model
   - **Errors:** each implementation has its own error type (`Transcriber::Error`).
 - **`prepare(&mut self, duration: Duration) -> Result<(), Self::Error>`:** a hint that a
   transcription of about `duration` of audio is coming (an app calls it when recording
-  starts and every few seconds as the recording grows): implementations may run their
-  models on silence of that length, so that the processors, which slow down within seconds
-  of idling, are awake ([REC-0027](../../../docs/decisions/REC-0027-prepare.md)). It never
-  changes a transcript; the default does nothing.
+  starts and every few seconds as the recording grows): implementations may load the
+  models for that length and run them on silence, so that the processors, which slow down
+  within seconds of idling, are awake ([REC-0027](../../../docs/decisions/REC-0027-prepare.md));
+  `transcribe-model-darwin` loads input lengths there ([DARWIN-0004](../../model-darwin/docs/decisions/DARWIN-0004-lazy-functions.md)).
+  It never changes a transcript; the default does nothing.
 
 ### `StreamingTranscriber`
 

@@ -15,12 +15,12 @@
 
 use std::time::{Duration, Instant};
 
-use transcribe_coreml::{DataType, Model as CoreMlModel, MultiArray};
+use transcribe_coreml::{ComputeUnits, DataType, Model as CoreMlModel, MultiArray};
 
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{
     Stats,
-    common::{EncoderTimes, argmax},
+    common::{EncoderTimes, OnDemand, argmax, lengths_on_demand},
     package::Package,
     profile::{guard, span},
 };
@@ -35,16 +35,38 @@ pub(super) fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
 }
 
-/// One audio bucket: its length (samples) and models.
+/// One audio bucket: its length (samples), its models (loaded when first needed, decision
+/// `DARWIN-0004`) and the front end's audio input, padded in place for every chunk.
 struct Bucket {
     samples: usize,
-    frontend: CoreMlModel,
-    encoder: CoreMlModel,
-    /// The front end's audio input, padded in place for every chunk.
+    models: OnDemand<BucketModels>,
     audio: MultiArray,
 }
 
+struct BucketModels {
+    frontend: CoreMlModel,
+    encoder: CoreMlModel,
+}
+
+impl BucketModels {
+    fn load(
+        package: &Package,
+        samples: usize,
+        units: Option<ComputeUnits>,
+    ) -> Result<Self, ParakeetError> {
+        span("encoder.load", || {
+            let function = Some(function_name(samples));
+            Ok(Self {
+                frontend: package.load_model("frontend", function.clone(), units)?,
+                encoder: package.load_model("encoder", function, units)?,
+            })
+        })
+    }
+}
+
 pub(super) struct Model {
+    package: Box<Package>,
+    units: Option<ComputeUnits>,
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
@@ -73,27 +95,34 @@ impl Model {
             .audio_buckets
             .iter()
             .map(|&samples| {
-                let function = Some(function_name(samples));
                 Ok(Bucket {
                     samples,
-                    frontend: package.load_model("frontend", function.clone(), units)?,
-                    encoder: package.load_model("encoder", function, units)?,
+                    models: OnDemand::default(),
                     audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
             .collect::<Result<Vec<_>, ParakeetError>>()?;
         let mut model = Self {
             decoder: package.load_model("decoder", None, units)?,
+            package: Box::new(package.clone()),
+            units,
             buckets,
             config,
             encoder_times: EncoderTimes::default(),
             length: MultiArray::zeros(&[1], DataType::Int32)?,
             enc: Vec::new(),
         };
+        let on_demand = lengths_on_demand(package);
         if options.warmup {
-            // The first prediction of a model sets it up on its device.
-            for k in 0..model.buckets.len() {
+            // Every length once, longest first: Core ML compiles a function on its first
+            // load and sets it up on its first prediction. If the package's Neural Engine
+            // functions fit the compile cache, all but the shortest length are then dropped
+            // and load again when a chunk or `prepare` needs them (DARWIN-0004).
+            for k in (0..model.buckets.len()).rev() {
                 model.chunk(&vec![0.0; model.buckets[k].samples])?;
+                if k > 0 && on_demand {
+                    model.buckets[k].models.unload();
+                }
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
@@ -105,15 +134,21 @@ impl Model {
     /// that holds them, into [`Model::enc`] (`[frames, joint_hidden]`, row-major); returns
     /// the valid frame count, and adds the front end's and encoder's times to `stats`.
     fn encode(&mut self, samples: &[f32], stats: &mut Stats) -> Result<usize, ParakeetError> {
+        let k = self.bucket(samples.len())?;
+        let (package, units) = (&self.package, self.units);
+        let bucket = &mut self.buckets[k];
+        let bucket_samples = bucket.samples;
+        let models = bucket
+            .models
+            .load(|| BucketModels::load(package, bucket_samples, units))?;
         let start = Instant::now();
-        let bucket = &self.buckets[self.bucket(samples.len())?];
         let (audio, length) = (&bucket.audio, &self.length);
         span("frontend.input", || {
             audio.write_padded(samples)?;
             length.write(&[samples.len() as i32])
         })?;
         let features = span("frontend.predict", || {
-            bucket
+            models
                 .frontend
                 .predict(&[("audio", audio), ("length", length)])
         })?;
@@ -123,7 +158,7 @@ impl Model {
         stats.frontend += start.elapsed();
         let start = Instant::now();
         let out = span("encoder.predict", || {
-            bucket
+            models
                 .encoder
                 .predict(&[("mel", &mel), ("mel_length", &mel_length)])
         })?;
@@ -132,8 +167,7 @@ impl Model {
             out.get("enc")?.read_f32_into(enc)?;
             Ok::<_, ParakeetError>(out.get("enc_length")?.to_vec::<i32>()?[0].max(0) as usize)
         })?;
-        let samples = bucket.samples;
-        self.encoder_times.record(samples, start.elapsed());
+        self.encoder_times.record(bucket_samples, start.elapsed());
         stats.encode += start.elapsed();
         Ok(frames)
     }

@@ -18,12 +18,12 @@
 
 use std::time::Instant;
 
-use transcribe_coreml::{DataType, F16, Model as CoreMlModel, MultiArray, State};
+use transcribe_coreml::{ComputeUnits, DataType, F16, Model as CoreMlModel, MultiArray, State};
 
 use super::{CohereError, CohereOptions, Config};
 use crate::{
     Stats,
-    common::{EncoderTimes, StepTimes, argmax},
+    common::{EncoderTimes, OnDemand, StepTimes, argmax, lengths_on_demand},
     package::Package,
     profile::{guard, span},
 };
@@ -40,15 +40,42 @@ pub(super) fn function_name(samples: usize) -> String {
     format!("audio_{samples}")
 }
 
-/// One audio bucket: its length (samples) and models.
+/// One audio bucket: its length (samples), its models (loaded when first needed, decision
+/// `DARWIN-0004`) and the front end's audio input, padded in place for every chunk.
 struct Bucket {
     samples: usize,
+    models: OnDemand<BucketModels>,
+    audio: MultiArray,
+}
+
+struct BucketModels {
     frontend: CoreMlModel,
     encoders: Vec<CoreMlModel>,
     /// The prompt block (version 2).
     prompt: Option<CoreMlModel>,
-    /// The front end's audio input, padded in place for every chunk.
-    audio: MultiArray,
+}
+
+impl BucketModels {
+    fn load(
+        package: &Package,
+        config: &Config,
+        samples: usize,
+        units: Option<ComputeUnits>,
+    ) -> Result<Self, CohereError> {
+        span("encoder.load", || {
+            let function = Some(function_name(samples));
+            Ok(Self {
+                frontend: package.load_model("frontend", function.clone(), units)?,
+                encoders: (0..config.encoder_segments)
+                    .map(|k| package.load_model(&format!("encoder_{k}"), function.clone(), units))
+                    .collect::<Result<_, _>>()?,
+                prompt: config
+                    .prompt_tokens
+                    .map(|_| package.load_model("prompt", function.clone(), units))
+                    .transpose()?,
+            })
+        })
+    }
 }
 
 /// The last encoded chunk, for the prompt block: its bucket, the encoder's cross-attention
@@ -67,6 +94,8 @@ pub(super) struct ChunkOutput {
 }
 
 pub(super) struct Model {
+    package: Box<Package>,
+    units: Option<ComputeUnits>,
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
@@ -104,19 +133,9 @@ impl Model {
             .audio_buckets
             .iter()
             .map(|&samples| {
-                let function = Some(function_name(samples));
                 Ok(Bucket {
                     samples,
-                    frontend: package.load_model("frontend", function.clone(), units)?,
-                    encoders: (0..config.encoder_segments)
-                        .map(|k| {
-                            package.load_model(&format!("encoder_{k}"), function.clone(), units)
-                        })
-                        .collect::<Result<_, _>>()?,
-                    prompt: config
-                        .prompt_tokens
-                        .map(|_| package.load_model("prompt", function.clone(), units))
-                        .transpose()?,
+                    models: OnDemand::default(),
                     audio: MultiArray::zeros(&[samples], DataType::Float32)?,
                 })
             })
@@ -128,6 +147,8 @@ impl Model {
             token: MultiArray::from_slice(&[0i32], &[1, 1])?,
             offset: MultiArray::from_slice(&[0i32], &[1])?,
             mask: MultiArray::from_slice(&vec![F16::from_f32(0.0); frames], &[1, 1, 1, frames])?,
+            package: Box::new(package.clone()),
+            units,
             buckets,
             decoder,
             state,
@@ -139,8 +160,12 @@ impl Model {
             encoded: None,
             length: MultiArray::zeros(&[1], DataType::Int32)?,
         };
+        let on_demand = lengths_on_demand(package);
         if options.warmup {
-            // The first prediction of each model sets it up on its device.
+            // Every length once, longest first: Core ML compiles a function on its first
+            // load and sets it up on its first prediction. If the package's Neural Engine
+            // functions fit the compile cache, all but the shortest length are then dropped
+            // and load again when a chunk or `prepare` needs them (DARWIN-0004).
             let first = model
                 .config
                 .prompts
@@ -148,12 +173,16 @@ impl Model {
                 .next()
                 .and_then(|p| p.first().copied());
             let prompt = model.config.prompts.values().next().cloned();
-            for k in 0..model.buckets.len() {
+            for k in (0..model.buckets.len()).rev() {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
                 if let Some(prompt) = &prompt {
                     model.prompt(prompt)?;
                 }
                 model.step(first.unwrap_or(0), 0)?;
+                if k > 0 && on_demand {
+                    model.encoded = None;
+                    model.buckets[k].models.unload();
+                }
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
@@ -166,7 +195,13 @@ impl Model {
     /// that holds it, and writes its cross-attention keys and values into the decoder's
     /// state; the mask lets the decoder attend to the chunk's valid frames only.
     fn encode(&mut self, samples: &[f32]) -> Result<(), CohereError> {
-        let bucket = &self.buckets[self.bucket(samples.len())?];
+        let index = self.bucket(samples.len())?;
+        let (package, config, units) = (&self.package, &self.config, self.units);
+        let bucket = &mut self.buckets[index];
+        let bucket_samples = bucket.samples;
+        let models = bucket
+            .models
+            .load(|| BucketModels::load(package, config, bucket_samples, units))?;
         let start = Instant::now();
         let (audio, length) = (&bucket.audio, &self.length);
         span("frontend.input", || {
@@ -174,7 +209,7 @@ impl Model {
             length.write(&[samples.len() as i32])
         })?;
         let features = span("frontend.predict", || {
-            bucket
+            models
                 .frontend
                 .predict(&[("audio", audio), ("length", length)])
         })?;
@@ -183,14 +218,14 @@ impl Model {
         })?;
         self.stats.frontend += start.elapsed();
         let start = Instant::now();
-        let last = bucket.encoders.len() - 1;
+        let last = models.encoders.len() - 1;
         const SEGMENTS: [&str; 4] = [
             "encoder.predict.0",
             "encoder.predict.1",
             "encoder.predict.2",
             "encoder.predict.3",
         ];
-        for (k, segment) in bucket.encoders.iter().enumerate() {
+        for (k, segment) in models.encoders.iter().enumerate() {
             let input = if k == 0 { "mel" } else { "hidden" };
             let out = span(SEGMENTS[k.min(3)], || {
                 segment.predict(&[(input, &hidden), ("mel_length", &mel_length)])
@@ -203,7 +238,7 @@ impl Model {
                 self.state.copy_region_from("cross_k", &cross_k)?;
                 self.state.copy_region_from("cross_v", &cross_v)?;
                 self.encoded = Some(Encoded {
-                    bucket: self.bucket(samples.len())?,
+                    bucket: index,
                     cross_k,
                     cross_v,
                     valid: self.config.valid_frames(samples.len()),
@@ -215,8 +250,7 @@ impl Model {
             .map(|i| F16::from_f32(if i < valid { 0.0 } else { ATTN_MASK }))
             .collect();
         self.mask.write(&mask)?;
-        let samples = bucket.samples;
-        self.encoder_times.record(samples, start.elapsed());
+        self.encoder_times.record(bucket_samples, start.elapsed());
         self.stats.encode += start.elapsed();
         Ok(())
     }
@@ -272,7 +306,8 @@ impl Model {
         let Some(encoded) = &self.encoded else {
             return Ok(false);
         };
-        let Some(model) = &self.buckets[encoded.bucket].prompt else {
+        let models = self.buckets[encoded.bucket].models.loaded();
+        let Some(model) = models.and_then(|m| m.prompt.as_ref()) else {
             return Ok(false);
         };
         if self.config.prompt_tokens != Some(prompt.len()) {

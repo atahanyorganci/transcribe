@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::package::Package;
+
 /// Where the time of the last [`transcribe_core::Transcriber::transcribe`] call went.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -159,6 +161,58 @@ impl StepTimes {
     /// Whether a boost pays off: steps not yet timed, or at most [`BOOST_STEP_LIMIT`].
     pub(crate) fn boost(&self) -> bool {
         self.0.is_none_or(|step| step <= BOOST_STEP_LIMIT)
+    }
+}
+
+/// Bytes of Neural Engine programs Core ML's compile cache keeps per executable: a
+/// program lost its entries once ~3 GB of other models had been compiled (lesson
+/// `REC-L-0004`).
+pub(crate) const COMPILE_CACHE_BUDGET: u64 = 3 << 30;
+
+/// Whether a model keeps one input length loaded and loads the others when needed
+/// (decision `DARWIN-0004`): only if all the package's Neural Engine functions fit Core
+/// ML's compile cache together (each model's files times its functions), so a length
+/// dropped after the warm-up loads again from the cache (0.2–0.3 s) instead of compiling
+/// again (Cohere Transcribe, 4.5 GiB: 46 s).
+pub(crate) fn lengths_on_demand(package: &Package) -> bool {
+    let bytes: u64 = package
+        .manifest()
+        .models
+        .values()
+        .filter(|m| m.compute_units == "ane")
+        .map(|m| m.files.iter().map(|f| f.bytes).sum::<u64>() * m.functions.len().max(1) as u64)
+        .sum();
+    bytes <= COMPILE_CACHE_BUDGET
+}
+
+/// The models of one input length, loaded when first needed (decision `DARWIN-0004`): on
+/// the Neural Engine every function of a multifunction model holds its own copy of the
+/// weights, so loading every length at once multiplies a model's memory.
+pub(crate) struct OnDemand<T>(Option<T>);
+
+impl<T> Default for OnDemand<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> OnDemand<T> {
+    /// The models, loaded with `load` if they aren't.
+    pub(crate) fn load<E>(&mut self, load: impl FnOnce() -> Result<T, E>) -> Result<&mut T, E> {
+        if self.0.is_none() {
+            self.0 = Some(load()?);
+        }
+        Ok(self.0.as_mut().expect("loaded above"))
+    }
+
+    /// The models if they are loaded.
+    pub(crate) fn loaded(&self) -> Option<&T> {
+        self.0.as_ref()
+    }
+
+    /// Drops the models (Core ML frees their memory).
+    pub(crate) fn unload(&mut self) {
+        self.0 = None;
     }
 }
 
