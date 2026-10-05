@@ -17,17 +17,18 @@ on multilingual checkpoints:
   `offset`) and `cross_k`, `cross_v` `[n_text_layer, n_audio_ctx, n_text_state]`, which the
   host fills from the encoder once per window. `cross_mask` is 0 for the window's frames
   and -10000 for the rest of the state;
-* `prompt` (multilingual checkpoints; float16, the decoder's 6-bit weights, Neural Engine),
-  stateless, for the shortest encoder length (`prompt_samples`: 10 s for large-v3 and
-  large-v3-turbo, 30 s for the others): the decoder over the prompt's first
-  `PROMPT_TOKENS` tokens (start of transcript, language, task) in one call, `(tokens [1, 3]
-  i32, cross_k, cross_v [n_text_layer, frames, n_text_state] f16) -> (logits [3, n_vocab]
-  f16, k, v [n_text_layer, 3, n_text_state] f16)`, every position's logits and the keys and
-  values the decoder would leave in its caches. The hosts pass the encoder's outputs as its
-  inputs and write `k` and `v` into the caches: three calls of a 15.7 ms large-v3 step
-  become one of 13.7 ms (REC-0031). One length only: each function holds its own copy of
-  the decoder's weights on the Neural Engine; over all 1,500 positions (padded inputs) the
-  call took 34.8 ms.
+* `prompt` (multilingual checkpoints but large-v3, `NO_PROMPT_CHECKPOINTS`; float16, the
+  decoder's 6-bit weights, Neural Engine), stateless, for the shortest encoder length
+  (`prompt_samples`: 10 s for large-v3-turbo, 30 s for the others): the decoder over the
+  prompt's first `PROMPT_TOKENS` tokens (start of transcript, language, task) in one call,
+  `(tokens [1, 3] i32, cross_k, cross_v [n_text_layer, frames, n_text_state] f16) ->
+  (logits [3, n_vocab] f16, k, v [n_text_layer, 3, n_text_state] f16)`, every position's
+  logits and the keys and values the decoder would leave in its caches. The hosts pass the
+  encoder's outputs as its inputs and write `k` and `v` into the caches: three steps become
+  one call (turbo 8.4 -> 2.5 ms, REC-0031). One length only: each function holds its own
+  copy of the decoder's weights on the Neural Engine; over all 1,500 positions (padded
+  inputs) the call took 34.8 ms on large-v3. Not for large-v3: its decoder's 575 MB, again
+  on the Neural Engine, bought 2 % of its time.
 
 The self-attention caches hold `DECODER_POSITIONS` (256) positions, not `n_text_ctx` (448):
 a window decodes at most `max_tokens` (224) after a prompt of at most 4 tokens. Writing the
@@ -69,6 +70,16 @@ from transcribe_models.reference import whisper as rw
 COREML_VERSION = 3
 # Tokens the prompt model takes: start of transcript, language and task.
 PROMPT_TOKENS = 3
+# Multilingual checkpoints exported without a prompt model: it holds the decoder's weights
+# again, and large-v3's (575 MB) buy 2 % of its time (REC-0031).
+NO_PROMPT_CHECKPOINTS = ("large-v3", "large")
+
+
+def has_prompt_model(name: str, reference: whisper.Whisper) -> bool:
+    """Whether checkpoint `name`'s package gets a `prompt` model (REC-0031)."""
+    return reference.is_multilingual and name not in NO_PROMPT_CHECKPOINTS
+
+
 # Seconds of the reference clip in the short-window reference case: one window at 10 s.
 SHORT_CASE_SECONDS = 8.0
 # Positions of the decoder's self-attention caches: the longest prompt (4 tokens:
@@ -265,9 +276,14 @@ SUFFIX = {"pal6": "", "int8": "-int8", "fp16": "-fp16"}
 
 
 def convert_models(
-    reference: whisper.Whisper, tmp: Path, compression: str = "pal6", buckets: tuple[int, ...] = AUDIO_BUCKETS
+    reference: whisper.Whisper,
+    tmp: Path,
+    compression: str = "pal6",
+    buckets: tuple[int, ...] = AUDIO_BUCKETS,
+    prompt: bool = False,
 ) -> list[cpkg.Model]:
-    """The three models; `compression` applies to the encoder and the decoder."""
+    """The three models, and the prompt model with `prompt`; `compression` applies to the
+    encoder, the decoder and the prompt model."""
     d = reference.dims
     palettes = cpkg.KMeansPalettes(6)
     for p in reference.parameters():
@@ -323,7 +339,7 @@ def convert_models(
         cpkg.Model("encoder", cpkg.save_multifunction(encoders, tmp / "encoder.mlpackage"), "ane", names, description),
         cpkg.Model("decoder", decoder, "ane", compression=description),
     ]
-    if reference.is_multilingual:
+    if prompt:
         n = PROMPT_TOKENS
         window = (d.n_text_layer, buckets[0] // HOP_LENGTH // 2, d.n_text_state)  # the shortest length
         example = (torch.zeros(1, n, dtype=i32), torch.zeros(window), torch.zeros(window))
@@ -547,13 +563,14 @@ def export(name: str, root: Path, compression: str = "pal6") -> Path:
     start = time.perf_counter()
     with tempfile.TemporaryDirectory() as tmp:
         buckets = audio_buckets(name)
-        models = convert_models(reference, Path(tmp), compression, buckets)
+        prompt = has_prompt_model(name, reference)
+        models = convert_models(reference, Path(tmp), compression, buckets, prompt)
         config = {
             "sample_rate": SAMPLE_RATE,
             "chunk_samples": CHUNK_SAMPLES,
             "coreml_version": COREML_VERSION,
             "decoder_positions": DECODER_POSITIONS,
-            **({"prompt_tokens": PROMPT_TOKENS, "prompt_samples": buckets[0]} if reference.is_multilingual else {}),
+            **({"prompt_tokens": PROMPT_TOKENS, "prompt_samples": buckets[0]} if prompt else {}),
             "audio_buckets": list(buckets),
             "dims": dataclasses.asdict(reference.dims),
             **rw.decoding_config(reference),

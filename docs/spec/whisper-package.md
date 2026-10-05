@@ -3,7 +3,7 @@
 The contract between `transcribe_models.whisper` (writer, `transcribe-export whisper`) and
 `transcribe_model_darwin::Whisper` (reader) on top of the
 [model package format](model-package.md): three Core ML models, four in multilingual
-packages ([REC-0017](../decisions/REC-0017-coreml-only.md),
+packages but large-v3 ([REC-0017](../decisions/REC-0017-coreml-only.md),
 [REC-0031](../decisions/REC-0031-whisper-prompt.md)). The decoding the readers implement is
 in [`whisper-decoding.md`](../../packages/model-darwin/docs/spec/whisper-decoding.md);
 encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
@@ -12,15 +12,16 @@ encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
 - **Config:**
   - `sample_rate`, `chunk_samples` (30 s);
   - `coreml_version`: the model signatures below are version 3 (version 2 without the
-    `prompt` model, which English-only packages of version 3 don't have either); readers
+    `prompt` model, which English-only and large-v3 packages of version 3 don't have
+    either); readers
     also run versions 2 and 1 (no `decoder_positions`: caches of `n_text_ctx` positions) and
     reject other versions;
   - `decoder_positions` (version 2): positions of the decoder's self-attention caches, 256:
     the longest prompt (4 tokens) and `max_tokens` (224)
     ([REC-0029](../decisions/REC-0029-decoder-caches.md));
-  - `prompt_tokens`, `prompt_samples` (version 3, multilingual packages): 3, the tokens the
-    `prompt` model takes (start of transcript, language, task), and the encoder length it
-    takes (the shortest: 10 s for large-v3 and large-v3-turbo, 30 s for the others);
+  - `prompt_tokens`, `prompt_samples` (version 3, multilingual packages but large-v3): 3,
+    the tokens the `prompt` model takes (start of transcript, language, task), and the
+    encoder length it takes (the shortest: 10 s for large-v3-turbo, 30 s for the others);
   - `audio_buckets`: encoder input lengths in samples, ascending, ending with
     `chunk_samples`: 10, 20 and 30 s for large-v3 and large-v3-turbo, 30 s alone for the
     other checkpoints;
@@ -47,7 +48,8 @@ encoder lengths: [REC-0016](../decisions/REC-0016-short-window-models.md).
     `cross_mask` is added to the cross-attention scores: 0 for the window's frames, −10000
     for the rest. Attention is written out (matmul, softmax), not as one fused operation
     ([MODELS-L-0003](../../packages/models/docs/lessons/MODELS-L-0003-ane-sdpa-state.md)).
-  - `prompt` (version 3, multilingual packages; float16, `ane`), stateless, one function,
+  - `prompt` (version 3, multilingual packages but large-v3, whose decoder's 575 MB would
+    be on the Neural Engine twice for 2 % of its time; float16, `ane`), stateless, one function,
     for windows encoded at `prompt_samples` (n): the decoder over `prompt_tokens` tokens at
     offsets 0 to `prompt_tokens - 1` in one call, `(tokens [1, prompt_tokens] i32, cross_k,
     cross_v [n_text_layer, n / 320, n_text_state] f16) -> (logits [prompt_tokens, n_vocab]

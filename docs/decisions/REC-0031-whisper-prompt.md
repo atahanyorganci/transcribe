@@ -8,7 +8,7 @@ supersedes: []
 superseded-by: []
 ---
 
-# REC-0031: Multilingual Whisper packages decode a window's prompt in one call of a stateless prompt model for the shortest encoder length
+# REC-0031: Multilingual Whisper packages but large-v3 decode a window's prompt in one call of a stateless prompt model for the shortest encoder length
 
 ## Question
 
@@ -91,6 +91,10 @@ palettes. Detecting the language, the block assumes English and runs again if th
 `<|startoftranscript|>` logits of its first position pick another language. Windows at
 other lengths, and English-only packages, prompt token by token.
 
+**Not for large-v3** (2026-10-05, the owner's choice after DARWIN-0005 and REC-0032 cut
+the other peaks): its prompt model held the decoder's 575 MB on the Neural Engine a second
+time, plus 78 MiB of input buffers, for 2 % of its time (`NO_PROMPT_CHECKPOINTS`).
+
 One length because each function holds its own copy of the decoder's weights on the Neural
 Engine (large-v3: 575 MiB), and three would put large-v3 past the compile cache's 3 GB
 (DARWIN-0004: it would keep every length loaded). Not one function over all 1,500 audio
@@ -101,9 +105,10 @@ on a state's buffers isn't recursive: lending the second inside the first aborts
 
 ## Consequences
 
-- Multilingual Whisper packages gain a `prompt` model and `prompt_tokens`, `prompt_samples`
-  in the config (`coreml_version` 3; readers still run versions 1 and 2): small,
-  large-v3-turbo and large-v3 are re-exported; base and medium stay version 1 until they are.
+- Multilingual Whisper packages but large-v3 gain a `prompt` model and `prompt_tokens`,
+  `prompt_samples` in the config (`coreml_version` 3; readers still run versions 1 and 2):
+  small and large-v3-turbo are re-exported, large-v3 too without it; base and medium stay
+  version 1 until they are.
 - Dictation clips at the shortest length save two decoder steps per window; 20 and 30 s
   windows (long audio) don't.
 - The prompt model adds the decoder's weights once more to the package and to the Neural
@@ -142,3 +147,19 @@ included); large-v3 LibriSpeech-20 1.40 % both (short windows 0.80 % both).
 
 Package sizes: small 275 MiB, large-v3-turbo 697 MiB, large-v3 1,685 MiB (the prompt model
 adds the decoder's size: 114 MB for turbo, 575 MB for large-v3).
+
+large-v3 without its prompt model (2026-10-05; the re-exported package without the prompt
+model against the one with it, one length loaded, DARWIN-0005; `examples/bench`, JFK and
+the dictation set after 1 s idle):
+
+| | With the prompt model | Without |
+|---|---|---|
+| Neural Engine MiB (after load / peak) | 1,710 / 1,870 | 1,135 / 1,296 |
+| Process peak MiB | 857 | 778 |
+| Peak total MiB | 2,727 | 2,074 |
+| Whole set | 16,499 ms | 16,966 ms (+2.8 %) |
+| Dictation median (p90) | 779 (1,121) ms | 781 (1,162) ms |
+| Package | 1,685 MiB | 1,110 MiB |
+
+The package's references equal `main`'s, as before (the new 8 s case decodes token by
+token now).
