@@ -1,6 +1,6 @@
 {
   "format": 2,
-  "updated": "2026-10-03T15:35:44Z",
+  "updated": "2026-10-05T18:00:10Z",
   "models": [
     {
       "id": "cohere-transcribe-03-2026",
@@ -34,17 +34,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 2
           },
           "package": "cohere-transcribe-03-2026",
           "repository": "yorganci/cohere-transcribe-03-2026-6bit-coreml",
-          "revision": "5b0a7bec373e817c47cde056952acee3198af2f6",
-          "url": "https://huggingface.co/yorganci/cohere-transcribe-03-2026-6bit-coreml/resolve/5b0a7bec373e817c47cde056952acee3198af2f6/",
+          "revision": "b7ffe9e53961cb5fbc9cedc0d17cb0e8a5a3aff7",
+          "url": "https://huggingface.co/yorganci/cohere-transcribe-03-2026-6bit-coreml/resolve/b7ffe9e53961cb5fbc9cedc0d17cb0e8a5a3aff7/",
           "manifest": {
-            "bytes": 7362,
-            "sha256": "f57ed322a2d3a0364510e0289d6bdf1d16d9f9af43f6c1423ec8f576dc34e432"
+            "bytes": 8128,
+            "sha256": "97b4de51c4fba45cbba8a32c0d785953cba1c4cf85fa03d476bc4c3a14b385a9"
           },
-          "bytes": 1562022246
+          "bytes": 1624934312
         }
       ]
     },
@@ -94,17 +94,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 2
+            "graph": 3
           },
           "package": "nemotron-3.5-asr-0.6b",
           "repository": "yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml",
-          "revision": "e18ab41d3647e5473aff503848fd3f7edf43f569",
-          "url": "https://huggingface.co/yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml/resolve/e18ab41d3647e5473aff503848fd3f7edf43f569/",
+          "revision": "f88a61f25a62621556973ca66cbd4cd6f0c01997",
+          "url": "https://huggingface.co/yorganci/nemotron-3.5-asr-streaming-0.6b-6bit-coreml/resolve/f88a61f25a62621556973ca66cbd4cd6f0c01997/",
           "manifest": {
-            "bytes": 4416,
-            "sha256": "54568d3ecea424342a9561f8956a6c209bbf076869ac0e2b7afef4d4a7763a2b"
+            "bytes": 3337,
+            "sha256": "56f86d50957b8d4f77c7eb041bce80efe47ada73f31f0e4e186e2503c74fa8bb"
           },
-          "bytes": 539021177
+          "bytes": 470982833
         }
       ]
     },
@@ -127,17 +127,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 2
+            "graph": 3
           },
           "package": "parakeet-realtime-eou-120m",
           "repository": "yorganci/parakeet-realtime-eou-120m-v1-int8-coreml",
-          "revision": "9e98de4dd925d7f433358bf83b80eb4a1a3d787a",
-          "url": "https://huggingface.co/yorganci/parakeet-realtime-eou-120m-v1-int8-coreml/resolve/9e98de4dd925d7f433358bf83b80eb4a1a3d787a/",
+          "revision": "aa7f1a99db2d28b768d53936032f840ced076e48",
+          "url": "https://huggingface.co/yorganci/parakeet-realtime-eou-120m-v1-int8-coreml/resolve/aa7f1a99db2d28b768d53936032f840ced076e48/",
           "manifest": {
-            "bytes": 4259,
-            "sha256": "60762d609631a397afdf28a9ae7c8b52bfbc2a2373e06bd10a2db03a65aa0877"
+            "bytes": 3353,
+            "sha256": "b92bcf52d1d2fcea7a4e5ca1e85f966553f0e321843f5fc52f86221d6afb4920"
           },
-          "bytes": 138045878
+          "bytes": 113959928
         }
       ]
     },
@@ -160,17 +160,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "parakeet-tdt-0.6b-v2",
           "repository": "yorganci/parakeet-tdt-0.6b-v2-6bit-coreml",
-          "revision": "b68a2713b8379e879590f8e2c2dc23b3b747ae67",
-          "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v2-6bit-coreml/resolve/b68a2713b8379e879590f8e2c2dc23b3b747ae67/",
+          "revision": "661272467254939f685af10fee398b1333ab6965",
+          "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v2-6bit-coreml/resolve/661272467254939f685af10fee398b1333ab6965/",
           "manifest": {
-            "bytes": 4061,
-            "sha256": "a9e9c33dffb6817ef43bf2c410a8a961d4f9469b4d1661aa77b30b603441eb5f"
+            "bytes": 3430,
+            "sha256": "f3fd6be12def21a64ce7dab145cc0afe26c6fb43702a79e7dd9772e241de0a69"
           },
-          "bytes": 479640128
+          "bytes": 486220534
         }
       ]
     },
@@ -217,17 +217,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "parakeet-tdt-0.6b-v3",
           "repository": "yorganci/parakeet-tdt-0.6b-v3-6bit-coreml",
-          "revision": "965c3a00df7a8de10572b68245f375603cb1b96f",
-          "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v3-6bit-coreml/resolve/965c3a00df7a8de10572b68245f375603cb1b96f/",
+          "revision": "53d64996a4d74b485bf6a1d8982bcc000d5c4ce3",
+          "url": "https://huggingface.co/yorganci/parakeet-tdt-0.6b-v3-6bit-coreml/resolve/53d64996a4d74b485bf6a1d8982bcc000d5c4ce3/",
           "manifest": {
-            "bytes": 4062,
-            "sha256": "104350203c8d77ebeb0c4828dbda01f80ba18799178a4c85076b1cfd225e8f0c"
+            "bytes": 3432,
+            "sha256": "b8da54c106abd0fa0a4a390f8f1fa7ddb0010279c4dadca7cfb839af6ce82cda"
           },
-          "bytes": 498053505
+          "bytes": 495530571
         }
       ]
     },
@@ -348,17 +348,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-base",
           "repository": "yorganci/whisper-base-6bit-coreml",
-          "revision": "465278d84785ec2d23b75ca0ba6230e6614181f6",
-          "url": "https://huggingface.co/yorganci/whisper-base-6bit-coreml/resolve/465278d84785ec2d23b75ca0ba6230e6614181f6/",
+          "revision": "e4a7bb984ba70131ffadfcb0d411360b754177e0",
+          "url": "https://huggingface.co/yorganci/whisper-base-6bit-coreml/resolve/e4a7bb984ba70131ffadfcb0d411360b754177e0/",
           "manifest": {
-            "bytes": 4051,
-            "sha256": "2a32d9b03700cb389473771ff7abe91ea432a16d88b7eacc570991f331da0830"
+            "bytes": 5030,
+            "sha256": "61fd53c9cb3ba4c53f246092ce6867150d6a16bf85c5887ed23a36a3c32523dd"
           },
-          "bytes": 56484994
+          "bytes": 93259405
         }
       ]
     },
@@ -381,17 +381,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-base.en",
           "repository": "yorganci/whisper-base.en-6bit-coreml",
-          "revision": "bf5facf79f13d8e36cacf70d956d60626271ffde",
-          "url": "https://huggingface.co/yorganci/whisper-base.en-6bit-coreml/resolve/bf5facf79f13d8e36cacf70d956d60626271ffde/",
+          "revision": "7c6688f4ab922f96811a40315cc7e29ab138018a",
+          "url": "https://huggingface.co/yorganci/whisper-base.en-6bit-coreml/resolve/7c6688f4ab922f96811a40315cc7e29ab138018a/",
           "manifest": {
             "bytes": 4057,
-            "sha256": "f4bdbe547a4d3496933e21129538e21770d990ce6c8f2d01f0c15249ee48bf88"
+            "sha256": "d16e15f8e25133639fc4cbb712b234bcd697135b8083b8d4673defd479716592"
           },
-          "bytes": 56501800
+          "bytes": 56492018
         }
       ]
     },
@@ -513,17 +513,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-large-v3",
           "repository": "yorganci/whisper-large-v3-6bit-coreml",
-          "revision": "e6c34b0875f9e199f6516062611bef81cf16402d",
-          "url": "https://huggingface.co/yorganci/whisper-large-v3-6bit-coreml/resolve/e6c34b0875f9e199f6516062611bef81cf16402d/",
+          "revision": "69b95b67df5931f3e6cd6cc55a412a87d4fde4cf",
+          "url": "https://huggingface.co/yorganci/whisper-large-v3-6bit-coreml/resolve/69b95b67df5931f3e6cd6cc55a412a87d4fde4cf/",
           "manifest": {
             "bytes": 4160,
-            "sha256": "4eac8c717ba95a53c6518922360ba270e6c81820048ffa66adbadd94910838e1"
+            "sha256": "4b66c90c33bd6e1d5094d24611960aae0d96714324c354b929feccc6ade15e9a"
           },
-          "bytes": 1164450089
+          "bytes": 1164406538
         }
       ]
     },
@@ -645,17 +645,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-large-v3-turbo",
           "repository": "yorganci/whisper-large-v3-turbo-6bit-coreml",
-          "revision": "7d6a90f56575a8066fe05874cad99bc0d83b15ae",
-          "url": "https://huggingface.co/yorganci/whisper-large-v3-turbo-6bit-coreml/resolve/7d6a90f56575a8066fe05874cad99bc0d83b15ae/",
+          "revision": "de4ddb647eb4327c146e5ce5921acf4ba2afa38b",
+          "url": "https://huggingface.co/yorganci/whisper-large-v3-turbo-6bit-coreml/resolve/de4ddb647eb4327c146e5ce5921acf4ba2afa38b/",
           "manifest": {
-            "bytes": 4172,
-            "sha256": "29cda9eeff401bee5316cbd8f442e2c00cb2badde2c5e51a119542851a3ce722"
+            "bytes": 5151,
+            "sha256": "b25bd14aa7a09229e003ffeb0482f5709e8f64196a5fc56689271b7ba179219f"
           },
-          "bytes": 611788558
+          "bytes": 730763531
         }
       ]
     },
@@ -776,17 +776,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-medium",
           "repository": "yorganci/whisper-medium-6bit-coreml",
-          "revision": "6df3be8249a9b8d69d1dea6cef4180c0cc305d76",
-          "url": "https://huggingface.co/yorganci/whisper-medium-6bit-coreml/resolve/6df3be8249a9b8d69d1dea6cef4180c0cc305d76/",
+          "revision": "f30f88d416513f3af92b0b6eb0ac234d24a07261",
+          "url": "https://huggingface.co/yorganci/whisper-medium-6bit-coreml/resolve/f30f88d416513f3af92b0b6eb0ac234d24a07261/",
           "manifest": {
-            "bytes": 4058,
-            "sha256": "bd3b99622aa88dc20cc4ed6afe32121f9152654a6a3272f4a18b5e39c5e90624"
+            "bytes": 5038,
+            "sha256": "e191c7a324c99fca9f8d816fb9a1cce6918ce1080ba245b4d2b415f4a93e5beb"
           },
-          "bytes": 576499398
+          "bytes": 882000109
         }
       ]
     },
@@ -809,17 +809,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-medium.en",
           "repository": "yorganci/whisper-medium.en-6bit-coreml",
-          "revision": "279ce936ef9beeec1543fd31f0674ce93cf23109",
-          "url": "https://huggingface.co/yorganci/whisper-medium.en-6bit-coreml/resolve/279ce936ef9beeec1543fd31f0674ce93cf23109/",
+          "revision": "ed6d680a298d5dfcca24a7306567d5349158db89",
+          "url": "https://huggingface.co/yorganci/whisper-medium.en-6bit-coreml/resolve/ed6d680a298d5dfcca24a7306567d5349158db89/",
           "manifest": {
             "bytes": 4064,
-            "sha256": "9a7191e3fb7a2c12abe24906fef1da7e9b4494cafa594a10f0662e8b6b2ead08"
+            "sha256": "ef834d83027847a77cec113b60d99c94152ce7ed8eca62b95486631bf24d4ec4"
           },
-          "bytes": 576515820
+          "bytes": 576482643
         }
       ]
     },
@@ -940,17 +940,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-small",
           "repository": "yorganci/whisper-small-6bit-coreml",
-          "revision": "4119b17376b5db5d85e662e86cdb7e00a0f1360a",
-          "url": "https://huggingface.co/yorganci/whisper-small-6bit-coreml/resolve/4119b17376b5db5d85e662e86cdb7e00a0f1360a/",
+          "revision": "6e7249db0e15c98b515835bd70cb0b9890bf40d7",
+          "url": "https://huggingface.co/yorganci/whisper-small-6bit-coreml/resolve/6e7249db0e15c98b515835bd70cb0b9890bf40d7/",
           "manifest": {
-            "bytes": 4055,
-            "sha256": "2569a4102180b8f7c5b8e9701211854fdd4d84e9693767118e476188757a8afe"
+            "bytes": 5035,
+            "sha256": "d55eb9691c11876c379a911d7edd890c136a367c816f5cd24c4636a2450da731"
           },
-          "bytes": 183824719
+          "bytes": 288687136
         }
       ]
     },
@@ -973,17 +973,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-small.en",
           "repository": "yorganci/whisper-small.en-6bit-coreml",
-          "revision": "757a1fcf38f0be9d335f55f7c98fb09836a6edb2",
-          "url": "https://huggingface.co/yorganci/whisper-small.en-6bit-coreml/resolve/757a1fcf38f0be9d335f55f7c98fb09836a6edb2/",
+          "revision": "99a82cc49990003bccc37db3d2d79deaf19a5611",
+          "url": "https://huggingface.co/yorganci/whisper-small.en-6bit-coreml/resolve/99a82cc49990003bccc37db3d2d79deaf19a5611/",
           "manifest": {
             "bytes": 4061,
-            "sha256": "0a89a70f030f4411c506283170070d7b57bd1b34929dc49863e38186a98fdf02"
+            "sha256": "3dc8ec1b33c6110734051813d63fea89bd67bf13940b07735402b7faf437eca6"
           },
-          "bytes": 183841333
+          "bytes": 183823756
         }
       ]
     },
@@ -1006,17 +1006,17 @@
           ],
           "requires": {
             "format": 3,
-            "graph": 1
+            "graph": 3
           },
           "package": "whisper-tiny.en",
           "repository": "yorganci/whisper-tiny.en-6bit-coreml",
-          "revision": "9982052a4f01f9ba6fb3af1090fcf2a4674c406d",
-          "url": "https://huggingface.co/yorganci/whisper-tiny.en-6bit-coreml/resolve/9982052a4f01f9ba6fb3af1090fcf2a4674c406d/",
+          "revision": "31386341fbe574c55c2dd4f4f3cc5dab12f642ab",
+          "url": "https://huggingface.co/yorganci/whisper-tiny.en-6bit-coreml/resolve/31386341fbe574c55c2dd4f4f3cc5dab12f642ab/",
           "manifest": {
             "bytes": 4056,
-            "sha256": "ef701e4a814b00889ef58de7912de62f827985b876b9aafd6d2aae84945c736f"
+            "sha256": "e34c25576642184757fe39bb363a7ee44cbff69df6513b7660c6b1a7d94b14e9"
           },
-          "bytes": 30234211
+          "bytes": 30227013
         }
       ]
     }
