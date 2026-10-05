@@ -26,6 +26,9 @@ pub struct LoadOptions {
     /// the machine idled, transcriptions are up to 1.3× faster, for the energy of the busy
     /// core (decision `DARWIN-0003`, lesson `REC-L-0005`).
     pub boost: bool,
+    /// Input lengths kept loaded at once by models with several (Parakeet, Whisper,
+    /// Cohere): 1 by default (decision `DARWIN-0005`).
+    pub loaded_lengths: usize,
 }
 
 impl Default for LoadOptions {
@@ -34,6 +37,7 @@ impl Default for LoadOptions {
             warmup: true,
             compute_units: None,
             boost: true,
+            loaded_lengths: 1,
         }
     }
 }
@@ -74,6 +78,7 @@ impl AnyModel {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
                     boost: options.boost,
+                    loaded_lengths: options.loaded_lengths,
                     ..WhisperOptions::default()
                 },
             )?)),
@@ -83,6 +88,7 @@ impl AnyModel {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
                     boost: options.boost,
+                    loaded_lengths: options.loaded_lengths,
                     ..ParakeetOptions::default()
                 },
             )?)),
@@ -100,6 +106,7 @@ impl AnyModel {
                     warmup: options.warmup,
                     compute_units: options.compute_units,
                     boost: options.boost,
+                    loaded_lengths: options.loaded_lengths,
                 },
             )?)),
             other => Err(AnyError::Architecture(other.to_owned())),

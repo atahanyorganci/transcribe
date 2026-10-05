@@ -22,7 +22,7 @@ use transcribe_coreml::{ComputeUnits, DataType, Model as CoreMlModel, MultiArray
 use super::{ChunkOutput, Config, ParakeetError, ParakeetOptions};
 use crate::{
     Stats,
-    common::{EncoderTimes, OnDemand, argmax, lengths_on_demand},
+    common::{EncoderTimes, OnDemand, Residency, argmax, lengths_on_demand},
     native_decoder::{self, NativeDecoder, Scratch},
     package::Package,
     profile::{guard, span},
@@ -77,6 +77,8 @@ enum Decoder {
 pub(super) struct Model {
     package: Box<Package>,
     units: Option<ComputeUnits>,
+    /// Which input lengths stay loaded (decision `DARWIN-0005`).
+    residency: Residency,
     config: Config,
     buckets: Vec<Bucket>,
     decoder: Decoder,
@@ -129,27 +131,30 @@ impl Model {
         } else {
             Decoder::CoreMl(package.load_model("decoder", None, units)?)
         };
+        // Lengths a model drops load again from Core ML's compile cache, if the package's
+        // Neural Engine functions fit it; otherwise every length stays loaded.
+        let residency = if lengths_on_demand(package) {
+            Residency::new(options.loaded_lengths)
+        } else {
+            Residency::unlimited()
+        };
         let mut model = Self {
             decoder,
             package: Box::new(package.clone()),
             units,
+            residency,
             buckets,
             config,
             encoder_times: EncoderTimes::default(),
             length: MultiArray::zeros(&[1], DataType::Int32)?,
             enc: Vec::new(),
         };
-        let on_demand = lengths_on_demand(package);
         if options.warmup {
             // Every length once, longest first: Core ML compiles a function on its first
-            // load and sets it up on its first prediction. If the package's Neural Engine
-            // functions fit the compile cache, all but the shortest length are then dropped
-            // and load again when a chunk or `prepare` needs them (DARWIN-0004).
+            // load and sets it up on its first prediction; the residency then keeps the
+            // shortest (DARWIN-0004, DARWIN-0005), and a chunk or `prepare` loads another.
             for k in (0..model.buckets.len()).rev() {
                 model.chunk(&vec![0.0; model.buckets[k].samples])?;
-                if k > 0 && on_demand {
-                    model.buckets[k].models.unload();
-                }
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
@@ -162,6 +167,9 @@ impl Model {
     /// the valid frame count, and adds the front end's and encoder's times to `stats`.
     fn encode(&mut self, samples: &[f32], stats: &mut Stats) -> Result<usize, ParakeetError> {
         let k = self.bucket(samples.len())?;
+        for evicted in self.residency.touch(k) {
+            self.buckets[evicted].models.unload();
+        }
         let (package, units) = (&self.package, self.units);
         let bucket = &mut self.buckets[k];
         let bucket_samples = bucket.samples;

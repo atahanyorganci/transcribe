@@ -185,6 +185,42 @@ pub(crate) fn lengths_on_demand(package: &Package) -> bool {
     bytes <= COMPILE_CACHE_BUDGET
 }
 
+/// Which input lengths a model keeps loaded (decision `DARWIN-0005`): at most `limit`, the
+/// most recently used. Every loaded length holds its own Neural Engine copy of the weights
+/// and its own output buffers, so a model that used all its lengths within seconds held
+/// them all (Parakeet v3 1.9 GiB, Whisper large-v3 3 GiB).
+#[derive(Debug)]
+pub(crate) struct Residency {
+    limit: usize,
+    /// Loaded lengths (indices), the most recently used last.
+    recent: Vec<usize>,
+}
+
+impl Residency {
+    /// At most `limit` lengths (at least one).
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            recent: Vec::new(),
+        }
+    }
+
+    /// Every length stays loaded once loaded.
+    pub(crate) fn unlimited() -> Self {
+        Self::new(usize::MAX)
+    }
+
+    /// Records that length `k` is about to be used and returns the lengths to unload first,
+    /// the least recently used beyond the limit (never `k`).
+    pub(crate) fn touch(&mut self, k: usize) -> Vec<usize> {
+        self.recent.retain(|&j| j != k);
+        let excess = (self.recent.len() + 1).saturating_sub(self.limit);
+        let evict: Vec<usize> = self.recent.drain(..excess).collect();
+        self.recent.push(k);
+        evict
+    }
+}
+
 /// The models of one input length, loaded when first needed (decision `DARWIN-0004`): on
 /// the Neural Engine every function of a multifunction model holds its own copy of the
 /// weights, so loading every length at once multiplies a model's memory.
@@ -236,6 +272,20 @@ pub(crate) fn argmax(values: &[f32]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn residency_keeps_the_most_recent_lengths() {
+        let mut one = super::Residency::new(1);
+        assert_eq!(one.touch(3), Vec::<usize>::new());
+        assert_eq!(one.touch(3), Vec::<usize>::new());
+        assert_eq!(one.touch(0), vec![3]);
+        let mut two = super::Residency::new(2);
+        assert!(two.touch(0).is_empty() && two.touch(1).is_empty());
+        assert_eq!(two.touch(0), Vec::<usize>::new());
+        assert_eq!(two.touch(2), vec![1]);
+        let mut all = super::Residency::unlimited();
+        assert!((0..4).all(|k| all.touch(k).is_empty()));
+    }
+
     use super::*;
 
     #[test]

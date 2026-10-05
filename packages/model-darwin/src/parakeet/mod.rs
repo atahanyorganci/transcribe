@@ -72,6 +72,12 @@ pub struct ParakeetOptions {
     /// the machine idled, transcriptions are up to 1.3× faster, for the energy of the busy
     /// core (decision `DARWIN-0003`, lesson `REC-L-0005`).
     pub boost: bool,
+    /// Input lengths kept loaded at once (at least 1): each holds its own Neural Engine copy
+    /// of the weights, so with 1 a transcription at another length drops the loaded one and
+    /// loads its own (0.15–0.9 s, hidden by [`transcribe_core::Transcriber::prepare`] while
+    /// the user speaks); with more, memory grows by a copy per length (decision
+    /// `DARWIN-0005`).
+    pub loaded_lengths: usize,
 }
 
 impl Default for ParakeetOptions {
@@ -81,6 +87,7 @@ impl Default for ParakeetOptions {
             chunk_samples: None,
             compute_units: None,
             boost: true,
+            loaded_lengths: 1,
         }
     }
 }

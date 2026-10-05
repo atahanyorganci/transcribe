@@ -1,11 +1,11 @@
 ---
 id: DARWIN-0004
-status: proposed
+status: superseded
 provenance:
   - branch perf/investigation, 2026-10-03 (spikes/lazy-functions, examples/bench)
   - docs/decisions/REC-0027-prepare.md, docs/decisions/REC-0028-dictation-buckets.md
 supersedes: []
-superseded-by: []
+superseded-by: [DARWIN-0005]
 ---
 
 # DARWIN-0004: Models compile every input length at load but keep one loaded, and load the others when `prepare` or a transcription needs them, if their functions fit Core ML's compile cache

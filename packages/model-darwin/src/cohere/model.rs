@@ -23,7 +23,7 @@ use transcribe_coreml::{ComputeUnits, DataType, F16, Model as CoreMlModel, Multi
 use super::{CohereError, CohereOptions, Config};
 use crate::{
     Stats,
-    common::{EncoderTimes, OnDemand, StepTimes, argmax, lengths_on_demand},
+    common::{EncoderTimes, OnDemand, Residency, StepTimes, argmax, lengths_on_demand},
     package::Package,
     profile::{guard, span},
 };
@@ -96,6 +96,8 @@ pub(super) struct ChunkOutput {
 pub(super) struct Model {
     package: Box<Package>,
     units: Option<ComputeUnits>,
+    /// Which input lengths stay loaded (decision `DARWIN-0005`).
+    residency: Residency,
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
@@ -143,12 +145,20 @@ impl Model {
         let decoder = package.load_model("decoder", None, units)?;
         let state = decoder.new_state();
         let frames = config.max_frames;
+        // Lengths a model drops load again from Core ML's compile cache, if the package's
+        // Neural Engine functions fit it; otherwise every length stays loaded.
+        let residency = if lengths_on_demand(package) {
+            Residency::new(options.loaded_lengths)
+        } else {
+            Residency::unlimited()
+        };
         let mut model = Self {
             token: MultiArray::from_slice(&[0i32], &[1, 1])?,
             offset: MultiArray::from_slice(&[0i32], &[1])?,
             mask: MultiArray::from_slice(&vec![F16::from_f32(0.0); frames], &[1, 1, 1, frames])?,
             package: Box::new(package.clone()),
             units,
+            residency,
             buckets,
             decoder,
             state,
@@ -160,12 +170,10 @@ impl Model {
             encoded: None,
             length: MultiArray::zeros(&[1], DataType::Int32)?,
         };
-        let on_demand = lengths_on_demand(package);
         if options.warmup {
             // Every length once, longest first: Core ML compiles a function on its first
-            // load and sets it up on its first prediction. If the package's Neural Engine
-            // functions fit the compile cache, all but the shortest length are then dropped
-            // and load again when a chunk or `prepare` needs them (DARWIN-0004).
+            // load and sets it up on its first prediction; the residency then keeps the
+            // shortest (DARWIN-0004, DARWIN-0005), and a chunk or `prepare` loads another.
             let first = model
                 .config
                 .prompts
@@ -179,10 +187,6 @@ impl Model {
                     model.prompt(prompt)?;
                 }
                 model.step(first.unwrap_or(0), 0)?;
-                if k > 0 && on_demand {
-                    model.encoded = None;
-                    model.buckets[k].models.unload();
-                }
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
@@ -196,6 +200,9 @@ impl Model {
     /// state; the mask lets the decoder attend to the chunk's valid frames only.
     fn encode(&mut self, samples: &[f32]) -> Result<(), CohereError> {
         let index = self.bucket(samples.len())?;
+        for evicted in self.residency.touch(index) {
+            self.buckets[evicted].models.unload();
+        }
         let (package, config, units) = (&self.package, &self.config, self.units);
         let bucket = &mut self.buckets[index];
         let bucket_samples = bucket.samples;

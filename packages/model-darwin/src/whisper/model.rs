@@ -23,7 +23,7 @@ use transcribe_coreml::{ComputeUnits, DataType, F16, Model as CoreMlModel, Multi
 use super::{Config, SpecialTokens, WhisperError, WhisperOptions, WindowOutput, WindowRequest};
 use crate::{
     Stats,
-    common::{EncoderTimes, OnDemand, StepTimes, lengths_on_demand},
+    common::{EncoderTimes, OnDemand, Residency, StepTimes, lengths_on_demand},
     package::Package,
     profile::{guard, span},
 };
@@ -77,6 +77,8 @@ impl BucketModels {
 pub(super) struct Model {
     package: Box<Package>,
     units: Option<ComputeUnits>,
+    /// Which input lengths stay loaded (decision `DARWIN-0005`).
+    residency: Residency,
     config: Config,
     buckets: Vec<Bucket>,
     decoder: CoreMlModel,
@@ -322,6 +324,13 @@ impl Model {
             }
             values
         };
+        // Lengths a model drops load again from Core ML's compile cache, if the package's
+        // Neural Engine functions fit it; otherwise every length stays loaded.
+        let residency = if lengths_on_demand(package) {
+            Residency::new(options.loaded_lengths)
+        } else {
+            Residency::unlimited()
+        };
         let mut model = Self {
             suppress: bias(&[&config.suppress_tokens]),
             suppress_first: bias(&[&config.suppress_tokens, &config.suppress_blank]),
@@ -333,6 +342,7 @@ impl Model {
             )?,
             package: Box::new(package.clone()),
             units,
+            residency,
             buckets,
             decoder,
             prompt,
@@ -345,19 +355,14 @@ impl Model {
             logits: Vec::new(),
             scores: Vec::new(),
         };
-        let on_demand = lengths_on_demand(package);
         if options.warmup {
             // Every length once, longest first: Core ML compiles a function on its first
-            // load and sets it up on its first prediction. If the package's Neural Engine
-            // functions fit the compile cache, all but the shortest length are then dropped
-            // and load again when a window or `prepare` needs them (DARWIN-0004).
+            // load and sets it up on its first prediction; the residency then keeps the
+            // shortest (DARWIN-0004, DARWIN-0005), and a window or `prepare` loads another.
             for k in (0..model.buckets.len()).rev() {
                 model.encode(&vec![0.0; model.buckets[k].samples])?;
                 model.warm_prompt()?;
                 model.step(model.config.tokens.sot, 0)?;
-                if k > 0 && on_demand {
-                    model.buckets[k].models.unload();
-                }
             }
             // First predictions are slow: they don't predict encoder times.
             model.encoder_times = EncoderTimes::default();
@@ -372,6 +377,9 @@ impl Model {
         // The last window's encoder outputs, if kept, aren't needed any more.
         self.encoded = None;
         let k = self.bucket(window.len());
+        for evicted in self.residency.touch(k) {
+            self.buckets[evicted].models.unload();
+        }
         let (package, units) = (&self.package, self.units);
         let bucket = &mut self.buckets[k];
         let samples = bucket.samples;
