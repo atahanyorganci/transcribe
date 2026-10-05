@@ -15,7 +15,10 @@
 //! model sat idle while the user spoke, when they have clocked down (lesson `REC-L-0005`).
 //! `--prepare SECONDS` (with `--idle`) calls `Transcriber::prepare` with the clip's duration
 //! that long before each timed run, as an app does when recording starts (decision
-//! `REC-0027`).
+//! `REC-0027`). `--cold` times each clip's first transcription instead (no warm-up, one run),
+//! the clips in order as a dictation app gets them: a clip at an input length the model
+//! doesn't have loaded pays for loading it. `--loaded-lengths N` keeps N input lengths
+//! loaded (default 1, decision `DARWIN-0005`).
 //!
 //! Per package, on its own compute units or `--units` for every model (`--no-boost` turns
 //! off the busy CPU core while transcribing, decision `DARWIN-0003`), two tables:
@@ -126,6 +129,7 @@ fn machine_class() -> String {
 struct Setup {
     units: Option<ComputeUnits>,
     boost: bool,
+    loaded_lengths: usize,
 }
 
 impl Setup {
@@ -133,17 +137,20 @@ impl Setup {
         LoadOptions {
             compute_units: self.units,
             boost: self.boost,
+            loaded_lengths: self.loaded_lengths,
             ..LoadOptions::default()
         }
     }
 
     fn label(self) -> String {
-        let units = self.units.map_or("package", ComputeUnits::name);
-        if self.boost {
-            units.to_owned()
-        } else {
-            format!("{units}, no boost")
+        let mut label = self.units.map_or("package", ComputeUnits::name).to_owned();
+        if !self.boost {
+            label += ", no boost";
         }
+        if self.loaded_lengths != 1 {
+            label += &format!(", {} lengths", self.loaded_lengths);
+        }
+        label
     }
 }
 
@@ -271,6 +278,7 @@ fn bench(
     runs: usize,
     idle: Duration,
     prepare: Option<Duration>,
+    cold: bool,
 ) -> Result<Rows, Box<dyn Error>> {
     let package = Package::open(dir)?;
     let name = &package.manifest().name;
@@ -289,11 +297,13 @@ fn bench(
         let mut times = Vec::new();
         for clip in &set.clips {
             let audio = Audio::new(&clip.samples, 16_000);
-            let start = Instant::now();
-            model.transcribe(audio, &options)?;
-            first_run = first_run.max(start.elapsed());
+            if !cold {
+                let start = Instant::now();
+                model.transcribe(audio, &options)?;
+                first_run = first_run.max(start.elapsed());
+            }
             let mut best: Option<(Duration, Stats)> = None;
-            for _ in 0..runs {
+            for _ in 0..if cold { 1 } else { runs } {
                 match prepare {
                     Some(before) => {
                         std::thread::sleep(idle.saturating_sub(before));
@@ -305,6 +315,9 @@ fn bench(
                 let start = Instant::now();
                 model.transcribe(audio, &options)?;
                 let elapsed = start.elapsed();
+                if cold {
+                    first_run = first_run.max(elapsed);
+                }
                 if best.is_none_or(|(b, _)| elapsed < b) {
                     best = Some((elapsed, model.stats()));
                 }
@@ -358,9 +371,11 @@ fn bench(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let usage = "usage: bench [--units ane|gpu|cpu|all] [--no-boost] [--runs N | --loop SECONDS] [--idle SECONDS [--prepare SECONDS]] [--audio a.wav,dir,…] <package>...";
+    let usage = "usage: bench [--units ane|gpu|cpu|all] [--no-boost] [--loaded-lengths N] [--runs N | --cold | --loop SECONDS] [--idle SECONDS [--prepare SECONDS]] [--audio a.wav,dir,…] <package>...";
     let mut units = None;
     let mut boost = true;
+    let mut cold = false;
+    let mut loaded_lengths = 1;
     let mut runs = 2;
     let mut idle = Duration::ZERO;
     let mut prepare = None;
@@ -382,6 +397,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 )
             }
             "--no-boost" => boost = false,
+            "--cold" => cold = true,
+            "--loaded-lengths" => loaded_lengths = args.next().ok_or(usage)?.parse()?,
             "--runs" => runs = args.next().ok_or(usage)?.parse()?,
             "--loop" => loop_seconds = Some(args.next().ok_or(usage)?.parse()?),
             "--idle" => idle = Duration::from_secs_f64(args.next().ok_or(usage)?.parse()?),
@@ -407,7 +424,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|path| ClipSet::read(path))
         .collect::<Result<Vec<_>, _>>()?;
-    let setup = Setup { units, boost };
+    let setup = Setup {
+        units,
+        boost,
+        loaded_lengths,
+    };
     if let Some(seconds) = loop_seconds {
         return sustained(&packages[0], setup, &sets[0], seconds);
     }
@@ -422,7 +443,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         format!("|---|---|{}", "---|".repeat(sets.len())),
     ];
     for dir in &packages {
-        let rows = bench(dir, setup, &sets, runs, idle, prepare)?;
+        let rows = bench(dir, setup, &sets, runs, idle, prepare, cold)?;
         resources.push(rows.resources);
         latency.push(rows.latency);
     }
