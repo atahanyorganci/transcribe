@@ -75,8 +75,8 @@ contracts: [whisper-package.md](../../../../docs/spec/whisper-package.md),
   Whisper has 10, 20 and 30 s functions for large-v3 and large-v3-turbo and 30 s for the
   other checkpoints ([REC-0016](../../../../docs/decisions/REC-0016-short-window-models.md));
   Parakeet 5, 10, 15 and 30 s ([REC-0028](../../../../docs/decisions/REC-0028-dictation-buckets.md));
-  the cache-aware models windows of 98, 196 and 392 encoder frames with the offline chunk and one window of one chunk per stream context
-  (`window_<N>_chunk_<C>`); Cohere 10, 20 and 35 s, with the encoder in four segment models
+  the cache-aware models one window of one offline chunk for files and streams
+  (`window_<C>_chunk_<C>`); Cohere 35 s, with the encoder in four segment models
   of 12 layers. Functions of a multifunction model have no states
   ([MODELS-L-0006](../lessons/MODELS-L-0006-stateful-multifunction.md)): Nemotron's encoder
   takes its caches as inputs and returns them.

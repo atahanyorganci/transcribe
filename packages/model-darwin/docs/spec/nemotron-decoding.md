@@ -41,7 +41,8 @@ attention context; there are no chunks to merge.
   - `lead` is the slice's mel frames before the audio (16 in the first window; 8 in the
     second of 1-frame windows), masked to zero: the causal padding.
 - **Offline:** windows of `config.windows` with the offline chunk: the smallest size that
-  holds the remaining frames, else the largest. Each window's `mel_valid` is its mel frames
+  holds the remaining frames, else the largest (packages of REC-0032 list one size, one
+  chunk, so files are encoded as a stream with the offline context is). Each window's `mel_valid` is its mel frames
   before frame M (the virtual ones included), and it keeps `min(N, subsampled(mel_valid) -
   2)` encoder frames. The kept frames add up to T.
 - **Streams:** windows of one chunk (N = C). While audio arrives, a window runs once the

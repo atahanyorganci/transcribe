@@ -60,6 +60,8 @@ loop, which visits every frame, from dominating the time?
   packages gain an optional `notices` list of files (format 3 readers ignore unknown fields;
   this crate verifies them with the other files).
 
+The offline windows of 98, 196 and 392 frames are superseded by [REC-0032](REC-0032-one-length.md) (2026-10-05): packages have one window, one chunk of the offline context, for files and streams; the rest of this decision stands.
+
 ## Consequences
 
 - `transcribe-export nemotron 3.5-asr-0.6b` writes `nemotron-3.5-asr-0.6b` (502 MiB);

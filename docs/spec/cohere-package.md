@@ -18,8 +18,11 @@ is in [`cohere-decoding.md`](../../packages/model-darwin/docs/spec/cohere-decodi
   - `dims`: the encoder's `n_mels`, `d_model`, `n_layers`, `n_heads`, `ff_dim`,
     `conv_kernel`, `subsampling_channels`, the decoder's `dec_model`, `dec_layers`,
     `dec_heads`, `dec_ff_dim`, `dec_positions` (1,024) and `vocab_size`;
-  - `audio_buckets` (10, 20 and 35 s, ascending), `max_frames` (encoder frames of the
-    largest bucket, 438), `encoder_segments` (4);
+  - `audio_buckets` (35 s; shorter clips are padded to it: one length, so the encoder
+    segments' and prompt's weights are on the Neural Engine once and fit Core ML's compile
+    cache, [REC-0032](../decisions/REC-0032-one-length.md); earlier packages had 10, 20 and
+    35 s, which readers still run), `max_frames` (encoder frames of the largest bucket,
+    438), `encoder_segments` (4);
   - the reference's chunking: `max_clip` (35 s), `search` (5 s), `energy_window` (1,600
     samples);
   - `eos` (3), `special_tokens` (skipped in text), `prompts` (language → the 10-token

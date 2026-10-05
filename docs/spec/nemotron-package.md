@@ -11,7 +11,7 @@ is in [`nemotron-decoding.md`](../../packages/model-darwin/docs/spec/nemotron-de
 
 | Package | Checkpoint | Languages | Attention contexts (offline; streams) | Encoder | License |
 | --- | --- | --- | --- | --- | --- |
-| `nemotron-3.5-asr-0.6b` | `nvidia/nemotron-3.5-asr-streaming-0.6b` | 28 ready (40 locales), punctuated | `[56, 13]`; right 0, 3 (default), 6, 13: 80, 320, 560, 1,120 ms chunks | 6-bit palettes | `LicenseRef-OpenMDW-1.1` |
+| `nemotron-3.5-asr-0.6b` | `nvidia/nemotron-3.5-asr-streaming-0.6b` | 28 ready (40 locales), punctuated | `[56, 13]`; right 13: 1,120 ms chunks (trained also: 80, 320, 560 ms) | 6-bit palettes | `LicenseRef-OpenMDW-1.1` |
 | `parakeet-realtime-eou-120m` | `nvidia/parakeet_realtime_eou_120m-v1` | English, lowercase, `<EOU>` and `<EOB>` | `[70, 1]`; right 1: 160 ms chunks | int8 | `LicenseRef-NVIDIA-Open-Model-License` |
 
 - **Notices:** both licenses require a copy with the weights: the package lists `LICENSE`
@@ -38,9 +38,12 @@ is in [`nemotron-decoding.md`](../../packages/model-darwin/docs/spec/nemotron-de
     joint per decoder call in version 2);
   - the encoder's windows: `attention_context` (`[left, right]` of offline windows: left
     frames of context, chunks of right + 1 frames), `mel_cache` (9), `lead` (16), `drop`
-    (2), `windows` (offline window sizes in encoder frames, ascending: 98, 196 and 392, 7.84
-    to 31.36 s; multiples of the offline chunk, at least the left context);
-  - `streams` (right contexts a stream can use, ascending) and `stream_default`;
+    (2), `windows` (offline window sizes in encoder frames, ascending: one chunk of the
+    offline context, 14 frames (1.12 s) for Nemotron and 2 (160 ms) for Parakeet realtime
+    EOU; version 2 packages had 98, 196 and 392, multiples of the offline chunk);
+  - `streams` (right contexts a stream can use, ascending: the offline one, so files and
+    streams share the window, [REC-0032](../decisions/REC-0032-one-length.md)) and
+    `stream_default`;
   - `prompts`: language → prompt slot: NeMo's prompt dictionary (bare codes, locales and
     `auto`, which lets the model detect the language) plus the bare codes it lacks (`ja`,
     `zh`, `vi`, …) for their first locale; empty without a prompt;
@@ -51,8 +54,10 @@ is in [`nemotron-decoding.md`](../../packages/model-darwin/docs/spec/nemotron-de
     transcription-ready and broad-coverage tiers);
   - `punctuation`: punctuation characters of the vocabulary.
 - **Models** (functions `window_<N>_chunk_<C>`: windows of N encoder frames with attention
-  chunks of C frames, F = 8 N + 9 mel frames; one per offline window size with the offline
-  chunk, and `window_<C>_chunk_<C>` for each stream context, C = right + 1):
+  chunks of C frames, F = 8 N + 9 mel frames: one, `window_<C>_chunk_<C>` with C = the
+  offline right context + 1, which encodes files window after window and streams; its
+  weights are on the Neural Engine once. Readers run any `windows` and `streams` the config
+  lists, as version 2 packages had):
   - `frontend` (float32, `cpu`): `(audio [160 (F - 1) + 513] f32, end [1] i32, mel_valid [1]
     i32) -> mel [1, n_mels, F] f32`: NeMo's `FilterbankFeatures` without normalization
     (`normalize: NA`) over a slice of audio holding the frames' centered STFT windows and one

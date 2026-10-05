@@ -73,7 +73,9 @@ Parakeet realtime EOU ([nemotron-package.md](../../../docs/spec/nemotron-package
 - **Construction:** `Nemotron::load(dir, NemotronOptions)` or `Nemotron::from_package`.
   Loading checks the architecture and Core ML version (2 or 3), loads the models of the offline
   windows and, with `warmup`, runs every window size once. A stream's window loads (and,
-  with `warmup`, runs once) when a stream first uses it.
+  with `warmup`, runs once) when a stream first uses it. Packages of
+  [REC-0032](../../../docs/decisions/REC-0032-one-length.md) have one window, one chunk of
+  the offline context, for files and streams.
 - **`NemotronOptions`:** `warmup` (default `true`), `compute_units` (`None`), `boost`
   (`true`, as Whisper's; per window, streamed or not).
 - **Transcription:** `TranscribeOptions` as in `transcribe-core`; `language` is a code of
@@ -83,8 +85,9 @@ Parakeet realtime EOU ([nemotron-package.md](../../../docs/spec/nemotron-package
   like NeMo's whole-utterance transcription; `Translate` is an error:
   [nemotron-decoding.md](spec/nemotron-decoding.md).
 - **Streams (`stream`, `NemotronStream`):** windows of one attention chunk with the
-  context closest to `StreamOptions::latency` (Nemotron: 80, 320 (default), 560 or 1,120
-  ms; Parakeet realtime EOU: 160 ms), encoded as their audio arrives. Tokens are never
+  context closest to `StreamOptions::latency` among the package's `streams` (Nemotron:
+  1,120 ms; Parakeet realtime EOU: 160 ms; version 2 Nemotron packages also 80, 320 and 560
+  ms), encoded as their audio arrives. Tokens are never
   revised: a segment commits once its end is decided (a sentence end followed by a new
   word, or an utterance end), and the tokens after it are the tentative segment. Parakeet
   realtime EOU sets `end_of_utterance` at each `<EOU>` and restarts at the next chunk.

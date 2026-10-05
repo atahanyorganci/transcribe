@@ -10,14 +10,17 @@ audio in windows of N frames (a multiple of the chunk) and carries each layer's 
 input (`left` frames) and convolution input (8 frames) from one window to the next: the
 frames equal NeMo's whole-utterance (offline) encoding with that attention context, for
 audio of any length, in fixed-size windows. It is NeMo's cache-aware streaming with chunks
-of N frames: offline, windows of 98, 196 or 392 frames with the offline context; a stream,
-windows of one chunk with its context, encoded as their audio arrives. The caches are inputs
+of N frames: the package has one window, one chunk of the offline context (1.12 s for
+Nemotron, 160 ms for Parakeet realtime EOU), which encodes files window after window and
+streams as their audio arrives, so its weights are on the Neural Engine once (REC-0032;
+version 2 packages also had offline windows of 98, 196 and 392 frames and a window per
+stream context). The caches are inputs
 and outputs (3 MB per window), not Core ML states: a multifunction model with states doesn't
 load (lesson MODELS-L-0006).
 
 The package (`docs/spec/nemotron-package.md`) has two models and a weights file:
 
-* `frontend` (float32, CPU), one function per window `window_<N>_chunk_<C>`:
+* `frontend` (float32, CPU), one function, the window `window_<N>_chunk_<N>`:
   `(audio [160 (F - 1) + 513] f32, end [1] i32, mel_valid [1] i32) -> mel [1, n_mels, F] f32`
   with F = 8 N + 9 mel frames: NeMo's `FilterbankFeatures` without normalization
   (`normalize: NA`) over a slice of audio; `end` is the slice index where the audio ends
@@ -77,9 +80,6 @@ ATTN_MASK = -10000.0  # NeMo's INF_VAL
 MEL_CACHE = 9  # mel frames of the previous window the causal subsampling needs
 LEAD = 16  # virtual mel frames before the first window (2 subsampled frames)
 DROP = 2  # subsampled frames of the mel cache (or lead), dropped
-# Offline window sizes in encoder frames: multiples of the offline chunk (14 or 2 frames),
-# at least the left context (56 or 70 frames). 7.84, 15.68 and 31.36 s.
-WINDOWS = (98, 196, 392)
 # Frames the greedy loop scans per `block` call (version 2: per Core ML decoder call).
 DECODER_FRAMES = 8
 
@@ -100,10 +100,12 @@ def function_name(window: int, chunk: int) -> str:
 
 
 def functions(checkpoint: rn.Checkpoint) -> list[tuple[int, int]]:
-    """`(window, chunk)` of every function: the offline windows, then a window of one chunk
-    per stream context."""
-    out = [(window, checkpoint.offline + 1) for window in WINDOWS]
-    return out + [(right + 1, right + 1) for right in checkpoint.streams]
+    """`(window, chunk)` of every function: one window of one offline chunk, which encodes
+    files (window after window, the caches carried: NeMo's offline encoding with that
+    context) and streams alike, so the package holds one copy of the weights on the Neural
+    Engine (REC-0032, as FluidVoice's models: one chunk size each)."""
+    assert checkpoint.streams == (checkpoint.offline,), "streams use the offline context"
+    return [(checkpoint.offline + 1, checkpoint.offline + 1)]
 
 
 # PyTorch ports -------------------------------------------------------------------------
@@ -583,7 +585,7 @@ def package_config(nemo, checkpoint: rn.Checkpoint) -> dict:
         "mel_cache": MEL_CACHE,
         "lead": LEAD,
         "drop": DROP,
-        "windows": list(WINDOWS),
+        "windows": [checkpoint.offline + 1],
         "streams": list(checkpoint.streams),
         "stream_default": checkpoint.stream_default,
         "prompts": rn.prompts(nemo),

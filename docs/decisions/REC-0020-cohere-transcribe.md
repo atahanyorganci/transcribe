@@ -52,6 +52,8 @@ what does a request without a language mean?
   converted (the float32 reference alone takes 8.3 GB); the reference runs in a child
   process during verification.
 
+The 10 and 20 s buckets are superseded by [REC-0032](REC-0032-one-length.md) (2026-10-05): packages have the 35 s length only; the rest of this decision stands.
+
 ## Consequences
 
 - `transcribe-export cohere transcribe-03-2026` writes `cohere-transcribe-03-2026` in 8

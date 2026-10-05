@@ -61,7 +61,11 @@ ATTN_MASK = -10000.0
 MAX_CLIP = 35 * SAMPLE_RATE
 SEARCH = 5 * SAMPLE_RATE
 ENERGY_WINDOW = 1_600
-AUDIO_BUCKETS = (10 * SAMPLE_RATE, 20 * SAMPLE_RATE, MAX_CLIP)
+# Encoder lengths: 35 s only (REC-0032, as FluidVoice's): each length's four encoder
+# segments and prompt function hold their own copy of the weights on the Neural Engine
+# (1.5 GiB a length), and 10, 20 and 35 s (4.45 GiB of programs) didn't fit Core ML's
+# compile cache, so loads recompiled. Shorter clips are padded to 35 s.
+AUDIO_BUCKETS = (MAX_CLIP,)
 
 
 def mel_frames(samples: int) -> int:

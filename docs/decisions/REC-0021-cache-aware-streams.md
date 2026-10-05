@@ -72,6 +72,8 @@ NeMo's offline transcription emits nothing more?
   mode for Parakeet realtime EOU (chunks of 2 frames shifted by 1) is not offered: it
   overlaps chunks and doesn't equal any offline decoding.
 
+One stream function per trained context is superseded by [REC-0032](REC-0032-one-length.md) (2026-10-05): packages stream at the offline context only (Nemotron 1.12 s), with the window files use; the rest of this decision stands.
+
 ## Consequences
 
 - Native streams are checked like offline decoding: the float32 ports' streams equal NeMo

@@ -64,7 +64,7 @@ uv run transcribe-eval models/whisper-small --reference --baseline openai/small
 uv run transcribe-eval models/parakeet-tdt-0.6b-v3 --reference --baseline nemo/parakeet-tdt-0.6b-v3
 uv run transcribe-eval models/whisper-large-v3 --set fleurs-de --language de
 uv run transcribe-eval models/nemotron-3.5-asr-0.6b --set fleurs-ja --language auto --reference   # CER for ja
-uv run transcribe-eval models/nemotron-3.5-asr-0.6b --latency 0.32 --reference   # streamed in 320 ms chunks
+uv run transcribe-eval models/nemotron-3.5-asr-0.6b --latency 1.12 --reference   # streamed in 1.12 s chunks
 uv run transcribe-eval models/cohere-transcribe-03-2026 --reference --baseline transformers/cohere-transcribe-03-2026
 uv run transcribe-power models/parakeet-tdt-0.6b-v3   # joules per transcription (sudo powermetrics)
 uv run transcribe-trace models/parakeet-tdt-0.6b-v3   # Neural Engine time per program, CPU hotspots (Instruments)

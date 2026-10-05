@@ -45,8 +45,9 @@ class Checkpoint:
     # terms ask for (`package.Terms`).
     license_text: str
     attribution: str
-    # Right attention contexts (encoder frames of lookahead): offline, the ones a stream can
-    # use, and a stream's default.
+    # Right attention contexts (encoder frames of lookahead): offline, the ones the package's
+    # streams use (the offline one: its window of one chunk is the package's only function,
+    # REC-0032), and a stream's default.
     offline: int
     streams: tuple[int, ...]
     stream_default: int
@@ -58,8 +59,9 @@ class Checkpoint:
 
 CHECKPOINTS = {
     # Offline: the largest lookahead the model was trained with (1.12 s chunks), at least as
-    # accurate as the smaller ones on LibriSpeech-20 and FLEURS de/fr (REC-0019). Streams:
-    # every trained lookahead (80, 320, 560 ms, 1.12 s); the default is the checkpoint's own.
+    # accurate as the smaller ones on LibriSpeech-20 and FLEURS de/fr (REC-0019). Streams use
+    # the same one (trained also: 80, 320 and 560 ms): one window function for files and
+    # streams, one copy of the weights on the Neural Engine (REC-0032).
     # Languages: the model card's "transcription-ready" and "broad-coverage" tiers.
     "3.5-asr-0.6b": Checkpoint(
         package="nemotron-3.5-asr-0.6b",
@@ -71,8 +73,8 @@ CHECKPOINTS = {
         "(https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) by NVIDIA, licensed under the OpenMDW "
         "License Agreement, version 1.1.",
         offline=13,
-        streams=(0, 3, 6, 13),
-        stream_default=3,
+        streams=(13,),
+        stream_default=13,
         languages=tuple(
             sorted("en es fr it pt nl de tr ru ar hi ja ko vi uk pl sv cs nb da bg fi hr sk zh hu ro et".split())
         ),
